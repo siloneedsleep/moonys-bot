@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
 import discord
+from discord import app_commands
 from discord.ext import commands
 
 from bot.database.models import UserEconomy
@@ -18,8 +19,9 @@ if TYPE_CHECKING:
 
 class Marriage(MoonCog):
     @hybrid("MARRIAGE")
+    @app_commands.describe(member="Thành viên bạn muốn gửi lời cầu hôn")
     async def marry(self, ctx: commands.Context, member: discord.Member) -> None:
-        """Propose marriage with a wedding ring."""
+        """Gửi lời cầu hôn bằng nhẫn cưới."""
         if member == ctx.author or member.bot:
             raise Problem.from_key("marriage.err.other_human")
         guild = guild_of(ctx)
@@ -78,22 +80,47 @@ class Marriage(MoonCog):
 
     @hybrid("MARRIAGE")
     async def love(self, ctx: commands.Context) -> None:
-        """Celebrate together once per UTC day."""
+        """Tương tác tình cảm cặp đôi mỗi ngày UTC."""
         await self.house(ctx, "love")
 
     @hybrid("MARRIAGE", name="couple-bank")
-    async def bank(
-        self, ctx: commands.Context, action: Literal["deposit", "withdraw"], amount: int
-    ) -> None:
-        """Move MoonCoin between your wallet and your shared bank."""
-        await self.house(ctx, action, amount)
+    @app_commands.choices(
+        action=[
+            app_commands.Choice(
+                name="📥 Nạp vào ngân hàng chung (deposit)", value="deposit"
+            ),
+            app_commands.Choice(
+                name="📤 Rút về ví cá nhân (withdraw)", value="withdraw"
+            ),
+        ]
+    )
+    @app_commands.describe(
+        action="Chọn nạp vào (deposit) hoặc rút ra (withdraw)",
+        amount="Số MoonCoin muốn nạp hoặc rút",
+    )
+    async def bank(self, ctx: commands.Context, action: str, amount: int) -> None:
+        """Nạp hoặc rút MoonCoin giữa ví cá nhân và ngân hàng chung."""
+        norm_action = action.strip().lower()
+        if norm_action not in ("deposit", "withdraw"):
+            raise Problem.from_key("marriage.err.unknown_op")
+        await self.house(ctx, norm_action, amount)
 
     @hybrid("MARRIAGE")
-    async def home(
-        self, ctx: commands.Context, action: Literal["view", "upgrade"] = "view"
-    ) -> None:
-        """View or upgrade your shared home."""
-        await self.house(ctx, action)
+    @app_commands.choices(
+        action=[
+            app_commands.Choice(name="🏠 Xem thông tin nhà (view)", value="view"),
+            app_commands.Choice(name="⬆️ Nâng cấp bậc nhà (upgrade)", value="upgrade"),
+        ]
+    )
+    @app_commands.describe(
+        action="Chọn xem thông tin (view) hoặc nâng cấp nhà (upgrade)"
+    )
+    async def home(self, ctx: commands.Context, action: str = "view") -> None:
+        """Xem thông tin hoặc nâng cấp tổ ấm chung của cặp đôi."""
+        norm_action = action.strip().lower()
+        if norm_action not in ("view", "upgrade"):
+            raise Problem.from_key("marriage.err.unknown_op")
+        await self.house(ctx, norm_action)
 
     async def house(self, ctx: commands.Context, action: str, amount: int = 0) -> None:
         guild = guild_of(ctx)
@@ -107,7 +134,7 @@ class Marriage(MoonCog):
 
     @hybrid("MARRIAGE")
     async def divorce(self, ctx: commands.Context) -> None:
-        """Review the settlement and confirm dissolution of your marriage."""
+        """Xem mức chia tài sản và xác nhận chấm dứt hôn nhân."""
         guild = guild_of(ctx)
         lang = await guild_lang(self.bot, guild.id)
         wallet = await self.bot.db.get(UserEconomy, guild.id, ctx.author.id)

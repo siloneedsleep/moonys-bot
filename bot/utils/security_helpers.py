@@ -383,7 +383,7 @@ async def replace_roles(
 ) -> None:
     kept = [r for r in member.roles if r.managed and not r.is_default()]
     await api(
-        "Update member roles",
+        "Cập nhật vai trò thành viên",
         member.edit(roles=list(set(kept + roles)), reason=reason[:512]),
     )
 
@@ -405,7 +405,7 @@ def stripped(permissions: discord.Permissions) -> discord.Permissions:
 
 async def members(guild: discord.Guild) -> list[discord.Member]:
     if not guild.chunked:
-        return await api("Fetch server members", guild.chunk(cache=True))
+        return await api("Tải danh sách thành viên server", guild.chunk(cache=True))
     return list(guild.members)
 
 
@@ -415,4 +415,4 @@ async def resolve_member(guild: discord.Guild, key: int | None) -> discord.Membe
     member = guild.get_member(key)
     if member is not None:
         return member
-    return await api("Fetch server member", guild.fetch_member(key))
+    return await api("Tải thông tin thành viên", guild.fetch_member(key))

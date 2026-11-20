@@ -207,8 +207,8 @@ def default_giveaway_template(lang: str = DEFAULT_LANGUAGE) -> GiveawayTemplateC
         outside_text_active=t(lang, "gconfig.default.outside_active"),
         outside_text_ended=t(lang, "gconfig.default.outside_ended"),
         embed_color="#6762D4",
-        title_active="",
-        title_ended="",
+        title_active=t(lang, "gconfig.default.title_active"),
+        title_ended=t(lang, "gconfig.default.title_ended"),
         prize_template=t(lang, "gconfig.default.prize_template"),
         host_line=t(lang, "gconfig.default.host_line"),
         ends_line=t(lang, "gconfig.default.ends_line"),
@@ -538,7 +538,10 @@ class GConfigMediaModal(MoonModal):
             banner_url=validate_image_url(self.banner_url.value),
             thumbnail_url=validate_image_url(self.thumbnail_url.value),
             embed_color=validate_hex_color(self.embed_color.value),
-            ended_status_text=self.ended_status_text.value.strip() or "`Ended`",
+            ended_status_text=(
+                self.ended_status_text.value.strip()
+                or t(self.panel.lang, "gconfig.default.ended_status_text")
+            ),
             footer_icon_url=validate_image_url(self.footer_icon_url.value),
         )
 
@@ -733,28 +736,28 @@ class GiveawayConfigView(discord.ui.View):
 
         if action == "header":
             await api(
-                "Open header modal",
+                "Mở bảng chỉnh tiêu đề Giveaway",
                 interaction.response.send_modal(
                     GConfigHeaderModal(self, tpl, self.lang)
                 ),
             )
         elif action == "fields":
             await api(
-                "Open fields modal",
+                "Mở bảng chỉnh dòng chi tiết Giveaway",
                 interaction.response.send_modal(
                     GConfigFieldsModal(self, tpl, self.lang)
                 ),
             )
         elif action == "media":
             await api(
-                "Open media modal",
+                "Mở bảng chỉnh ảnh & màu Giveaway",
                 interaction.response.send_modal(
                     GConfigMediaModal(self, tpl, self.lang)
                 ),
             )
         elif action == "buttons":
             await api(
-                "Open buttons modal",
+                "Mở bảng chỉnh nút bấm Giveaway",
                 interaction.response.send_modal(
                     GConfigButtonsModal(self, tpl, self.lang)
                 ),
@@ -798,14 +801,14 @@ class GiveawayConfigView(discord.ui.View):
         header, embed = self.build_preview(config)
         if interaction.response.is_done():
             await api(
-                "Refresh gconfig preview",
+                "Làm mới xem trước cấu hình Giveaway",
                 interaction.edit_original_response(
                     content=header or None, embed=embed, view=self
                 ),
             )
         else:
             await api(
-                "Refresh gconfig preview",
+                "Làm mới xem trước cấu hình Giveaway",
                 interaction.response.edit_message(
                     content=header or None, embed=embed, view=self
                 ),
@@ -816,7 +819,9 @@ class GiveawayConfigView(discord.ui.View):
             if isinstance(child, (discord.ui.Button, discord.ui.Select)):
                 child.disabled = True
         if self.message is not None:
-            await attempt("Disable expired gconfig panel", self.message.edit(view=self))
+            await attempt(
+                "Khóa bảng cấu hình Giveaway đã hết hạn", self.message.edit(view=self)
+            )
 
     async def on_error(
         self,
@@ -1029,14 +1034,14 @@ class Giveaway(MoonCog):
             if isinstance(channel, discord.TextChannel):
                 try:
                     target_msg = await api(
-                        "Fetch giveaway message", channel.fetch_message(giveaway.id)
+                        "Tải tin nhắn Giveaway", channel.fetch_message(giveaway.id)
                     )
                 except Problem as exc:
                     log.warning("Could not fetch giveaway %s: %s", giveaway.id, exc)
                     return
         if target_msg is not None:
             await attempt(
-                "Update giveaway card",
+                "Cập nhật thẻ Giveaway",
                 target_msg.edit(content=header or None, embed=embed, view=view),
             )
 
@@ -1044,14 +1049,14 @@ class Giveaway(MoonCog):
     @app_commands.default_permissions(administrator=True)
     @is_guild_owner()
     async def gconfig(self, ctx: commands.Context) -> None:
-        """Customize Giveaway template, emojis, GIF banner, colors, and Join/List buttons with live preview."""
+        """Tùy chỉnh giao diện Giveaway, emoji, GIF banner, màu sắc và nút bấm."""
         guild = guild_of(ctx)
         await require_guild_owner(self.bot, guild, ctx.author)
         config = await self.bot.db.config(guild.id)
         view = GiveawayConfigView(self, guild, ctx.author.id, config)
         header, embed = view.build_preview(config)
         message = await api(
-            "Send giveaway config preview",
+            "Gửi xem trước cấu hình Giveaway",
             ctx.send(content=header or None, embed=embed, view=view, ephemeral=True),
         )
         view.message = message
@@ -1059,19 +1064,19 @@ class Giveaway(MoonCog):
     @hybrid()
     @app_commands.default_permissions(manage_guild=True)
     @app_commands.describe(
-        prize="Giveaway prize",
-        duration="Duration (e.g. 30s, 10m, 2h, 1d, 1d12h)",
-        winners="Number of winners (1-50)",
-        channel="Target channel (defaults to current channel)",
-        required_role="Required role to enter",
-        min_account_days="Minimum Discord account age in days",
-        min_server_days="Minimum days in server",
-        entry_cost_mooncoin="MoonCoin entry fee",
-        bonus_role="Role receiving bonus tickets",
-        bonus_multiplier="Ticket multiplier for bonus_role (1-20)",
-        auto_coin_payout="MoonCoin automatically deposited to each winner",
-        banner_url="Optional bottom divider banner image/GIF URL override",
-        thumbnail_url="Optional thumbnail image URL override",
+        prize="Tên phần thưởng giveaway",
+        duration="Thời lượng (VD: 30s, 10m, 2h, 1d, 1d12h)",
+        winners="Số lượng người chiến thắng (1-50)",
+        channel="Kênh đăng giveaway (mặc định là kênh hiện tại)",
+        required_role="Role bắt buộc phải có để tham gia",
+        min_account_days="Tuổi tài khoản Discord tối thiểu (ngày)",
+        min_server_days="Số ngày ở trong server tối thiểu",
+        entry_cost_mooncoin="Phí tham gia bằng MoonCoin",
+        bonus_role="Role được nhân thêm phiếu rút thăm",
+        bonus_multiplier="Hệ số nhân phiếu cho bonus_role (1-20)",
+        auto_coin_payout="Số MoonCoin tự động cộng cho mỗi người thắng",
+        banner_url="URL ảnh/GIF banner chân trang ghi đè (tùy chọn)",
+        thumbnail_url="URL ảnh thumbnail ghi đè (tùy chọn)",
     )
     async def gcreate(
         self,
@@ -1090,7 +1095,7 @@ class Giveaway(MoonCog):
         banner_url: str | None = None,
         thumbnail_url: str | None = None,
     ) -> None:
-        """Create a persistent database-backed giveaway."""
+        """Tạo giveaway lưu database tự động kết thúc và trả thưởng."""
         host = await self._require_manager(ctx)
         guild = guild_of(ctx)
         config = await self.bot.db.config(guild.id)
@@ -1160,14 +1165,14 @@ class Giveaway(MoonCog):
             draft, lang, guild=guild, config=config, template=tpl
         )
         message = await api(
-            "Post giveaway",
+            "Đăng tin nhắn Giveaway",
             target_channel.send(content=header or None, embed=embed),
         )
         draft.id = message.id
         await self.bot.db.save(draft)
         try:
             await api(
-                "Attach giveaway buttons",
+                "Gắn nút bấm Giveaway",
                 message.edit(
                     view=giveaway_view(
                         guild.id, draft.id, count=0, lang=lang, template=tpl
@@ -1176,7 +1181,7 @@ class Giveaway(MoonCog):
             )
         except Problem:
             await self.bot.db.delete(draft)
-            await attempt("Remove incomplete giveaway post", message.delete())
+            await attempt("Xóa tin Giveaway chưa hoàn tất", message.delete())
             raise
 
         react_emoji = (
@@ -1186,11 +1191,11 @@ class Giveaway(MoonCog):
         )
         if (
             not await attempt(
-                "Add giveaway reaction", message.add_reaction(react_emoji)
+                "Thả reaction Giveaway", message.add_reaction(react_emoji)
             )
             and react_emoji != "🎉"
         ):
-            await attempt("Add fallback giveaway reaction", message.add_reaction("🎉"))
+            await attempt("Thả reaction Giveaway mặc định", message.add_reaction("🎉"))
 
         await respond(
             ctx,
@@ -1210,9 +1215,9 @@ class Giveaway(MoonCog):
 
     @hybrid()
     @app_commands.default_permissions(manage_guild=True)
-    @app_commands.describe(message_id="Giveaway message ID to end immediately")
+    @app_commands.describe(message_id="ID tin nhắn giveaway cần kết thúc ngay")
     async def gend(self, ctx: commands.Context, message_id: str) -> None:
-        """End an active giveaway immediately and select winners."""
+        """Kết thúc ngay một giveaway đang chạy và quay chọn người thắng."""
         await self._require_manager(ctx)
         guild = guild_of(ctx)
         lang = await guild_lang(self.bot, guild.id)
@@ -1243,8 +1248,8 @@ class Giveaway(MoonCog):
     @hybrid()
     @app_commands.default_permissions(manage_guild=True)
     @app_commands.describe(
-        message_id="Finished giveaway message ID",
-        winners="Optional number of new winners",
+        message_id="ID tin nhắn giveaway đã kết thúc",
+        winners="Số lượng người thắng mới (tùy chọn)",
     )
     async def greroll(
         self,
@@ -1252,7 +1257,7 @@ class Giveaway(MoonCog):
         message_id: str,
         winners: int | None = None,
     ) -> None:
-        """Reroll winners for a finished giveaway."""
+        """Quay chọn lại người thắng mới cho giveaway đã kết thúc."""
         await self._require_manager(ctx)
         guild = guild_of(ctx)
         config = await self.bot.db.config(guild.id)
@@ -1315,7 +1320,7 @@ class Giveaway(MoonCog):
         channel = guild.get_channel(updated.channel_id)
         if isinstance(channel, discord.TextChannel):
             await attempt(
-                "Post giveaway reroll",
+                "Thông báo kết quả quay lại Giveaway",
                 channel.send(
                     content=mentions,
                     embed=EmbedFactory.build(
@@ -1350,7 +1355,7 @@ class Giveaway(MoonCog):
 
     @hybrid()
     async def glist(self, ctx: commands.Context) -> None:
-        """List all active giveaways in this server."""
+        """Xem danh sách tất cả giveaway đang diễn ra trong server."""
         guild = guild_of(ctx)
         lang = await guild_lang(self.bot, guild.id)
         rows = await self.bot.db.ranked(GiveawayData, guild.id, 100)
@@ -1455,14 +1460,14 @@ class Giveaway(MoonCog):
 
         if len(pages) == 1:
             await api(
-                "Send giveaway entrants",
+                "Gửi danh sách người tham gia Giveaway",
                 interaction.followup.send(embed=pages[0], ephemeral=True),
             )
             return
 
         view = GiveawayEntrantsView(interaction.user.id, pages, lang=lang)
         sent = await api(
-            "Send paginated giveaway entrants",
+            "Gửi danh sách người tham gia có phân trang",
             interaction.followup.send(
                 embed=pages[0], view=view, ephemeral=True, wait=True
             ),
@@ -1481,7 +1486,9 @@ class Giveaway(MoonCog):
         member = (
             interaction.user
             if isinstance(interaction.user, discord.Member)
-            else await api("Fetch member", guild.fetch_member(interaction.user.id))
+            else await api(
+                "Tải thông tin thành viên", guild.fetch_member(interaction.user.id)
+            )
         )
 
         updated, outcome, weight, remaining_balance = await self._enter_member(
@@ -1572,13 +1579,13 @@ class Giveaway(MoonCog):
                 try:
                     msg = await channel.fetch_message(giveaway.id)
                     await attempt(
-                        "Remove invalid giveaway reaction",
+                        "Gỡ reaction Giveaway không hợp lệ",
                         msg.remove_reaction(payload.emoji, member),
                     )
                 except discord.HTTPException:
                     pass
             await attempt(
-                "DM giveaway requirement notice",
+                "Gửi DM thông báo điều kiện Giveaway",
                 member.send(
                     embed=EmbedFactory.build(
                         t(config.language, "errors.action_unavailable"),
@@ -1695,7 +1702,7 @@ class Giveaway(MoonCog):
                     else ""
                 )
                 await attempt(
-                    "Announce giveaway winners",
+                    "Công bố người thắng Giveaway",
                     channel.send(
                         content=mentions,
                         embed=EmbedFactory.build(
@@ -1715,7 +1722,7 @@ class Giveaway(MoonCog):
                 )
             else:
                 await attempt(
-                    "Announce empty giveaway",
+                    "Thông báo Giveaway không có người tham gia",
                     channel.send(
                         embed=EmbedFactory.build(
                             t(lang, "giveaway.announce_empty_title"),

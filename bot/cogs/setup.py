@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 
 class Setup(MoonCog):
     @app_commands.command(
-        name="setup", description="Configure Moonys security, economy, and marriage."
+        name="setup", description="Cấu hình bảo mật, kinh tế và hôn nhân cho server."
     )
     @app_commands.guild_only()
     @app_commands.default_permissions(administrator=True)
@@ -23,11 +23,11 @@ class Setup(MoonCog):
     async def panel(self, interaction: discord.Interaction) -> None:
         await require_guild_owner(self.bot, guild_of(interaction), interaction.user)
         await api(
-            "Open setup", interaction.response.defer(ephemeral=True, thinking=True)
+            "Mở bảng cài đặt", interaction.response.defer(ephemeral=True, thinking=True)
         )
         config = await self.bot.db.config(guild_of(interaction).id)
         await api(
-            "Show setup",
+            "Hiển thị bảng cài đặt",
             interaction.edit_original_response(
                 view=SetupView(self.bot, interaction.user.id, config)
             ),

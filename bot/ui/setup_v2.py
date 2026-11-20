@@ -122,13 +122,13 @@ class SetupButton(discord.ui.Button):
         if self.action == "settings":
             config = await self.view.bot.db.config(guild_of(interaction).id)
             await api(
-                "Open module settings",
+                "Mở cài đặt module",
                 interaction.response.send_modal(SettingsModal(self.view, config)),
             )
         elif self.action == "giveaway_theme":
             config = await self.view.bot.db.config(guild_of(interaction).id)
             await api(
-                "Open giveaway theme settings",
+                "Mở cài đặt giao diện Giveaway",
                 interaction.response.send_modal(GiveawayThemeModal(self.view, config)),
             )
         elif self.action == "refresh":
@@ -232,7 +232,10 @@ class SettingsModal(MoonModal):
         economy, marriage, raid, age, nuke = [
             f.value.lower().strip() for f in self.fields
         ]
-        if economy not in ("on", "off") or marriage not in ("on", "off"):
+        on_values = ("on", "bật", "bat")
+        off_values = ("off", "tắt", "tat")
+        valid_toggle = on_values + off_values
+        if economy not in valid_toggle or marriage not in valid_toggle:
             raise Problem.from_key("setup.err.on_off")
         try:
             limit, window = map(int, raid.split("/"))
@@ -250,8 +253,8 @@ class SettingsModal(MoonModal):
             interaction,
             "settings",
             {
-                "economy": economy == "on",
-                "marriage": marriage == "on",
+                "economy": economy in on_values,
+                "marriage": marriage in on_values,
                 "join_limit": limit,
                 "join_window": window,
                 "age_days": age_days,
@@ -380,10 +383,10 @@ class SetupView(discord.ui.LayoutView):
         self, interaction: discord.Interaction, page: int | None = None
     ) -> None:
         if not interaction.response.is_done():
-            await api("Acknowledge setup", interaction.response.defer())
+            await api("Xác nhận bảng cài đặt", interaction.response.defer())
         config = await self.bot.db.config(guild_of(interaction).id)
         await api(
-            "Refresh setup",
+            "Làm mới bảng cài đặt",
             interaction.edit_original_response(
                 view=SetupView(
                     self.bot, self.owner, config, self.page if page is None else page
@@ -394,7 +397,7 @@ class SetupView(discord.ui.LayoutView):
     async def update(
         self, interaction: discord.Interaction, name: str, value: Any
     ) -> None:
-        await api("Acknowledge setup", interaction.response.defer())
+        await api("Xác nhận bảng cài đặt", interaction.response.defer())
         guild = guild_of(interaction)
         async with self.bot.locks.for_key(("setup", guild.id)):
             config = await self.bot.db.config(guild.id)

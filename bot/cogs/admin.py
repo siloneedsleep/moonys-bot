@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 
 import discord
 from discord import app_commands
@@ -15,17 +15,28 @@ from bot.utils.checks import (
 )
 from bot.utils.discord_io import Problem, acknowledge, api, respond
 from bot.utils.embed_factory import EmbedFactory, Tone
-from bot.utils.i18n import guild_lang, next_lang, normalize_lang, t
+from bot.utils.i18n import (
+    SUPPORTED_LANGUAGES,
+    guild_lang,
+    next_lang,
+    normalize_lang,
+    t,
+)
 
 if TYPE_CHECKING:
     from bot.main import Moonys
+
+LANG_CHOICES = [
+    app_commands.Choice(name="🇻🇳 Tiếng Việt (vi)", value="vi"),
+    app_commands.Choice(name="🇬🇧 English (en)", value="en"),
+]
 
 
 class Admin(MoonCog):
     async def _apply_language(
         self,
         target: commands.Context[Any] | discord.Interaction,
-        lang: Literal["vi", "en"] | None,
+        lang: str | None,
     ) -> None:
         guild = guild_of(target)
         actor = (
@@ -33,9 +44,13 @@ class Admin(MoonCog):
         )
         await require_guild_owner(self.bot, guild, actor)
         config = await self.bot.db.config(guild.id)
-        chosen = (
-            normalize_lang(lang) if lang is not None else next_lang(config.language)
-        )
+        if lang is not None:
+            cleaned = lang.strip().lower()
+            if cleaned not in SUPPORTED_LANGUAGES:
+                raise Problem.from_key("lang.err.invalid")
+            chosen = normalize_lang(cleaned)
+        else:
+            chosen = next_lang(config.language)
         await self.bot.db.configure(guild.id, language=chosen)
         await respond(
             target,
@@ -53,47 +68,49 @@ class Admin(MoonCog):
     @hybrid(name="language", aliases=["lang"])
     @app_commands.default_permissions(administrator=True)
     @is_guild_owner()
+    @app_commands.choices(lang=LANG_CHOICES)
     @app_commands.describe(
-        lang="Select vi (Tiếng Việt) or en (English); omit to toggle"
+        lang="Chọn vi (Tiếng Việt) hoặc en (English); bỏ trống để đảo ngôn ngữ"
     )
     async def language(
         self,
         ctx: commands.Context[Any],
-        lang: Literal["vi", "en"] | None = None,
+        lang: str | None = None,
     ) -> None:
-        """Switch the server language between Vietnamese (vi) and English (en)."""
+        """Chuyển đổi ngôn ngữ server giữa Tiếng Việt (vi) và English (en)."""
         await self._apply_language(ctx, lang)
 
     @app_commands.command(
         name="lang",
-        description="Shortcut to switch the server language between Vietnamese (vi) and English (en).",
+        description="Lệnh tắt chuyển đổi ngôn ngữ server giữa Tiếng Việt (vi) và English (en).",
     )
     @app_commands.guild_only()
     @app_commands.default_permissions(administrator=True)
     @is_guild_owner()
+    @app_commands.choices(lang=LANG_CHOICES)
     @app_commands.describe(
-        lang="Select vi (Tiếng Việt) or en (English); omit to toggle"
+        lang="Chọn vi (Tiếng Việt) hoặc en (English); bỏ trống để đảo ngôn ngữ"
     )
     async def lang_slash(
         self,
         interaction: discord.Interaction,
-        lang: Literal["vi", "en"] | None = None,
+        lang: str | None = None,
     ) -> None:
         await self._apply_language(interaction, lang)
 
     @app_commands.command(
         name="say",
-        description="Send a natural message or branded Embed as Moonys BOT.",
+        description="Gửi tin nhắn văn bản hoặc Embed dưới danh nghĩa Moonys BOT.",
     )
     @app_commands.guild_only()
     @app_commands.default_permissions(administrator=True)
     @is_guild_owner()
     @app_commands.describe(
-        message="Content the bot will send",
-        channel="Target channel (defaults to current channel)",
-        use_embed="Wrap the message inside an EmbedFactory Embed",
-        title="Optional Embed title (used when use_embed is True)",
-        reply_to_message_id="Optional message ID in the target channel to reply to",
+        message="Nội dung tin nhắn bot sẽ gửi",
+        channel="Kênh đích để gửi (mặc định là kênh hiện tại)",
+        use_embed="Bọc nội dung trong Embed có giao diện Moonys",
+        title="Tiêu đề Embed tùy chọn (dùng khi bật use_embed)",
+        reply_to_message_id="ID tin nhắn cần trả lời trong kênh đích (tùy chọn)",
     )
     async def say(
         self,
@@ -135,7 +152,7 @@ class Admin(MoonCog):
         }
         if reply_id is not None:
             target_msg = await api(
-                "Fetch message to reply to",
+                "Tải tin nhắn cần trả lời",
                 target_channel.fetch_message(reply_id),
             )
             send_kwargs["reference"] = target_msg.to_reference(fail_if_not_exists=True)
@@ -148,7 +165,9 @@ class Admin(MoonCog):
         else:
             send_kwargs["content"] = content
 
-        sent = await api("Send message as bot", target_channel.send(**send_kwargs))
+        sent = await api(
+            "Gửi tin nhắn dưới danh nghĩa bot", target_channel.send(**send_kwargs)
+        )
         await respond(
             interaction,
             t(lang, "say.sent_title"),

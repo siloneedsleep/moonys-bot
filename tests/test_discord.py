@@ -744,7 +744,9 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             await cog.on_guild_channel_update(before, after)
             edit.assert_awaited_once()
             self.assertEqual(edit.await_args.kwargs["name"], TRAP_CHANNEL_NAME)
-            move.assert_awaited_once_with(beginning=True, reason="Moonys honeypot")
+            move.assert_awaited_once_with(
+                beginning=True, reason="Kênh bẫy chống scam Moonys"
+            )
 
     async def test_antiscam_homoglyphs_leetspeak_cross_channel_and_impersonation(
         self,
@@ -1428,12 +1430,35 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
                 msg=f"Placeholder mismatch for key: {key}",
             )
 
-        # Fallback to English when a key is missing in active locale
+        # Primary fallback to Vietnamese ("vi") when a key is missing in another locale
+        with patch(
+            "bot.utils.i18n.load_locale",
+            side_effect=lambda code: {} if code == "en" else vi,
+        ):
+            self.assertEqual(t("en", "lang.title"), vi["lang.title"])
+        # Secondary safety fallback to English if a key were missing in Vietnamese
         with patch(
             "bot.utils.i18n.load_locale",
             side_effect=lambda code: {} if code == "vi" else en,
         ):
             self.assertEqual(t("vi", "lang.title"), en["lang.title"])
+        # Default language when lang is omitted/None/invalid is strictly Vietnamese ("vi")
+        self.assertEqual(t(None, "lang.title"), vi["lang.title"])
+        self.assertEqual(t(key="lang.title"), vi["lang.title"])
+        self.assertEqual(t("unknown", "lang.title"), vi["lang.title"])
+        self.assertEqual(GuildConfig(55, language="").language, "vi")
+        self.assertEqual(GuildConfig(56, language="fr").language, "vi")
+
+        # All slash command descriptions, parameter descriptions & choice names <= 100 chars
+        for cmd in self.bot.tree.get_commands():
+            self.assertTrue(cmd.description)
+            self.assertLessEqual(len(cmd.description), 100)
+            for param in getattr(cmd, "parameters", ()):
+                self.assertTrue(param.description)
+                self.assertLessEqual(len(param.description), 100)
+                for choice in getattr(param, "choices", ()):
+                    self.assertTrue(choice.name)
+                    self.assertLessEqual(len(choice.name), 100)
 
     async def test_owner_locked_language_switcher_command_setup_and_help(self) -> None:
         guild = self.guild
@@ -1875,19 +1900,20 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         )
         embed_active = render_giveaway_embed(gw, "vi", guild=guild, config=cfg)
         self.assertEqual(embed_active.author.name, guild.name)
-        self.assertEqual(embed_active.title, "**Nitro Boost 1 Tháng**")
+        self.assertEqual(embed_active.title, "✨ Giveaway bắt đầu ✨")
+        self.assertIn("**Nitro Boost 1 Tháng**", embed_active.description)
         self.assertIn(
-            f"<:star_dot:987654321098765432> **Thời gian :** <t:{ends_ts}:R>",
+            f"<:star_dot:987654321098765432> **Kết thúc:** <t:{ends_ts}:R>",
             embed_active.description,
         )
-        self.assertIn("**Người tham gia :** **2**", embed_active.description)
+        self.assertIn("**Người tham gia:** 2", embed_active.description)
         self.assertEqual(
             embed_active.thumbnail.url, "https://cdn.example.com/override-thumb.png"
         )
         self.assertEqual(
             embed_active.image.url, "https://cdn.example.com/purple-divider.png"
         )
-        self.assertEqual(embed_active.footer.text, "2 người thắng | Kết thúc lúc")
+        self.assertEqual(embed_active.footer.text, "Ꮺ ָ࣪ ˖ 2 người thắng")
         self.assertEqual(
             embed_active.timestamp,
             datetime.fromtimestamp(ends_ts, tz=UTC),
@@ -1898,8 +1924,9 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         gw.winners = [41]
         self.assertIn("Giveaway đã kết thúc", render_giveaway_header(gw, cfg, "vi"))
         embed_ended = render_giveaway_embed(gw, "vi", guild=guild, config=cfg)
+        self.assertEqual(embed_ended.title, "✨ Giveaway đã kết thúc ✨")
         self.assertIn("`Đã kết thúc`", embed_ended.description)
-        self.assertIn("**Người chiến thắng :** <@41>", embed_ended.description)
+        self.assertIn("**Người chiến thắng:** <@41>", embed_ended.description)
 
         # 4. DynamicItem matches BOTH new gw:join:<id> AND legacy moonys:gjoin:<guild>:<id>
         for raw_cid, exp_msg in (

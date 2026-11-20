@@ -112,7 +112,7 @@ def build_presence(
                 valid_url = validate_stream_url(config.stream_url)
             except Problem:
                 return status_enum, None, ""
-            label = rendered or "Live"
+            label = rendered or t(DEFAULT_LANGUAGE, "presence.default_stream_title")
             return (
                 status_enum,
                 discord.Streaming(name=label, url=valid_url),
@@ -332,7 +332,7 @@ class PresenceActivitySelect(discord.ui.Select):
                     has_valid_url = False
             if not has_valid_url:
                 await api(
-                    "Open presence edit modal",
+                    "Mở bảng sửa trạng thái bot",
                     interaction.response.send_modal(
                         PresenceEditModal(
                             self.view,
@@ -365,7 +365,7 @@ class PresenceEditButton(discord.ui.Button):
         await require_bot_owner(self.view.cog.bot, interaction.user)
         current = await self.view.cog.bot.db.presence()
         await api(
-            "Open presence edit modal",
+            "Mở bảng sửa trạng thái bot",
             interaction.response.send_modal(
                 PresenceEditModal(self.view, current, self.view.lang)
             ),
@@ -464,12 +464,12 @@ class PresencePanelView(discord.ui.View):
         )
         if interaction.response.is_done():
             await api(
-                "Refresh presence panel",
+                "Làm mới bảng trạng thái bot",
                 interaction.edit_original_response(embed=embed, view=self),
             )
         else:
             await api(
-                "Refresh presence panel",
+                "Làm mới bảng trạng thái bot",
                 interaction.response.edit_message(embed=embed, view=self),
             )
 
@@ -479,7 +479,7 @@ class PresencePanelView(discord.ui.View):
                 child.disabled = True
         if self.message is not None:
             await attempt(
-                "Disable expired presence panel", self.message.edit(view=self)
+                "Khóa bảng trạng thái bot đã hết hạn", self.message.edit(view=self)
             )
 
     async def on_error(
@@ -586,26 +586,26 @@ class Owner(MoonCog):
     @is_bot_owner()
     @app_commands.choices(
         status=[
-            app_commands.Choice(name="Online 🟢", value="online"),
-            app_commands.Choice(name="Idle 🌙", value="idle"),
-            app_commands.Choice(name="Do Not Disturb ⛔", value="dnd"),
-            app_commands.Choice(name="Invisible 👻", value="invisible"),
+            app_commands.Choice(name="Trực tuyến 🟢", value="online"),
+            app_commands.Choice(name="Tạm vắng 🌙", value="idle"),
+            app_commands.Choice(name="Không làm phiền ⛔", value="dnd"),
+            app_commands.Choice(name="Ẩn danh 👻", value="invisible"),
         ],
         activity_type=[
-            app_commands.Choice(name="Custom Note 📝", value="custom"),
-            app_commands.Choice(name="Playing 🎮", value="playing"),
-            app_commands.Choice(name="Listening 🎧", value="listening"),
-            app_commands.Choice(name="Watching 👀", value="watching"),
-            app_commands.Choice(name="Competing 🏆", value="competing"),
-            app_commands.Choice(name="Streaming 🟣", value="streaming"),
-            app_commands.Choice(name="Clear ❌", value="none"),
+            app_commands.Choice(name="Ghi chú tùy chỉnh 📝", value="custom"),
+            app_commands.Choice(name="Đang chơi 🎮", value="playing"),
+            app_commands.Choice(name="Đang nghe 🎧", value="listening"),
+            app_commands.Choice(name="Đang xem 👀", value="watching"),
+            app_commands.Choice(name="Đang thi đấu 🏆", value="competing"),
+            app_commands.Choice(name="Đang phát trực tiếp 🟣", value="streaming"),
+            app_commands.Choice(name="Xóa trạng thái ❌", value="none"),
         ],
     )
     @app_commands.describe(
-        status="Global bot online status",
-        activity_type="Activity type or clear",
-        text="Custom note or activity text (max 128 chars; supports {servers}, {users}, {prefix})",
-        stream_url="Twitch or YouTube URL (required for Streaming)",
+        status="Trạng thái trực tuyến toàn cục của bot",
+        activity_type="Loại hoạt động hoặc xóa trạng thái",
+        text="Nội dung ghi chú/hoạt động (tối đa 128 ký tự; hỗ trợ {servers}, {users}, {prefix})",
+        stream_url="URL Twitch hoặc YouTube (bắt buộc khi chọn Đang phát trực tiếp)",
     )
     async def presence(
         self,
@@ -615,19 +615,23 @@ class Owner(MoonCog):
         text: str | None = None,
         stream_url: str | None = None,
     ) -> None:
-        """Set the bot's global status, custom note, activity, or live stream URL."""
+        """Đặt trạng thái toàn cục, ghi chú tùy chỉnh, hoạt động hoặc link phát trực tiếp của bot."""
         await require_bot_owner(self.bot, ctx.author)
         lang = await lang_of(ctx)
 
         norm_status = status.strip().lower()
         if norm_status not in STATUS_MAP:
-            raise commands.BadArgument(
-                f"Invalid status '{status}'. Choose: {', '.join(STATUS_MAP)}."
+            raise Problem.from_key(
+                "presence.err.invalid_status",
+                status=status,
+                options=", ".join(STATUS_MAP),
             )
         norm_activity = activity_type.strip().lower()
         if norm_activity not in ACTIVITY_KEYS:
-            raise commands.BadArgument(
-                f"Invalid activity_type '{activity_type}'. Choose: {', '.join(ACTIVITY_KEYS)}."
+            raise Problem.from_key(
+                "presence.err.invalid_activity",
+                activity=activity_type,
+                options=", ".join(ACTIVITY_KEYS),
             )
 
         clean_text = (text or "").strip()
@@ -658,7 +662,7 @@ class Owner(MoonCog):
             tone=Tone.SUCCESS,
         )
         await api(
-            "Send presence summary",
+            "Gửi tóm tắt trạng thái bot",
             ctx.send(embed=embed, ephemeral=True),
         )
 
@@ -666,7 +670,7 @@ class Owner(MoonCog):
     @app_commands.default_permissions(administrator=True)
     @is_bot_owner()
     async def presence_panel(self, ctx: commands.Context[Any]) -> None:
-        """Open the interactive Bot Presence, Custom Note & Stream control panel."""
+        """Mở bảng điều khiển tương tác Trạng thái, Ghi chú & Stream của bot."""
         await require_bot_owner(self.bot, ctx.author)
         lang = await lang_of(ctx)
         current = await self.bot.db.presence()
@@ -685,7 +689,7 @@ class Owner(MoonCog):
         )
         view = PresencePanelView(self, current, lang=lang)
         message = await api(
-            "Send presence panel",
+            "Gửi bảng điều khiển trạng thái bot",
             ctx.send(embed=embed, view=view, ephemeral=True),
         )
         view.message = message

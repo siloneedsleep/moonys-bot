@@ -34,9 +34,11 @@ def load_locale(lang: str) -> dict[str, str]:
     return {str(k): str(v) for k, v in data.items()}
 
 
-def t(lang: str | None, key: str, **kwargs: Any) -> str:
+def t(lang: str | None = DEFAULT_LANGUAGE, key: str = "", **kwargs: Any) -> str:
     code = normalize_lang(lang)
     template = load_locale(code).get(key)
+    if template is None and code != DEFAULT_LANGUAGE:
+        template = load_locale(DEFAULT_LANGUAGE).get(key)
     if template is None and code != "en":
         template = load_locale("en").get(key)
     if template is None:

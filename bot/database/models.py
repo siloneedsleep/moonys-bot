@@ -1,24 +1,26 @@
 from dataclasses import dataclass, field, fields
 from typing import ClassVar, Literal
 
+from bot.utils.i18n import DEFAULT_LANGUAGE, normalize_lang
+
 
 @dataclass(slots=True)
 class GiveawayTemplateConfig:
     outside_text_active: str = "🎉 **Giveaway đang diễn ra** 🎉"
     outside_text_ended: str = "🎊 **Giveaway đã kết thúc** 🎊"
     embed_color: str = "#6762D4"
-    title_active: str = ""
-    title_ended: str = ""
+    title_active: str = "✨ Giveaway bắt đầu ✨"
+    title_ended: str = "✨ Giveaway đã kết thúc ✨"
     prize_template: str = "**{prize}**"
-    host_line: str = "🔹 **Tổ chức bởi :** {host}"
-    ends_line: str = "🔹 **Thời gian :** {time}"
+    host_line: str = "🔹 **Tổ chức bởi:** {host}"
+    ends_line: str = "🔹 **Kết thúc:** {time}"
     ended_status_text: str = "`Đã kết thúc`"
-    entrants_line: str = "🔹 **Người tham gia :** **{count}**"
-    winners_line: str = "🔹 **Người chiến thắng :** {winners}"
-    requirements_line: str = "🔹 **Điều kiện :** {req}"
+    entrants_line: str = "🔹 **Người tham gia:** {count}"
+    winners_line: str = "🔹 **Người chiến thắng:** {winners}"
+    requirements_line: str = "🔹 **Điều kiện:** {req}"
     banner_url: str | None = None
     thumbnail_url: str | None = None
-    footer_template: str = "{winners_count} người thắng | Kết thúc lúc"
+    footer_template: str = "Ꮺ ָ࣪ ˖ {winners_count} người thắng"
     footer_icon_url: str | None = None
     join_button_emoji: str | None = "🎉"
     join_button_label: str = "Tham gia"
@@ -60,7 +62,7 @@ class GuildConfig(Record):
     join_window: int = 15
     age_days: int = 7
     nuke_limit: int = 3
-    language: str = "vi"
+    language: str = DEFAULT_LANGUAGE
     giveaway_banner_url: str | None = None
     giveaway_thumbnail_url: str | None = None
     giveaway_header_emoji: str = "🎉"
@@ -70,6 +72,7 @@ class GuildConfig(Record):
     )
 
     def __post_init__(self) -> None:
+        self.language = normalize_lang(self.language)
         if isinstance(self.giveaway_template, dict):
             cleaned = {
                 k: v for k, v in self.giveaway_template.items() if k in _TEMPLATE_FIELDS

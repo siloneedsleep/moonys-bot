@@ -169,7 +169,11 @@ async def restriction(
     config = await bot.db.config(member.guild.id)
     lang = config.language
     if not getattr(config, category.lower()):
-        return t(lang, "checks.module_disabled", module=category.lower())
+        module_key = f"checks.module.{category.lower()}"
+        module_label = t(lang, module_key)
+        if module_label == module_key:
+            module_label = category.lower()
+        return t(lang, "checks.module_disabled", module=module_label)
     if member.guild_permissions.administrator:
         return None
     parent = channel.parent if isinstance(channel, discord.Thread) else channel
@@ -202,7 +206,7 @@ async def command_guard(ctx: commands.Context) -> bool:
         lang = await guild_lang(ctx.bot, ctx.guild.id)
         options: dict[str, Any] = {}
         if ctx.interaction is None:
-            await attempt("Delete restricted command", ctx.message.delete())
+            await attempt("Xóa tin nhắn lệnh bị giới hạn", ctx.message.delete())
             options["delete_after"] = 5
         await respond(
             ctx,

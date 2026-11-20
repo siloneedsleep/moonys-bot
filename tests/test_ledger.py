@@ -197,6 +197,22 @@ class LedgerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(loaded.rotate_interval, 45)
 
     async def test_giveaway_template_persistence_across_restart(self) -> None:
+        defaults = GiveawayTemplateConfig()
+        self.assertEqual(
+            defaults.outside_text_active, "🎉 **Giveaway đang diễn ra** 🎉"
+        )
+        self.assertEqual(defaults.outside_text_ended, "🎊 **Giveaway đã kết thúc** 🎊")
+        self.assertEqual(defaults.title_active, "✨ Giveaway bắt đầu ✨")
+        self.assertEqual(defaults.title_ended, "✨ Giveaway đã kết thúc ✨")
+        self.assertEqual(defaults.host_line, "🔹 **Tổ chức bởi:** {host}")
+        self.assertEqual(defaults.ends_line, "🔹 **Kết thúc:** {time}")
+        self.assertEqual(defaults.ended_status_text, "`Đã kết thúc`")
+        self.assertEqual(defaults.entrants_line, "🔹 **Người tham gia:** {count}")
+        self.assertEqual(defaults.winners_line, "🔹 **Người chiến thắng:** {winners}")
+        self.assertEqual(defaults.footer_template, "Ꮺ ָ࣪ ˖ {winners_count} người thắng")
+        self.assertEqual(defaults.join_button_label, "Tham gia")
+        self.assertEqual(defaults.list_button_label, "Danh sách")
+
         custom_tpl = GiveawayTemplateConfig(
             outside_text_active="✨ **Moonys GA Live** ✨",
             outside_text_ended="🌙 **Moonys GA Ended** 🌙",

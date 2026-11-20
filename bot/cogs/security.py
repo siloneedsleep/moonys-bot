@@ -4,9 +4,10 @@ import asyncio
 import logging
 from datetime import timedelta
 from time import monotonic
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
 import discord
+from discord import app_commands
 from discord.ext import commands
 
 from bot.cogs.quarantine import Quarantine
@@ -137,11 +138,11 @@ class Security(MoonCog):
             if member.bot or not member.guild_permissions.administrator:
                 continue
             if not await attempt(
-                "DM emergency alert", member.send(embed=embed, view=view)
+                "Gửi cảnh báo khẩn cấp qua DM", member.send(embed=embed, view=view)
             ):
                 if isinstance(channel, discord.TextChannel):
                     await attempt(
-                        "Ping administrator",
+                        "Nhắc quản trị viên",
                         channel.send(
                             member.mention,
                             embed=embed,
@@ -157,17 +158,29 @@ class Security(MoonCog):
                     )
 
     @hybrid()
-    @discord.app_commands.default_permissions(administrator=True)
+    @app_commands.default_permissions(administrator=True)
+    @app_commands.choices(
+        mode=[
+            app_commands.Choice(name="🔒 Bật khóa khẩn cấp (on)", value="on"),
+            app_commands.Choice(name="🔓 Tắt & khôi phục quyền gốc (off)", value="off"),
+        ]
+    )
+    @app_commands.describe(
+        mode="Chọn bật khóa khẩn cấp (on) hoặc tắt để khôi phục quyền gốc (off)"
+    )
     @is_guild_owner()
-    async def panic(self, ctx: commands.Context, mode: Literal["on", "off"]) -> None:
-        """Lock the server or restore its saved permissions."""
+    async def panic(self, ctx: commands.Context, mode: str) -> None:
+        """Khóa khẩn cấp toàn server hoặc khôi phục lại quyền ban đầu."""
         guild = guild_of(ctx)
         await require_guild_owner(self.bot, guild, ctx.author)
+        norm_mode = mode.strip().lower()
+        if norm_mode not in ("on", "off"):
+            raise Problem.from_key("panic.err.mode")
         lang = await guild_lang(self.bot, guild.id)
         await acknowledge(ctx, True)
         status = await self.panic_change(
             guild,
-            mode == "on",
+            norm_mode == "on",
             t(lang, "panic.requested_by", user=ctx.author, user_id=ctx.author.id),
             ctx.message.id,
         )
@@ -183,7 +196,7 @@ class Security(MoonCog):
     ) -> None:
         await acknowledge(interaction, True)
         member = await api(
-            "Verify administrator", guild.fetch_member(interaction.user.id)
+            "Xác minh quản trị viên", guild.fetch_member(interaction.user.id)
         )
         if not await check_bot_owner(self.bot, member):
             require_admin(member)
@@ -337,11 +350,11 @@ class Security(MoonCog):
             try:
                 check_target(member)
                 banned = await attempt(
-                    "BotGuard auto-ban",
+                    "Tự động Ban bởi BotGuard",
                     guild.ban(
                         member,
                         delete_message_seconds=86400,
-                        reason=f"BotGuard score {assessment.score}/100: {factor_summary}"[
+                        reason=f"Điểm BotGuard {assessment.score}/100: {factor_summary}"[
                             :512
                         ],
                     ),
@@ -432,7 +445,7 @@ class Security(MoonCog):
 
             for delay in (0, 0.8, 2):
                 await asyncio.sleep(delay)
-                entries = await api("Read matching webhook audit entries", matches())
+                entries = await api("Đọc nhật ký webhook", matches())
                 if entries:
                     for entry in reversed(entries):
                         await self._enforce_audit_entry(
@@ -460,7 +473,7 @@ class Security(MoonCog):
 
         for delay in (0, 0.8, 2):
             await asyncio.sleep(delay)
-            entry = await api("Read matching audit entry", match())
+            entry = await api("Đọc nhật ký kiểm duyệt", match())
             if entry:
                 await self._enforce_audit_entry(guild, entry, action, target)
                 return
@@ -504,7 +517,7 @@ class Security(MoonCog):
         )
         try:
             check_target(actor)
-            await replace_roles(actor, [], "Moonys anti-nuke")
+            await replace_roles(actor, [], "Moonys chống nuke")
             reason += " " + t(lang, "botguard.antinuke_stripped")
         except Problem as exc:
             reason += f" {exc.render(lang)}"
@@ -512,11 +525,11 @@ class Security(MoonCog):
         await log_event(guild, config.logs, title, reason, lang=lang)
         owner = await resolve_member(guild, guild.owner_id)
         embed = EmbedFactory.build(title, reason, Tone.DANGER, lang=lang)
-        if not await attempt("Alert owner", owner.send(embed=embed)):
+        if not await attempt("Cảnh báo chủ server", owner.send(embed=embed)):
             channel = guild.get_channel(config.alerts)
             if isinstance(channel, discord.TextChannel):
                 await attempt(
-                    "Alert owner in server",
+                    "Cảnh báo chủ server trong kênh",
                     channel.send(
                         owner.mention,
                         embed=embed,

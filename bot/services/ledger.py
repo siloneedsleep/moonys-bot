@@ -9,7 +9,7 @@ from typing import Literal
 from bot.database.adapter import Repository, Transaction
 from bot.database.models import CoupleData, UserEconomy
 from bot.utils.discord_io import Problem
-from bot.utils.i18n import t
+from bot.utils.i18n import DEFAULT_LANGUAGE, t
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,10 +47,20 @@ def consume(wallet: UserEconomy, item: str) -> None:
     wallet.inventory[item] -= 1
 
 
-def cooldown(wallet: UserEconomy, action: str, now: int, wait: int) -> None:
+def cooldown(
+    wallet: UserEconomy,
+    action: str,
+    now: int,
+    wait: int,
+    lang: str = DEFAULT_LANGUAGE,
+) -> None:
     ready = wallet.timers.get(action, 0) + wait
     if action in wallet.timers and now < ready:
-        raise Problem.from_key("economy.err.cooldown", action=action, ready=ready)
+        raise Problem.from_key(
+            "economy.err.cooldown",
+            action=t(lang, f"economy.action.{action}"),
+            ready=ready,
+        )
     wallet.timers[action] = now
 
 
@@ -90,7 +100,7 @@ class Ledger:
                 payout = 100 + min(10, wallet.streak - 1) * 10
                 detail = t(lang, "economy.earn_daily_detail", streak=wallet.streak)
             elif action == "work":
-                cooldown(wallet, action, now, 1800)
+                cooldown(wallet, action, now, 1800, lang)
                 tier = min(len(JOB_KEYS) - 1, wallet.jobs // 5)
                 payout = self.random.randint(55, 85) + 35 * tier
                 wallet.jobs += 1
@@ -101,7 +111,7 @@ class Ledger:
                     jobs=wallet.jobs,
                 )
             else:
-                cooldown(wallet, action, now, 900)
+                cooldown(wallet, action, now, 900, lang)
                 rare = self.random.randrange(100) < (
                     35 if wallet.inventory.get("charm") else 10
                 )
@@ -165,7 +175,7 @@ class Ledger:
             target = await tx.get(UserEconomy, guild, victim)
             if min(thief.balance, target.balance) < 50:
                 raise Problem.from_key("economy.err.rob_min")
-            cooldown(thief, "rob", int(self.clock()), 3600)
+            cooldown(thief, "rob", int(self.clock()), 3600, lang)
             if target.inventory.get("shield", 0):
                 consume(target, "shield")
                 detail = t(lang, "economy.rob_blocked")
@@ -191,7 +201,7 @@ class Ledger:
 
         async def update(tx: Transaction) -> str:
             wallet = await tx.get(UserEconomy, guild, user)
-            cooldown(wallet, "flip", int(self.clock()), 5)
+            cooldown(wallet, "flip", int(self.clock()), 5, lang)
             charge(wallet, bet)
             landed = self.random.choice(("heads", "tails"))
             if side == landed:

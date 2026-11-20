@@ -92,9 +92,9 @@ async def respond(
             if target.response.is_done()
             else target.response.send_message
         )
-        await api("Send response", sender(ephemeral=private, **kwargs))
+        await api("Gửi phản hồi", sender(ephemeral=private, **kwargs))
     else:
-        await api("Send response", target.send(ephemeral=private, **kwargs))
+        await api("Gửi phản hồi", target.send(ephemeral=private, **kwargs))
 
 
 async def acknowledge(
@@ -105,7 +105,7 @@ async def acknowledge(
     )
     if interaction and not interaction.response.is_done():
         await api(
-            "Acknowledge interaction",
+            "Xác nhận tương tác",
             interaction.response.defer(ephemeral=private, thinking=True),
         )
 
@@ -132,8 +132,10 @@ async def failure(
         body = t(lang, "errors.cooldown", seconds=f"{error.retry_after:.0f}")
     elif isinstance(error, Problem):
         body = error.render(lang)
+    elif isinstance(error, commands.MissingRequiredArgument):
+        body = t(lang, "errors.missing_arg", param=error.param.name)
     elif isinstance(error, commands.UserInputError):
-        body = str(error)
+        body = t(lang, "errors.bad_input", detail=str(error))
     elif isinstance(error, (commands.CheckFailure, discord.app_commands.CheckFailure)):
         body = t(lang, "errors.no_access")
     else:
@@ -167,7 +169,7 @@ async def log_event(
     channel = guild.get_channel(channel_id)
     if isinstance(channel, discord.TextChannel):
         return await attempt(
-            "Post security log",
+            "Ghi nhật ký bảo mật",
             channel.send(embed=EmbedFactory.build(title, text, tone, lang=lang)),
         )
     return False

@@ -122,13 +122,13 @@ class Lockdown:
                 )
             if enable and snapshot and snapshot.phase == "restoring":
                 raise Problem.from_key("lockdown.finish_restore_first")
-            channels = await api("Read server channels", guild.fetch_channels())
+            channels = await api("Đọc danh sách kênh", guild.fetch_channels())
             surfaces = [c for c in channels if isinstance(c, Channel)]
             if snapshot is None:
-                roles = await api("Read server roles", guild.fetch_roles())
+                roles = await api("Đọc danh sách vai trò", guild.fetch_roles())
                 everyone = next(r for r in roles if r.id == guild.id)
                 live = await api(
-                    "Read verification level", self.bot.fetch_guild(guild.id)
+                    "Đọc mức xác minh server", self.bot.fetch_guild(guild.id)
                 )
                 snapshot = LockdownSnapshot(
                     guild.id,
@@ -146,7 +146,7 @@ class Lockdown:
             permissions = discord.Permissions(snapshot.permissions)
             try:
                 await api(
-                    "Update everyone permissions",
+                    "Cập nhật quyền @everyone",
                     guild.default_role.edit(
                         permissions=stripped(permissions) if enable else permissions,
                         reason=reason,
@@ -162,7 +162,7 @@ class Lockdown:
             target_invites = True if enable else snapshot.invites_disabled
             try:
                 await api(
-                    "Update guild security level",
+                    "Cập nhật mức bảo mật server",
                     guild.edit(
                         verification_level=target_verification,
                         invites_disabled=target_invites,
@@ -176,7 +176,7 @@ class Lockdown:
                     # Non-Community servers reject INVITES_DISABLED; still apply verification level.
                     try:
                         await api(
-                            "Update verification level",
+                            "Cập nhật mức xác minh server",
                             guild.edit(
                                 verification_level=target_verification,
                                 reason=reason,
@@ -221,8 +221,8 @@ class Lockdown:
         state = snapshot.channels[key]
         if not enable and state["synced"] and channel.category:
             await api(
-                "Restore category sync",
-                channel.edit(sync_permissions=True, reason="Moonys unlock"),
+                "Khôi phục đồng bộ quyền danh mục",
+                channel.edit(sync_permissions=True, reason="Moonys mở khóa"),
             )
         else:
             before = channel.overwrites
@@ -230,7 +230,7 @@ class Lockdown:
             if before == after:
                 return
             await api(
-                "Update channel lockdown",
-                channel.edit(overwrites=after, reason="Moonys panic"),
+                "Cập nhật khóa kênh",
+                channel.edit(overwrites=after, reason="Moonys khóa khẩn cấp"),
             )
         await asyncio.sleep(0.2)

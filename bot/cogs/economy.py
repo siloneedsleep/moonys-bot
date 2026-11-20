@@ -4,6 +4,7 @@ import re
 from typing import TYPE_CHECKING, Literal
 
 import discord
+from discord import app_commands
 from discord.ext import commands
 
 from bot.database.adapter import Transaction
@@ -21,10 +22,11 @@ if TYPE_CHECKING:
 
 class Economy(MoonCog):
     @hybrid("ECONOMY")
+    @app_commands.describe(member="Thành viên cần xem ví (bỏ trống để xem ví của bạn)")
     async def bal(
         self, ctx: commands.Context, member: discord.Member | None = None
     ) -> None:
-        """View a member's MoonCoin and inventory."""
+        """Xem số dư MoonCoin và túi đồ của thành viên."""
         guild = guild_of(ctx)
         lang = await guild_lang(self.bot, guild.id)
         user = member or ctx.author
@@ -55,22 +57,22 @@ class Economy(MoonCog):
 
     @hybrid("ECONOMY")
     async def daily(self, ctx: commands.Context) -> None:
-        """Collect a daily reward and build your UTC-day streak."""
+        """Nhận thưởng điểm danh mỗi ngày UTC và tích chuỗi."""
         await self.reward(ctx, "daily")
 
     @hybrid("ECONOMY")
     async def work(self, ctx: commands.Context) -> None:
-        """Earn MoonCoin and progress to higher job tiers."""
+        """Làm việc kiếm MoonCoin và thăng cấp bậc nghề nghiệp."""
         await self.reward(ctx, "work")
 
     @hybrid("ECONOMY")
     async def hunt(self, ctx: commands.Context) -> None:
-        """Find and sell lunar loot."""
+        """Săn tìm và bán chiến lợi phẩm mặt trăng."""
         await self.reward(ctx, "hunt")
 
     @hybrid("ECONOMY")
     async def shop(self, ctx: commands.Context) -> None:
-        """Browse the MoonCoin shop."""
+        """Xem danh sách vật phẩm trong cửa hàng MoonCoin."""
         lang = await guild_lang(self.bot, guild_of(ctx).id)
         rows = [
             t(
@@ -85,23 +87,36 @@ class Economy(MoonCog):
         await respond(ctx, t(lang, "economy.shop_title"), "\n\n".join(rows), lang=lang)
 
     @hybrid("ECONOMY")
+    @app_commands.choices(
+        item=[
+            app_commands.Choice(name="💍 Nhẫn cưới (ring)", value="ring"),
+            app_commands.Choice(name="🍀 Bùa may mắn (charm)", value="charm"),
+            app_commands.Choice(name="🛡️ Khiên bảo vệ (shield)", value="shield"),
+            app_commands.Choice(name="🎨 Role màu cá nhân (color)", value="color"),
+        ]
+    )
+    @app_commands.describe(
+        item="Vật phẩm muốn mua trong cửa hàng",
+        color="Mã màu hex 6 ký tự khi mua role màu cá nhân (VD: 8F83FF)",
+    )
     async def buy(
         self,
         ctx: commands.Context,
-        item: Literal["ring", "charm", "shield", "color"],
+        item: str,
         color: str = "8F83FF",
     ) -> None:
-        """Buy a shop item. For a personal role, supply a six-digit hex color."""
-        if item == "color" and not re.fullmatch(r"#?[0-9a-fA-F]{6}", color):
+        """Mua vật phẩm cửa hàng (nhập mã hex 6 ký tự cho role màu cá nhân)."""
+        norm_item = item.strip().lower()
+        if norm_item == "color" and not re.fullmatch(r"#?[0-9a-fA-F]{6}", color):
             raise Problem.from_key("economy.err.hex_color")
         guild = guild_of(ctx)
         lang = await guild_lang(self.bot, guild.id)
-        if item != "color":
-            body = await self.bot.ledger.buy(guild.id, ctx.author.id, item)
+        if norm_item != "color":
+            body = await self.bot.ledger.buy(guild.id, ctx.author.id, norm_item)
         else:
             await acknowledge(ctx)
             async with self.bot.locks.for_key(("color", guild.id, ctx.author.id)):
-                body = await self.bot.ledger.buy(guild.id, ctx.author.id, item)
+                body = await self.bot.ledger.buy(guild.id, ctx.author.id, norm_item)
                 await self.personal_color(
                     member_of(ctx), discord.Color(int(color.lstrip("#"), 16))
                 )
@@ -119,16 +134,16 @@ class Economy(MoonCog):
             if role.permissions.value or not role.is_assignable() or role.managed:
                 raise Problem.from_key("economy.err.color_role_changed")
             await api(
-                "Recolor personal role", role.edit(color=color, reason="Moonys shop")
+                "Đổi màu role cá nhân", role.edit(color=color, reason="Cửa hàng Moonys")
             )
         else:
             role = await api(
-                "Create personal role",
+                "Tạo role màu cá nhân",
                 guild.create_role(
                     name=f"Moon • {member.id}",
                     color=color,
                     permissions=discord.Permissions.none(),
-                    reason="Moonys shop",
+                    reason="Cửa hàng Moonys",
                 ),
             )
 
@@ -138,11 +153,14 @@ class Economy(MoonCog):
                 await tx.put(account)
 
             await self.bot.db.run(remember)
-        await api("Assign personal color", member.add_roles(role, reason="Moonys shop"))
+        await api(
+            "Gán role màu cá nhân", member.add_roles(role, reason="Cửa hàng Moonys")
+        )
 
     @hybrid("ECONOMY")
+    @app_commands.describe(member="Thành viên bạn muốn thử trộm MoonCoin")
     async def rob(self, ctx: commands.Context, member: discord.Member) -> None:
-        """Risk a fine to steal MoonCoin from another player."""
+        """Mạo hiểm trộm MoonCoin từ người chơi khác."""
         if member.bot:
             raise Problem.from_key("economy.err.human_member")
         guild = guild_of(ctx)
@@ -151,8 +169,9 @@ class Economy(MoonCog):
         await respond(ctx, t(lang, "economy.rob_title"), body, lang=lang)
 
     @hybrid("ECONOMY")
+    @app_commands.describe(bet="Số MoonCoin muốn đặt cược")
     async def coinflip(self, ctx: commands.Context, bet: int) -> None:
-        """Wager MoonCoin and choose a side."""
+        """Đặt cược MoonCoin và chọn mặt đồng xu."""
         amount_ok(bet)
         guild = guild_of(ctx)
         lang = await guild_lang(self.bot, guild.id)
@@ -181,7 +200,7 @@ class Economy(MoonCog):
 
     @hybrid("ECONOMY")
     async def leaderboard(self, ctx: commands.Context) -> None:
-        """Toggle between the richest members and couples with the most love."""
+        """Xem bảng xếp hạng giàu nhất và cặp đôi nhiều điểm yêu nhất."""
         guild = guild_of(ctx)
         lang = await guild_lang(self.bot, guild.id)
 

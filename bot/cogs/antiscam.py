@@ -27,7 +27,7 @@ from bot.utils.discord_io import (
     respond,
 )
 from bot.utils.embed_factory import EmbedFactory, Tone
-from bot.utils.i18n import t
+from bot.utils.i18n import DEFAULT_LANGUAGE, t
 from bot.utils.security_helpers import check_target, resolve_member
 
 if TYPE_CHECKING:
@@ -226,13 +226,15 @@ def suspicious(message: discord.Message) -> bool:
     return False
 
 
-def server_scam_reason(message: discord.Message) -> str | None:
+def server_scam_reason(
+    message: discord.Message, lang: str = DEFAULT_LANGUAGE
+) -> str | None:
     parts: list[tuple[bool, discord.Message | discord.MessageSnapshot]] = [
         (False, message),
         *((True, snap) for snap in message.message_snapshots),
     ]
     for is_forwarded, part in parts:
-        suffix = " (forwarded snapshot)" if is_forwarded else ""
+        suffix = t(lang, "antiscam.scam.forwarded_suffix") if is_forwarded else ""
         texts = _extract_part_texts(part)
         if not texts:
             continue
@@ -246,20 +248,20 @@ def server_scam_reason(message: discord.Message) -> str | None:
         )
 
         if PHISHING_LOOKALIKE.search(norm.folded):
-            return f"phishing lookalike / typosquat signature{suffix}"
+            return t(lang, "antiscam.scam.lookalike", suffix=suffix)
 
         if "mrbeast" in norm.compact:
             if "mrbeast" not in norm.raw_lower:
-                return f"obfuscated MrBeast scam signature{suffix}"
+                return t(lang, "antiscam.scam.mrbeast_obfuscated", suffix=suffix)
             if (
                 has_delivery
                 or MRBEAST_LURE.search(norm.folded)
                 or MRBEAST_LURE.search(norm.leet)
             ):
-                return f"MrBeast scam lure{suffix}"
+                return t(lang, "antiscam.scam.mrbeast_lure", suffix=suffix)
 
         if GENERIC_PHISH_LURE.search(norm.compact) and (has_delivery or is_forwarded):
-            return f"phishing lure{suffix}"
+            return t(lang, "antiscam.scam.phish_lure", suffix=suffix)
     return None
 
 
@@ -364,7 +366,7 @@ class AppealModal(MoonModal):
             if not delivered:
                 owner = await resolve_member(self.guild, self.guild.owner_id)
                 await api(
-                    "Deliver appeal to owner",
+                    "Gửi kháng nghị tới chủ server",
                     owner.send(
                         embed=EmbedFactory.build(title, body, Tone.WARN, lang=lang)
                     ),
@@ -410,7 +412,7 @@ class Antiscam(MoonCog):
             )
             if key and channel is None:
                 try:
-                    channel = await api("Find honeypot", guild.fetch_channel(key))
+                    channel = await api("Tìm kênh Honeypot", guild.fetch_channel(key))
                 except Problem as exc:
                     if not isinstance(exc.__cause__, discord.NotFound) or selected:
                         raise
@@ -418,15 +420,17 @@ class Antiscam(MoonCog):
                 raise Problem.from_key("antiscam.err.text_channel")
             if channel is None:
                 channel = await api(
-                    "Create honeypot",
+                    "Tạo kênh Honeypot",
                     guild.create_text_channel(
-                        TRAP_CHANNEL_NAME, position=0, reason="Moonys honeypot"
+                        TRAP_CHANNEL_NAME,
+                        position=0,
+                        reason="Kênh bẫy chống scam Moonys",
                     ),
                 )
                 await self.bot.db.configure(guild.id, trap=channel.id, trap_warning=0)
                 await api(
-                    "Position honeypot",
-                    channel.move(beginning=True, reason="Moonys honeypot"),
+                    "Đặt vị trí kênh Honeypot",
+                    channel.move(beginning=True, reason="Kênh bẫy chống scam Moonys"),
                 )
             if selected and selected != config.trap:
                 await self.bot.db.configure(guild.id, trap=channel.id, trap_warning=0)
@@ -440,24 +444,28 @@ class Antiscam(MoonCog):
                     edit_kwargs["name"] = TRAP_CHANNEL_NAME
                 if edit_kwargs:
                     await api(
-                        "Configure honeypot",
-                        channel.edit(reason="Moonys honeypot", **edit_kwargs),
+                        "Cấu hình kênh Honeypot",
+                        channel.edit(
+                            reason="Kênh bẫy chống scam Moonys", **edit_kwargs
+                        ),
                     )
             if restore_position and channel.position != 0:
                 await attempt(
-                    "Restore honeypot position",
-                    channel.move(beginning=True, reason="Moonys honeypot"),
+                    "Khôi phục vị trí kênh Honeypot",
+                    channel.move(beginning=True, reason="Kênh bẫy chống scam Moonys"),
                 )
             warning = config.trap_warning if channel.id == config.trap else 0
             if warning:
                 try:
-                    await api("Verify honeypot warning", channel.fetch_message(warning))
+                    await api(
+                        "Kiểm tra cảnh báo Honeypot", channel.fetch_message(warning)
+                    )
                     return channel
                 except Problem as exc:
                     if not isinstance(exc.__cause__, discord.NotFound):
                         raise
             message = await api(
-                "Post honeypot warning",
+                "Đăng cảnh báo Honeypot",
                 channel.send(
                     embed=EmbedFactory.build(
                         t(lang, "antiscam.warning_title"),
@@ -577,7 +585,7 @@ class Antiscam(MoonCog):
         lang = config.language
         until = discord.utils.utcnow() + timedelta(hours=24)
         ok = await attempt(
-            "Timeout account", member.timeout(until, reason=reason[:512])
+            "Timeout tài khoản", member.timeout(until, reason=reason[:512])
         )
         await log_event(
             guild,
@@ -598,7 +606,7 @@ class Antiscam(MoonCog):
                     )
                 )
             await attempt(
-                "DM timeout appeal",
+                "Gửi DM kháng nghị timeout",
                 member.send(
                     embed=EmbedFactory.build(
                         t(lang, "antiscam.timeout_dm_title"),
@@ -689,7 +697,7 @@ class Antiscam(MoonCog):
 
         if message.channel.id == config.trap:
             if message.webhook_id:
-                await attempt("Delete webhook honeypot message", message.delete())
+                await attempt("Xóa tin webhook trong kênh bẫy", message.delete())
                 await log_event(
                     guild,
                     config.logs,
@@ -706,15 +714,15 @@ class Antiscam(MoonCog):
                 return
             if not isinstance(member, discord.Member) or staff(member, config):
                 return
-            await attempt("Delete honeypot message", message.delete())
+            await attempt("Xóa tin trong kênh bẫy", message.delete())
             evidence = f"{member.mention} • <#{config.trap}> • `{message.id}`"
             if suspicious(message):
                 ok = await attempt(
-                    "Ban honeypot account",
+                    "Ban tài khoản vi phạm kênh bẫy",
                     guild.ban(
                         member,
                         delete_message_seconds=86400,
-                        reason=f"High-risk honeypot post {message.id}",
+                        reason=f"Tin rủi ro cao trong kênh bẫy {message.id}",
                     ),
                 )
                 await log_event(
@@ -737,14 +745,14 @@ class Antiscam(MoonCog):
                 t(lang, "antiscam.trap_timeout_failed"),
                 evidence,
                 t(lang, "antiscam.timeout_dm_trap", guild=guild.name),
-                f"Plain honeypot post {message.id}",
+                f"Nhắn tin trong kênh bẫy {message.id}",
             )
             return
 
         if message.webhook_id:
-            reason = server_scam_reason(message)
+            reason = server_scam_reason(message, lang=lang)
             if reason:
-                await attempt("Delete webhook scam message", message.delete())
+                await attempt("Xóa tin scam từ webhook", message.delete())
                 await log_event(
                     guild,
                     config.logs,
@@ -768,9 +776,9 @@ class Antiscam(MoonCog):
         ):
             return
 
-        scam = server_scam_reason(message)
+        scam = server_scam_reason(message, lang=lang)
         if scam:
-            await attempt("Delete scam message", message.delete())
+            await attempt("Xóa tin scam", message.delete())
             evidence = t(
                 lang,
                 "antiscam.server_scam_body",
@@ -786,7 +794,7 @@ class Antiscam(MoonCog):
                 message.id,
                 t(lang, "antiscam.server_scam_title"),
                 evidence,
-                f"Anti-scam: {scam}",
+                f"Chống scam: {scam}",
             )
             return
 
@@ -797,7 +805,7 @@ class Antiscam(MoonCog):
                 for cid in dict.fromkeys(m.channel.id for m in spam_messages)
             )
             for spam_msg in spam_messages:
-                await attempt("Delete cross-channel spam", spam_msg.delete())
+                await attempt("Xóa tin spam đa kênh", spam_msg.delete())
             evidence = t(
                 lang,
                 "antiscam.spam_body",
@@ -811,11 +819,11 @@ class Antiscam(MoonCog):
                 try:
                     check_target(member)
                     banned = await attempt(
-                        "Ban cross-channel scammer",
+                        "Ban tài khoản spam scam đa kênh",
                         guild.ban(
                             member,
                             delete_message_seconds=86400,
-                            reason=f"Cross-channel scam spam ({len(spam_messages)} msgs in {int(SPAM_WINDOW)}s)",
+                            reason=f"Spam scam đa kênh ({len(spam_messages)} tin trong {int(SPAM_WINDOW)}s)",
                         ),
                     )
                 except Problem as exc:
@@ -850,7 +858,7 @@ class Antiscam(MoonCog):
                 message.id,
                 t(lang, "antiscam.spam_detected_title"),
                 evidence,
-                f"Cross-channel spam across {channel_mentions}",
+                t(lang, "antiscam.spam_reason", channels=channel_mentions),
             )
 
     async def check_impersonation(self, member: discord.Member) -> bool:
@@ -907,10 +915,19 @@ class Antiscam(MoonCog):
             return True
         self._impersonation_seen[cache_key] = now
 
-        role_label = "Owner" if matched_vip.id == guild.owner_id else "Admin"
-        reason = (
-            f"Impersonating {role_label} {matched_vip.display_name} ({matched_vip.id}) "
-            f"as '{member.display_name}'"
+        role_label = t(
+            lang,
+            "antiscam.role_owner"
+            if matched_vip.id == guild.owner_id
+            else "antiscam.role_admin",
+        )
+        reason = t(
+            lang,
+            "antiscam.impersonation_reason",
+            role=role_label,
+            vip_name=matched_vip.display_name,
+            vip_id=matched_vip.id,
+            display_name=member.display_name,
         )
         evidence = t(
             lang,
@@ -986,7 +1003,7 @@ class Antiscam(MoonCog):
         await self.pending(guild, interaction, button)
         config = await self.bot.db.config(guild.id)
         await api(
-            "Open appeal form",
+            "Mở biểu mẫu kháng nghị",
             interaction.response.send_modal(
                 AppealModal(self, guild, button, config.language)
             ),

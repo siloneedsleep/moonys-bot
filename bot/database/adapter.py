@@ -17,6 +17,7 @@ from pymongo.errors import ServerSelectionTimeoutError
 
 from bot.config import Settings
 from bot.database.models import BotPresenceConfig, GuildConfig, Record
+from bot.utils.i18n import normalize_lang
 
 R = TypeVar("R", bound=Record)
 T = TypeVar("T")
@@ -94,6 +95,8 @@ class Repository(ABC):
         async def update(tx: Transaction) -> GuildConfig:
             config = await tx.get(GuildConfig, guild)
             for name, value in changes.items():
+                if name == "language":
+                    value = normalize_lang(value)
                 setattr(config, name, value)
             await tx.put(config)
             return config

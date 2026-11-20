@@ -162,7 +162,11 @@ OPTION_TYPE_LABELS: dict[discord.AppCommandOptionType, str] = {
 
 def _localized_description(info: CommandInfo, lang: str) -> str:
     key = f"help.cmd.{info.name}"
-    if key in load_locale(lang) or key in load_locale("en"):
+    if (
+        key in load_locale(lang)
+        or key in load_locale(DEFAULT_LANGUAGE)
+        or key in load_locale("en")
+    ):
         return t(lang, key)
     return info.description or t(lang, "help.no_description")
 
@@ -173,11 +177,13 @@ def _format_permissions(info: CommandInfo, lang: str) -> str:
     if info.rank == "OWNER_SERVER":
         return t(lang, "help.perm_owner_server")
     if info.default_permissions and info.default_permissions.value:
-        names = [
-            flag.replace("_", " ").title()
-            for flag, enabled in info.default_permissions
-            if enabled
-        ]
+        names: list[str] = []
+        for flag, enabled in info.default_permissions:
+            if not enabled:
+                continue
+            perm_key = f"help.perm.{flag}"
+            label = t(lang, perm_key)
+            names.append(label if label != perm_key else flag.replace("_", " ").title())
         if info.cog_name == "Giveaway":
             names.append(t(lang, "help.perm_giveaway_extra"))
         return ", ".join(names)
@@ -437,7 +443,10 @@ async def _channel_restriction_status(
     lang = config.language
     if not info.category_filter:
         return t(lang, "help.restriction_unrestricted")
-    module_name = info.category_filter.title()
+    module_key = f"checks.module.{info.category_filter.lower()}"
+    module_name = t(lang, module_key)
+    if module_name == module_key:
+        module_name = info.category_filter.title()
     if await check_bot_owner(bot, member):
         return t(lang, "help.restriction_bot_owner", module=module_name)
     enabled = bool(getattr(config, info.category_filter.lower(), True))
@@ -572,7 +581,12 @@ class Help(MoonCog):
                     if param.required
                     else t(lang, "help.param_optional", default=param.default)
                 )
-                kind = " | ".join(param.choices) if param.choices else param.type_name
+                type_key = f"help.type.{param.type_name}"
+                localized_type = t(lang, type_key)
+                type_label = (
+                    localized_type if localized_type != type_key else param.type_name
+                )
+                kind = " | ".join(param.choices) if param.choices else type_label
                 extra = f" — {param.description}" if param.description else ""
                 param_lines.append(f"• `{param.name}` (`{kind}`, {req}){extra}")
             lines.append(t(lang, "help.detail_params_header") + "\n".join(param_lines))
@@ -596,11 +610,11 @@ class Help(MoonCog):
         return EmbedFactory.build(title, "\n".join(lines), Tone.BRAND, lang=lang)
 
     @hybrid(name="help")
-    @app_commands.describe(command_name="Optional command name to inspect in detail")
+    @app_commands.describe(command_name="Tên lệnh cần tra cứu chi tiết (tùy chọn)")
     async def help_command(
         self, ctx: commands.Context, command_name: str | None = None
     ) -> None:
-        """Browse interactive help categories or inspect a single command."""
+        """Mở trung tâm trợ giúp tương tác hoặc tra cứu chi tiết một lệnh."""
         guild = guild_of(ctx)
         member = member_of(ctx)
         config = await self.bot.db.config(guild.id)
@@ -637,7 +651,11 @@ class Help(MoonCog):
                 )
                 return
             if not await can_view_command(self.bot, found, member):
-                req_rank = RANK_NAMES.get(found.rank, "Administrator")
+                req_rank = (
+                    t(lang, "help.rank.admin")
+                    if found.rank == "ADMIN"
+                    else RANK_NAMES.get(found.rank, t(lang, "help.rank.admin"))
+                )
                 await respond(
                     ctx,
                     t(lang, "help.restricted_title"),
@@ -651,7 +669,7 @@ class Help(MoonCog):
             embed = await self._render_command_detail(
                 found, member, ctx.channel, config
             )
-            await api("Send command help", ctx.send(embed=embed))
+            await api("Gửi trợ giúp lệnh", ctx.send(embed=embed))
             return
 
         visible = await self._visible_commands(member)
@@ -698,7 +716,7 @@ class Help(MoonCog):
             lang=lang,
             toggle_language=toggle_language,
         )
-        message = await api("Send help menu", ctx.send(embed=embed, view=view))
+        message = await api("Gửi menu trợ giúp", ctx.send(embed=embed, view=view))
         view.message = message
 
     @help_command.autocomplete("command_name")

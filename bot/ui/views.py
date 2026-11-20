@@ -66,7 +66,7 @@ class ChoiceView(discord.ui.View):
     async def choose(self, interaction: discord.Interaction, value: str) -> None:
         if interaction.user.id != self.user:
             raise Problem.from_key("buttons.choice_owner_only")
-        await api("Acknowledge choice", interaction.response.defer())
+        await api("Xác nhận lựa chọn", interaction.response.defer())
         async with self.lock:
             if self.done:
                 raise Problem.from_key("buttons.choice_recorded")
@@ -81,7 +81,7 @@ class ChoiceView(discord.ui.View):
             if self.done:
                 self.stop()
             await api(
-                "Update result",
+                "Cập nhật kết quả",
                 interaction.edit_original_response(
                     embed=EmbedFactory.build(title, body, tone, lang=lang),
                     view=self if self.repeat else None,
@@ -439,7 +439,7 @@ class GiveawayEntrantsView(discord.ui.View):
         self.index = max(0, min(len(self.pages) - 1, self.index + delta))
         self._sync()
         await api(
-            "Turn entrants page",
+            "Chuyển trang danh sách tham gia",
             interaction.response.edit_message(embed=self.pages[self.index], view=self),
         )
 
@@ -454,7 +454,7 @@ class GiveawayEntrantsView(discord.ui.View):
             if isinstance(child, discord.ui.Button):
                 child.disabled = True
         if self.message is not None:
-            await attempt("Disable expired entrants list", self.message.edit(view=self))
+            await attempt("Khóa danh sách đã hết hạn", self.message.edit(view=self))
 
     async def on_error(
         self,
@@ -521,7 +521,7 @@ class HelpSelect(discord.ui.Select):
             option.default = option.value == selected
         embed = await self.view.render(selected)
         await api(
-            "Switch help category",
+            "Chuyển danh mục trợ giúp",
             interaction.response.edit_message(embed=embed, view=self.view),
         )
 
@@ -549,7 +549,7 @@ class HelpLanguageButton(discord.ui.Button):
         self.label = t(new_lang, "lang.toggle_button")
         self.view.select.apply_locale(new_options, self.view.current, new_lang)
         await api(
-            "Switch help language",
+            "Đổi ngôn ngữ trợ giúp",
             interaction.response.edit_message(embed=embed, view=self.view),
         )
 
@@ -586,7 +586,7 @@ class HelpView(discord.ui.View):
             if isinstance(child, (discord.ui.Select, discord.ui.Button)):
                 child.disabled = True
         if self.message is not None:
-            await attempt("Disable expired help menu", self.message.edit(view=self))
+            await attempt("Khóa menu trợ giúp đã hết hạn", self.message.edit(view=self))
 
     async def on_error(
         self,

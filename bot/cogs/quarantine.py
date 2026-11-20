@@ -4,6 +4,7 @@ import logging
 from typing import TYPE_CHECKING
 
 import discord
+from discord import app_commands
 from discord.ext import commands
 
 from bot.database.models import Case, GuildConfig, LockdownSnapshot
@@ -84,23 +85,27 @@ async def configure_room(
         async with bot.locks.for_key(("panic", guild.id)):
             if not await bot.db.find(LockdownSnapshot, guild.id):
                 await api(
-                    "Configure interrogation room",
+                    "Cấu hình phòng thẩm vấn",
                     channel.edit(
-                        overwrites=overwrites, reason="Moonys quarantine setup"
+                        overwrites=overwrites, reason="Cấu hình phòng cách ly Moonys"
                     ),
                 )
 
 
 class Quarantine(MoonCog):
     @hybrid()
+    @app_commands.describe(
+        member="Thành viên cần đưa vào phòng cách ly",
+        reason="Lý do mở vụ việc cách ly (tùy chọn)",
+    )
     async def quarantine(
         self,
         ctx: commands.Context,
         member: discord.Member,
         *,
-        reason: str = "Staff review",
+        reason: str = "Staff kiểm tra",
     ) -> None:
-        """Open or resume a private staff investigation."""
+        """Mở hoặc tiếp tục phòng thẩm vấn cách ly riêng tư với Staff."""
         config = await self.bot.db.config(guild_of(ctx).id)
         lang = config.language
         actor = member_of(ctx)
@@ -148,24 +153,24 @@ class Quarantine(MoonCog):
                 )
                 await self.bot.db.save(case)
             if assignable(member) != [role]:
-                await replace_roles(member, [role], f"Quarantine: {case.reason}")
+                await replace_roles(member, [role], f"Cách ly: {case.reason}")
             thread = None
             if case.thread:
                 try:
                     thread = await api(
-                        "Fetch interrogation", guild.fetch_channel(case.thread)
+                        "Tải phòng thẩm vấn", guild.fetch_channel(case.thread)
                     )
                 except Problem as exc:
                     if not isinstance(exc.__cause__, discord.NotFound):
                         raise
             if thread is None:
                 thread = await api(
-                    "Create private interrogation",
+                    "Tạo phòng thẩm vấn riêng tư",
                     room.create_thread(
-                        name=f"interrogation-{member.name}"[:100],
+                        name=f"tham-van-{member.name}"[:100],
                         type=discord.ChannelType.private_thread,
                         invitable=False,
-                        reason="Moonys quarantine",
+                        reason="Cách ly Moonys",
                     ),
                 )
                 case.thread = thread.id
@@ -175,25 +180,29 @@ class Quarantine(MoonCog):
                 raise Problem.from_key("quarantine.err.not_thread")
             if thread.archived:
                 await api(
-                    "Reopen interrogation",
-                    thread.edit(archived=False, reason="Resume case"),
+                    "Mở lại phòng thẩm vấn",
+                    thread.edit(archived=False, reason="Tiếp tục vụ việc"),
                 )
-            await api("Invite quarantined member", thread.add_user(member))
+            await api("Mời thành viên bị cách ly", thread.add_user(member))
             for moderator in await members(guild):
                 if not moderator.bot and any(
                     r.id in config.staff_roles for r in moderator.roles
                 ):
-                    await api("Invite case staff", thread.add_user(moderator))
+                    await api(
+                        "Mời Staff vào phòng thẩm vấn", thread.add_user(moderator)
+                    )
             if case.panel:
                 try:
-                    await api("Find case controls", thread.fetch_message(case.panel))
+                    await api(
+                        "Tìm bảng điều khiển vụ việc", thread.fetch_message(case.panel)
+                    )
                 except Problem as exc:
                     if not isinstance(exc.__cause__, discord.NotFound):
                         raise
                     case.panel = 0
             if not case.panel:
                 panel = await api(
-                    "Post case evidence",
+                    "Gửi hồ sơ vụ việc",
                     thread.send(
                         embed=EmbedFactory.build(
                             t(lang, "quarantine.panel_title"),
@@ -253,7 +262,8 @@ class Quarantine(MoonCog):
                 if not member:
                     try:
                         member = await api(
-                            "Fetch case member", guild.fetch_member(case.id)
+                            "Tải thông tin thành viên vụ việc",
+                            guild.fetch_member(case.id),
                         )
                     except Problem as exc:
                         if (
@@ -288,19 +298,19 @@ class Quarantine(MoonCog):
         action = case.phase.removeprefix("archive-")
         if case.phase == "ban":
             await api(
-                "Ban confirmed scammer",
+                "Ban đối tượng xác nhận scam",
                 guild.ban(
                     discord.Object(case.id),
-                    reason=f"Case {case.thread}: {case.reason}"[:512],
+                    reason=f"Vụ việc {case.thread}: {case.reason}"[:512],
                 ),
             )
         elif case.phase == "restore":
-            member = await api("Fetch quarantined member", guild.fetch_member(case.id))
+            member = await api("Tải thành viên bị cách ly", guild.fetch_member(case.id))
             check_target(member)
             roles = [r for key in case.roles if (r := guild.get_role(key))]
             if any(not r.is_assignable() for r in roles):
                 raise Problem.from_key("quarantine.err.role_hierarchy")
-            await replace_roles(member, roles, f"Exonerated in case {case.thread}")
+            await replace_roles(member, roles, f"Minh oan trong vụ việc {case.thread}")
         if not case.phase.startswith("archive-"):
             case.phase = f"archive-{action}"
             await self.bot.db.save(case)
@@ -311,7 +321,7 @@ class Quarantine(MoonCog):
             t(
                 lang,
                 "quarantine.decision_body",
-                action=action,
+                action=t(lang, f"quarantine.action.{action}"),
                 user_id=case.id,
                 staff_id=case.decided_by,
                 thread_id=case.thread,
@@ -321,25 +331,25 @@ class Quarantine(MoonCog):
             lang=lang,
         )
         try:
-            thread = await api("Fetch case thread", guild.fetch_channel(case.thread))
+            thread = await api("Tải thread vụ việc", guild.fetch_channel(case.thread))
             if isinstance(thread, discord.Thread):
                 if action == "restore":
                     try:
                         if thread.archived:
                             await api(
-                                "Reopen case for closure", thread.edit(archived=False)
+                                "Mở lại vụ việc để đóng", thread.edit(archived=False)
                             )
                         await api(
-                            "Remove former case participant",
+                            "Gỡ thành viên khỏi phòng thẩm vấn",
                             thread.remove_user(discord.Object(case.id)),
                         )
                     except Problem as exc:
                         if not isinstance(exc.__cause__, discord.NotFound):
                             raise
                 await api(
-                    "Seal case thread",
+                    "Khóa & lưu trữ thread vụ việc",
                     thread.edit(
-                        locked=True, archived=True, reason=f"Case closed: {action}"
+                        locked=True, archived=True, reason=f"Đóng vụ việc: {action}"
                     ),
                 )
         except Problem as exc:
