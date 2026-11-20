@@ -1,0 +1,99 @@
+from dataclasses import dataclass, field
+from typing import ClassVar, Literal
+
+
+@dataclass(slots=True)
+class Record:
+    bucket: ClassVar[str]
+    guild_id: int
+    id: int = 0
+
+    @property
+    def rank(self) -> int:
+        return 0
+
+
+@dataclass(slots=True)
+class GuildConfig(Record):
+    bucket: ClassVar[str] = "config"
+    trap: int = 0
+    trap_warning: int = 0
+    logs: int = 0
+    alerts: int = 0
+    room: int = 0
+    quarantine_role: int = 0
+    staff_roles: list[int] = field(default_factory=list)
+    trusted_roles: list[int] = field(default_factory=list)
+    channels: list[int] = field(default_factory=list)
+    mode: Literal["BLACKLIST", "WHITELIST"] = "BLACKLIST"
+    economy: bool = True
+    marriage: bool = True
+    join_limit: int = 8
+    join_window: int = 15
+    age_days: int = 7
+    nuke_limit: int = 3
+
+
+@dataclass(slots=True)
+class UserEconomy(Record):
+    bucket: ClassVar[str] = "wallet"
+    balance: int = 0
+    inventory: dict[str, int] = field(default_factory=dict)
+    timers: dict[str, int] = field(default_factory=dict)
+    streak: int = 0
+    jobs: int = 0
+    couple: int = 0
+    color_role: int = 0
+
+    @property
+    def rank(self) -> int:
+        return self.balance
+
+
+@dataclass(slots=True)
+class CoupleData(Record):
+    bucket: ClassVar[str] = "couple"
+    partners: list[int] = field(default_factory=list)
+    married_at: int = 0
+    love_points: int = 0
+    last_love: int = -1
+    streak: int = 0
+    bank: int = 0
+    tier: int = 0
+
+    @property
+    def rank(self) -> int:
+        return self.love_points
+
+
+@dataclass(slots=True)
+class LockdownSnapshot(Record):
+    bucket: ClassVar[str] = "panic"
+    incident: int = 0
+    permissions: int = 0
+    verification: int = 0
+    channels: dict[str, dict[str, int | bool]] = field(default_factory=dict)
+    reason: str = ""
+    phase: str = "locking"
+    announced: bool = False
+
+
+@dataclass(slots=True)
+class Case(Record):
+    bucket: ClassVar[str] = "case"
+    roles: list[int] = field(default_factory=list)
+    quarantine_role: int = 0
+    room: int = 0
+    thread: int = 0
+    panel: int = 0
+    reason: str = ""
+    phase: str = "opening"
+    decided_by: int = 0
+
+
+@dataclass(slots=True)
+class Appeal(Record):
+    bucket: ClassVar[str] = "appeal"
+    incident: int = 0
+    expires: int = 0
+    submitted: bool = False

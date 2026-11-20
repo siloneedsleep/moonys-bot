@@ -1,0 +1,210 @@
+from __future__ import annotations
+
+import asyncio
+from typing import TYPE_CHECKING
+
+import discord
+
+from bot.database.models import LockdownSnapshot
+from bot.utils.discord_io import Problem, api
+from bot.utils.security_helpers import LOCK_FLAGS, stripped
+
+if TYPE_CHECKING:
+    from bot.main import Moonys
+
+Channel = (
+    discord.TextChannel
+    | discord.ForumChannel
+    | discord.VoiceChannel
+    | discord.StageChannel
+)
+State = dict[str, int | bool]
+Overwrites = dict[
+    discord.Role | discord.Member | discord.Object, discord.PermissionOverwrite
+]
+MASK = discord.Permissions(**dict.fromkeys(LOCK_FLAGS, True)).value
+
+
+def capture(channel: Channel) -> State:
+    state: State = {"synced": channel.permissions_synced}
+    bot = channel.guild.me
+    if bot and not bot.guild_permissions.administrator:
+        messaging = discord.Permissions(
+            send_messages=True, send_messages_in_threads=True
+        )
+        state["bot_send"] = channel.permissions_for(bot).value & messaging.value
+    for target, overwrite in channel.overwrites.items():
+        allow, deny = overwrite.pair()
+        if target.id == channel.guild.id or allow.value & MASK or target == bot:
+            state[f"a{target.id}"] = allow.value & MASK
+            state[f"d{target.id}"] = deny.value & MASK
+            state[f"r{target.id}"] = (
+                isinstance(target, discord.Role)
+                or getattr(target, "type", None) is discord.Role
+            )
+    return state
+
+
+def changes(channel: Channel, original: State, locking: bool) -> Overwrites:
+    result = channel.overwrites
+    everyone = channel.guild.default_role
+    if locking:
+        for target, overwrite in list(result.items()):
+            allow, deny = overwrite.pair()
+            if allow.value & MASK:
+                result[target] = discord.PermissionOverwrite.from_pair(
+                    discord.Permissions(allow.value & ~MASK),
+                    deny,
+                )
+        result.setdefault(everyone, discord.PermissionOverwrite()).update(
+            **dict.fromkeys(LOCK_FLAGS, False)
+        )
+        if original.get("bot_send") and channel.guild.me:
+            overwrite = result.setdefault(
+                channel.guild.me, discord.PermissionOverwrite()
+            )
+            allow, deny = overwrite.pair()
+            result[channel.guild.me] = discord.PermissionOverwrite.from_pair(
+                discord.Permissions(allow.value | original["bot_send"]),
+                discord.Permissions(deny.value & ~original["bot_send"]),
+            )
+        return result
+    targets = {target.id: target for target in result}
+    restore_ids = {int(k[1:]) for k in original if k.startswith("a")} | {everyone.id}
+    if original.get("bot_send") and channel.guild.me:
+        restore_ids.add(channel.guild.me.id)
+    for key in restore_ids:
+        recipient = targets.get(key)
+        if recipient is None:
+            if key == everyone.id or original.get(f"r{key}"):
+                recipient = channel.guild.get_role(key)
+            else:
+                recipient = discord.Object(key, type=discord.User)
+            if recipient is None:
+                continue
+        allow, deny = result.get(recipient, discord.PermissionOverwrite()).pair()
+        restored = discord.PermissionOverwrite.from_pair(
+            discord.Permissions((allow.value & ~MASK) | original.get(f"a{key}", 0)),
+            discord.Permissions((deny.value & ~MASK) | original.get(f"d{key}", 0)),
+        )
+        if restored.is_empty() and f"a{key}" not in original:
+            result.pop(recipient, None)
+        else:
+            result[recipient] = restored
+    return result
+
+
+class Lockdown:
+    def __init__(self, bot: Moonys) -> None:
+        self.bot = bot
+
+    async def apply(
+        self,
+        guild: discord.Guild,
+        enable: bool,
+        reason: str,
+        incident: int,
+        *,
+        expected: int = 0,
+        automatic: bool = False,
+    ) -> tuple[LockdownSnapshot | None, str]:
+        async with self.bot.locks.for_key(("panic", guild.id)):
+            snapshot = await self.bot.db.find(LockdownSnapshot, guild.id)
+            if expected and (not snapshot or snapshot.incident != expected):
+                raise Problem("This alert belongs to a closed incident.")
+            if not enable and not snapshot:
+                return None, "The server is already unlocked."
+            if enable and snapshot and automatic:
+                return snapshot, f"Existing incident • {snapshot.phase}."
+            if enable and snapshot and snapshot.phase == "restoring":
+                raise Problem("Finish the pending restore with panic off first.")
+            channels = await api("Read server channels", guild.fetch_channels())
+            surfaces = [c for c in channels if isinstance(c, Channel)]
+            if snapshot is None:
+                roles = await api("Read server roles", guild.fetch_roles())
+                everyone = next(r for r in roles if r.id == guild.id)
+                live = await api(
+                    "Read verification level", self.bot.fetch_guild(guild.id)
+                )
+                snapshot = LockdownSnapshot(
+                    guild.id,
+                    incident=incident,
+                    permissions=everyone.permissions.value,
+                    verification=live.verification_level.value,
+                    reason=reason,
+                    channels={str(c.id): capture(c) for c in surfaces},
+                )
+            snapshot.phase = "locking" if enable else "restoring"
+            await self.bot.db.save(snapshot)
+            errors = []
+            permissions = discord.Permissions(snapshot.permissions)
+            try:
+                await api(
+                    "Update everyone permissions",
+                    guild.default_role.edit(
+                        permissions=stripped(permissions) if enable else permissions,
+                        reason=reason,
+                    ),
+                )
+            except Problem as exc:
+                errors.append(str(exc))
+            try:
+                await api(
+                    "Update verification level",
+                    guild.edit(
+                        verification_level=discord.VerificationLevel.highest
+                        if enable
+                        else discord.VerificationLevel(snapshot.verification),
+                        reason=reason,
+                    ),
+                )
+            except Problem as exc:
+                errors.append(str(exc))
+            for channel in surfaces:
+                try:
+                    await self.channel(channel, snapshot, enable)
+                except Problem as exc:
+                    errors.append(f"<#{channel.id}> {exc}")
+            if errors:
+                return snapshot, (
+                    f"**{len(errors)} update(s) pending.** Snapshot retained. "
+                    f"Retry `/panic {'on' if enable else 'off'}`.\n"
+                    + "\n".join(errors[:5])
+                )
+            if enable:
+                snapshot.phase = "active"
+                await self.bot.db.save(snapshot)
+            else:
+                await self.bot.db.delete(snapshot)
+            return (
+                snapshot,
+                "Lockdown active."
+                if enable
+                else "Permissions and verification level restored.",
+            )
+
+    async def channel(
+        self, channel: Channel, snapshot: LockdownSnapshot, enable: bool
+    ) -> None:
+        key = str(channel.id)
+        if key not in snapshot.channels:
+            if not enable:
+                return
+            snapshot.channels[key] = capture(channel)
+            await self.bot.db.save(snapshot)
+        state = snapshot.channels[key]
+        if not enable and state["synced"] and channel.category:
+            await api(
+                "Restore category sync",
+                channel.edit(sync_permissions=True, reason="Moonys unlock"),
+            )
+        else:
+            before = channel.overwrites
+            after = changes(channel, state, enable)
+            if before == after:
+                return
+            await api(
+                "Update channel lockdown",
+                channel.edit(overwrites=after, reason="Moonys panic"),
+            )
+        await asyncio.sleep(0.2)

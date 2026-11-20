@@ -1,0 +1,104 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+import pkgutil
+from typing import TypeVar, cast
+
+import discord
+from discord import app_commands
+from discord.ext import commands
+
+import bot.cogs
+from bot.config import Settings
+from bot.database.adapter import Repository, open_repository
+from bot.services.ledger import Ledger
+from bot.ui.views import IncidentButton
+from bot.utils.checks import Handled, command_guard
+from bot.utils.discord_io import Problem, failure
+from bot.utils.security_helpers import Locks
+
+C = TypeVar("C", bound=commands.Cog)
+
+
+class MoonysTree(app_commands.CommandTree):
+    async def on_error(
+        self, interaction: discord.Interaction, error: app_commands.AppCommandError
+    ) -> None:
+        await failure(interaction, error)
+
+
+class Moonys(commands.Bot):
+    db: Repository
+    ledger: Ledger
+
+    def cog(self, model: type[C]) -> C:
+        cog = self.get_cog(model.__cog_name__)
+        if cog is None:
+            raise Problem(f"The {model.__cog_name__} module is unavailable.")
+        return cast(C, cog)
+
+    def __init__(self, settings: Settings) -> None:
+        intents = discord.Intents.default()
+        intents.members = True
+        intents.message_content = True
+        intents.moderation = True
+        super().__init__(
+            command_prefix=settings.prefix,
+            intents=intents,
+            help_command=None,
+            tree_cls=MoonysTree,
+            allowed_mentions=discord.AllowedMentions.none(),
+            max_ratelimit_timeout=300,
+        )
+        self.settings = settings
+        self.locks = Locks()
+        self.add_check(command_guard)
+
+    async def setup_hook(self) -> None:
+        self.db = await open_repository(self.settings)
+        self.ledger = Ledger(self.db)
+        for module in pkgutil.iter_modules(bot.cogs.__path__, "bot.cogs."):
+            if not module.ispkg:
+                await self.load_extension(module.name)
+        self.add_dynamic_items(IncidentButton)
+        test_guild = (
+            discord.Object(self.settings.dev_guild) if self.settings.dev_guild else None
+        )
+        if test_guild:
+            self.tree.copy_global_to(guild=test_guild)
+        await self.tree.sync(guild=test_guild)
+
+    async def on_message(self, message: discord.Message) -> None:
+        if message.author.bot or not message.content.startswith(self.settings.prefix):
+            return
+        if message.guild:
+            config = await self.db.config(message.guild.id)
+            if message.channel.id == config.trap:
+                return
+        await self.process_commands(message)
+
+    async def on_command_error(
+        self, ctx: commands.Context, error: commands.CommandError
+    ) -> None:
+        if not isinstance(error, (Handled, commands.CommandNotFound)):
+            await failure(ctx, error)
+
+    async def close(self) -> None:
+        try:
+            await super().close()
+        finally:
+            if hasattr(self, "db"):
+                await self.db.close()
+                del self.db
+
+
+async def main() -> None:
+    settings = Settings.load()
+    async with Moonys(settings) as client:
+        await client.start(settings.token)
+
+
+if __name__ == "__main__":
+    discord.utils.setup_logging(level=logging.INFO)
+    asyncio.run(main())

@@ -1,0 +1,37 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import discord
+from discord import app_commands
+
+from bot.ui.setup_v2 import SetupView
+from bot.utils.checks import MoonCog, guild_of, require_admin
+from bot.utils.discord_io import api
+
+if TYPE_CHECKING:
+    from bot.main import Moonys
+
+
+class Setup(MoonCog):
+    @app_commands.command(
+        name="setup", description="Configure Moonys security, economy, and marriage."
+    )
+    @app_commands.guild_only()
+    @app_commands.default_permissions(administrator=True)
+    async def panel(self, interaction: discord.Interaction) -> None:
+        require_admin(interaction.user)
+        await api(
+            "Open setup", interaction.response.defer(ephemeral=True, thinking=True)
+        )
+        config = await self.bot.db.config(guild_of(interaction).id)
+        await api(
+            "Show setup",
+            interaction.edit_original_response(
+                view=SetupView(self.bot, interaction.user.id, config)
+            ),
+        )
+
+
+async def setup(bot: Moonys) -> None:
+    await bot.add_cog(Setup(bot))

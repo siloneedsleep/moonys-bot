@@ -1,0 +1,129 @@
+from __future__ import annotations
+
+import asyncio
+import os
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+
+from bot.config import Settings
+from bot.database.adapter import MongoRepository, Transaction, open_repository
+from bot.database.models import CoupleData, GuildConfig, UserEconomy
+from bot.services.ledger import Ledger
+from bot.utils.discord_io import Problem
+
+
+class LedgerTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.settings = Settings(
+            "offline",
+            "!",
+            os.getenv("MOONYS_TEST_MONGO_URI", ""),
+            f"moonys_test_{uuid4().hex}",
+            Path(self.temp.name, "moonys.sqlite3"),
+            None,
+        )
+        self.repo = await open_repository(self.settings)
+        self.now = 1_800_000_000
+        self.ledger = Ledger(self.repo, lambda: self.now)
+
+    async def asyncTearDown(self) -> None:
+        if isinstance(self.repo, MongoRepository):
+            await self.repo.client.drop_database(self.settings.database)
+        await self.repo.close()
+
+    async def seed(self, user: int, balance: int) -> None:
+        await self.repo.save(UserEconomy(1, user, balance=balance))
+
+    async def test_atomic_claim_streak_and_isolation(self) -> None:
+        claims = await asyncio.gather(
+            *(self.ledger.earn(1, 11, "daily") for _ in range(12)),
+            return_exceptions=True,
+        )
+        self.assertEqual(sum(isinstance(x, str) for x in claims), 1)
+        self.assertTrue(all(isinstance(x, (str, Problem)) for x in claims))
+        self.now += 86400
+        await self.ledger.earn(1, 11, "daily")
+        self.now += 2 * 86400
+        await self.ledger.earn(1, 11, "daily")
+        wallet = await self.repo.get(UserEconomy, 1, 11)
+        self.assertEqual((wallet.balance, wallet.streak), (310, 1))
+        self.assertEqual((await self.repo.get(UserEconomy, 2, 11)).balance, 0)
+
+    async def test_simultaneous_proposals_bank_and_divorce(self) -> None:
+        await self.seed(11, 2000)
+        await self.ledger.buy(1, 11, "ring")
+        proposals = await asyncio.gather(
+            self.ledger.marry(1, 11, 22, 123),
+            self.ledger.marry(1, 11, 33, 456),
+            return_exceptions=True,
+        )
+        winner = next(x for x in proposals if isinstance(x, CoupleData))
+        self.assertEqual(sum(isinstance(x, Problem) for x in proposals), 1)
+        partner = winner.partners[1]
+        await self.ledger.household(1, 11, "deposit", 1001)
+        withdrawals = await asyncio.gather(
+            *(self.ledger.household(1, partner, "withdraw", 800) for _ in range(2)),
+            return_exceptions=True,
+        )
+        self.assertEqual(sum(isinstance(x, str) for x in withdrawals), 1)
+        self.assertEqual(sum(isinstance(x, Problem) for x in withdrawals), 1)
+        with self.assertRaises(Problem):
+            await self.ledger.household(1, 11, "divorce", expected=987)
+        await self.ledger.household(1, 11, "divorce", expected=winner.id)
+        wallets = [await self.repo.get(UserEconomy, 1, k) for k in winner.partners]
+        self.assertTrue(all(w.couple == 0 for w in wallets))
+        self.assertEqual(sum(w.balance for w in wallets), 1500 - 41)
+        self.assertIsNone(await self.repo.find(CoupleData, 1, winner.id))
+
+    async def test_shared_bonus_love_streak_and_persistence(self) -> None:
+        await self.seed(11, 1500)
+        await self.ledger.buy(1, 11, "ring")
+        await self.ledger.marry(1, 11, 22, 777)
+        await self.ledger.household(1, 11, "deposit", 500)
+        await self.ledger.household(1, 22, "upgrade")
+        await self.ledger.household(1, 11, "love")
+        with self.assertRaises(Problem):
+            await self.ledger.household(1, 22, "love")
+        await self.ledger.earn(1, 22, "daily")
+        self.assertEqual((await self.repo.get(UserEconomy, 1, 22)).balance, 105)
+        self.now += 86400
+        await self.ledger.household(1, 22, "love")
+        self.assertIn("21 love", await self.ledger.ranking(1, True))
+        await self.repo.close()
+        self.repo = await open_repository(self.settings)
+        self.assertEqual((await self.repo.get(CoupleData, 1, 777)).tier, 1)
+
+    async def test_rollback_and_config_merge(self) -> None:
+        async def abort(tx: Transaction) -> None:
+            await tx.put(UserEconomy(1, 98, balance=90))
+            raise Problem("abort")
+
+        with self.assertRaises(Problem):
+            await self.repo.run(abort)
+        self.assertIsNone(await self.repo.find(UserEconomy, 1, 98))
+        await asyncio.gather(
+            self.repo.configure(1, logs=22), self.repo.configure(1, alerts=33)
+        )
+        self.assertEqual(await self.repo.config(1), await self.repo.get(GuildConfig, 1))
+        self.assertEqual((await self.repo.config(1)).logs, 22)
+
+    async def test_shield_color_and_durable_cooldowns(self) -> None:
+        await self.seed(11, 2500)
+        await self.seed(22, 1500)
+        await self.ledger.buy(1, 22, "shield")
+        self.assertIn("blocked", await self.ledger.rob(1, 11, 22))
+        with self.assertRaises(Problem):
+            await self.ledger.rob(1, 11, 22)
+        await self.ledger.buy(1, 11, "color")
+        await self.ledger.buy(1, 11, "color")
+        self.assertEqual((await self.repo.get(UserEconomy, 1, 11)).balance, 1000)
+        await self.ledger.flip(1, 11, 10, "heads")
+        with self.assertRaises(Problem):
+            await self.ledger.flip(1, 11, 10, "tails")
+        await self.ledger.earn(1, 11, "hunt")
+        with self.assertRaises(Problem):
+            await self.ledger.earn(1, 11, "hunt")
