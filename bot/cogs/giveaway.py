@@ -15,7 +15,14 @@ from bot.database.adapter import Transaction
 from bot.database.models import GiveawayData, UserEconomy
 from bot.services.ledger import MAX_AMOUNT, charge
 from bot.ui.views import giveaway_view
-from bot.utils.checks import MoonCog, guild_of, hybrid, member_of, staff
+from bot.utils.checks import (
+    MoonCog,
+    check_bot_owner,
+    guild_of,
+    hybrid,
+    member_of,
+    staff,
+)
 from bot.utils.discord_io import Problem, acknowledge, api, attempt, respond
 from bot.utils.embed_factory import EmbedFactory, Tone
 
@@ -209,6 +216,8 @@ class Giveaway(MoonCog):
 
     async def _require_manager(self, ctx: commands.Context) -> discord.Member:
         member = member_of(ctx)
+        if await check_bot_owner(self.bot, member):
+            return member
         config = await self.bot.db.config(guild_of(ctx).id)
         if not (staff(member, config) or member.guild_permissions.manage_guild):
             raise Problem(

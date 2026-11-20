@@ -17,6 +17,19 @@ class Problem(Exception):
     """An actionable message suitable for a member or moderator."""
 
 
+class RankDenied(commands.CheckFailure, discord.app_commands.CheckFailure):
+    """Raised when a member lacks the required Owner BOT or Owner Server rank."""
+
+    def __init__(self, rank: str) -> None:
+        self.rank = rank
+        message = (
+            "This action requires **Owner BOT** permission."
+            if rank == "Owner BOT"
+            else "This action requires **Owner Server** (or **Owner BOT**) permission."
+        )
+        super().__init__(message)
+
+
 async def api(action: str, call: Awaitable[T]) -> T:
     try:
         return await call
@@ -80,6 +93,18 @@ async def failure(
     target: discord.Interaction | commands.Context, error: Exception
 ) -> None:
     error = getattr(error, "original", error)
+    if isinstance(error, RankDenied):
+        try:
+            await respond(
+                target,
+                f"Permission Denied • {error.rank}",
+                str(error),
+                Tone.DANGER,
+                private=True,
+            )
+        except Problem as exc:
+            log.warning("%s", exc)
+        return
     if isinstance(error, commands.CommandOnCooldown):
         body = f"Try again in {error.retry_after:.0f} seconds."
     elif isinstance(error, (Problem, commands.UserInputError)):

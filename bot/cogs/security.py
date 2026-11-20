@@ -13,7 +13,16 @@ from bot.cogs.quarantine import Quarantine
 from bot.database.models import Case, GuildConfig, LockdownSnapshot
 from bot.services.lockdown import Channel, Lockdown
 from bot.ui.views import IncidentButton, incident_view
-from bot.utils.checks import MoonCog, guild_of, hybrid, require_admin, staff
+from bot.utils.checks import (
+    MoonCog,
+    check_bot_owner,
+    guild_of,
+    hybrid,
+    is_guild_owner,
+    require_admin,
+    require_guild_owner,
+    staff,
+)
 from bot.utils.discord_io import Problem, acknowledge, api, attempt, log_event, respond
 from bot.utils.embed_factory import EmbedFactory, Tone
 from bot.utils.security_helpers import (
@@ -140,9 +149,10 @@ class Security(MoonCog):
 
     @hybrid()
     @discord.app_commands.default_permissions(administrator=True)
+    @is_guild_owner()
     async def panic(self, ctx: commands.Context, mode: Literal["on", "off"]) -> None:
         """Lock the server or restore its saved permissions."""
-        require_admin(ctx.author)
+        await require_guild_owner(self.bot, guild_of(ctx), ctx.author)
         await acknowledge(ctx, True)
         status = await self.panic_change(
             guild_of(ctx),
@@ -162,7 +172,8 @@ class Security(MoonCog):
         member = await api(
             "Verify administrator", guild.fetch_member(interaction.user.id)
         )
-        require_admin(member)
+        if not await check_bot_owner(self.bot, member):
+            require_admin(member)
         if button.action == "logs":
             config = await self.bot.db.config(guild.id)
             channel = guild.get_channel(config.logs)
@@ -418,6 +429,8 @@ class Security(MoonCog):
             return
         self.seen[entry.id] = now
         actor = await resolve_member(guild, entry.user_id)
+        if await check_bot_owner(self.bot, actor):
+            return
         config = await self.bot.db.config(guild.id)
         if any(r.id in config.trusted_roles for r in actor.roles):
             return

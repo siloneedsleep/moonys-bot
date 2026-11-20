@@ -1,30 +1,120 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 
 import discord
+from discord import app_commands
 from discord.ext import commands
 
 from bot.database.models import GuildConfig
-from bot.utils.discord_io import Problem, attempt, respond
+from bot.utils.discord_io import Problem, RankDenied, attempt, respond
 from bot.utils.embed_factory import Tone
 
 if TYPE_CHECKING:
     from bot.main import Moonys
+
+RankTier = Literal["OWNER_BOT", "OWNER_SERVER"]
+T = TypeVar("T")
 
 
 class Handled(commands.CheckFailure):
     pass
 
 
+async def check_bot_owner(bot: Moonys, user: discord.abc.User) -> bool:
+    if bot.settings.owner_id is not None and user.id == bot.settings.owner_id:
+        return True
+    try:
+        return await bot.is_owner(user)
+    except (discord.HTTPException, AttributeError, RuntimeError):
+        return False
+
+
+async def check_guild_owner(
+    bot: Moonys, guild: discord.Guild | None, user: discord.abc.User
+) -> bool:
+    if await check_bot_owner(bot, user):
+        return True
+    return guild is not None and user.id == guild.owner_id
+
+
+async def require_bot_owner(bot: Moonys, user: discord.abc.User) -> None:
+    if not await check_bot_owner(bot, user):
+        raise RankDenied("Owner BOT")
+
+
+async def require_guild_owner(
+    bot: Moonys, guild: discord.Guild | None, user: discord.abc.User
+) -> None:
+    if not await check_guild_owner(bot, guild, user):
+        raise RankDenied("Owner Server")
+
+
+def _rank_decorator(tier: RankTier) -> Callable[[T], T]:
+    async def prefix_check(ctx: commands.Context[Any]) -> bool:
+        bot = cast("Moonys", ctx.bot)
+        if tier == "OWNER_BOT":
+            await require_bot_owner(bot, ctx.author)
+        else:
+            await require_guild_owner(bot, ctx.guild, ctx.author)
+        return True
+
+    async def app_check(interaction: discord.Interaction) -> bool:
+        bot = cast("Moonys", interaction.client)
+        if tier == "OWNER_BOT":
+            await require_bot_owner(bot, interaction.user)
+        else:
+            await require_guild_owner(bot, interaction.guild, interaction.user)
+        return True
+
+    def decorate(target: T) -> T:
+        if isinstance(target, commands.HybridCommand):
+            target.add_check(prefix_check)
+            target.extras["rank"] = tier
+            if target.app_command is not None:
+                target.app_command.add_check(app_check)
+                target.app_command.extras["rank"] = tier
+            return target
+        if isinstance(target, commands.Command):
+            target.add_check(prefix_check)
+            target.extras["rank"] = tier
+            return target
+        if isinstance(target, app_commands.Command):
+            target.add_check(app_check)
+            target.extras["rank"] = tier
+            return target
+        # Raw callback decorated before @hybrid / @app_commands.command / @commands.command.
+        raw = cast(Any, target)
+        raw.__moonys_rank__ = tier
+        commands.check(prefix_check)(raw)
+        app_commands.check(app_check)(raw)
+        return target
+
+    return decorate
+
+
+def is_bot_owner() -> Callable[[T], T]:
+    """Tier 1 check: allow OWNER_ID from .env or the Discord Application Owner."""
+    return _rank_decorator("OWNER_BOT")
+
+
+def is_guild_owner() -> Callable[[T], T]:
+    """Tier 2 check: allow the current server owner or Owner BOT."""
+    return _rank_decorator("OWNER_SERVER")
+
+
 def hybrid(category: str = "", **kwargs: Any) -> Callable[..., commands.HybridCommand]:
     def decorate(callback: Callable[..., Any]) -> commands.HybridCommand:
+        extras: dict[str, Any] = {"category": category}
+        rank = getattr(callback, "__moonys_rank__", None)
+        if rank:
+            extras["rank"] = rank
         command: commands.HybridCommand = commands.hybrid_command(
-            extras={"category": category}, **kwargs
-        )(discord.app_commands.guild_only()(callback))
+            extras=extras, **kwargs
+        )(app_commands.guild_only()(callback))
         if command.app_command:
-            command.app_command.extras["category"] = category
+            command.app_command.extras.update(extras)
         return command
 
     return decorate
@@ -73,6 +163,8 @@ async def restriction(
 ) -> str | None:
     if not isinstance(member, discord.Member):
         return "Use this command inside a server."
+    if await check_bot_owner(bot, member):
+        return None
     config = await bot.db.config(member.guild.id)
     if not getattr(config, category.lower()):
         return f"The {category.lower()} module is disabled in this server."

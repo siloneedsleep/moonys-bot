@@ -13,6 +13,7 @@ class Settings:
     database: str
     sqlite_path: Path
     dev_guild: int | None
+    owner_id: int | None = None
 
     @classmethod
     def load(cls) -> "Settings":
@@ -20,11 +21,14 @@ class Settings:
         token = os.getenv("DISCORD_TOKEN", "").strip()
         if not token:
             raise ValueError("Set DISCORD_TOKEN in .env before starting Moonys BOT.")
+        dev_guild_raw = os.getenv("DEV_GUILD_ID", "").strip()
+        owner_id_raw = os.getenv("OWNER_ID", "").strip()
         return cls(
             token,
             os.getenv("COMMAND_PREFIX") or "!",
             os.getenv("MONGO_URI", "").strip(),
             os.getenv("MONGO_DATABASE") or "moonys",
             Path(os.getenv("SQLITE_PATH") or "data/moonys.sqlite3"),
-            int(os.environ["DEV_GUILD_ID"]) if os.getenv("DEV_GUILD_ID") else None,
+            int(dev_guild_raw) if dev_guild_raw else None,
+            int(owner_id_raw) if owner_id_raw else None,
         )

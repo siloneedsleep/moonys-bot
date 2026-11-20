@@ -8,7 +8,14 @@ from discord.ext import commands
 
 from bot.database.models import Case, GuildConfig, LockdownSnapshot
 from bot.ui.views import IncidentButton, incident_view
-from bot.utils.checks import MoonCog, guild_of, hybrid, member_of, staff
+from bot.utils.checks import (
+    MoonCog,
+    check_bot_owner,
+    guild_of,
+    hybrid,
+    member_of,
+    staff,
+)
 from bot.utils.discord_io import Problem, acknowledge, api, log_event, respond
 from bot.utils.embed_factory import EmbedFactory, Tone
 from bot.utils.security_helpers import assignable, check_target, members, replace_roles
@@ -96,9 +103,10 @@ class Quarantine(MoonCog):
     ) -> None:
         """Open or resume a private staff investigation."""
         config = await self.bot.db.config(guild_of(ctx).id)
-        if not staff(member_of(ctx), config):
+        actor = member_of(ctx)
+        if not (staff(actor, config) or await check_bot_owner(self.bot, actor)):
             raise Problem("A configured staff member must open a case.")
-        check_target(member, member_of(ctx))
+        check_target(member, None if await check_bot_owner(self.bot, actor) else actor)
         await acknowledge(ctx, True)
         thread = await self.open_case(member, reason[:900])
         await respond(

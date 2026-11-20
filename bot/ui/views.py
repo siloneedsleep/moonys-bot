@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Protocol, Self, cast
 import discord
 
 from bot.utils.checks import restriction
-from bot.utils.discord_io import Problem, api, failure
+from bot.utils.discord_io import Problem, api, attempt, failure
 from bot.utils.embed_factory import EmbedFactory, Tone
 
 if TYPE_CHECKING:
@@ -236,3 +236,72 @@ def giveaway_view(guild: int, giveaway: int, *, ended: bool = False) -> discord.
     else:
         view.add_item(GiveawayJoinButton(guild, giveaway))
     return view
+
+
+HelpOption = tuple[str, str, str]
+HelpRenderer = Callable[[str], Awaitable[discord.Embed]]
+
+
+class HelpSelect(discord.ui.Select):
+    def __init__(self, options: Sequence[HelpOption], current: str) -> None:
+        super().__init__(
+            placeholder="Select a category...",
+            min_values=1,
+            max_values=1,
+            options=[
+                discord.SelectOption(
+                    label=label[:100],
+                    value=key,
+                    description=desc[:100] if desc else None,
+                    default=key == current,
+                )
+                for key, label, desc in options[:25]
+            ],
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        assert isinstance(self.view, HelpView)
+        if interaction.user.id != self.view.owner:
+            raise Problem("Only the member who opened this help menu can use it.")
+        if interaction.message is not None:
+            self.view.message = interaction.message
+        selected = self.values[0]
+        for option in self.options:
+            option.default = option.value == selected
+        embed = await self.view.render(selected)
+        await api(
+            "Switch help category",
+            interaction.response.edit_message(embed=embed, view=self.view),
+        )
+
+
+class HelpView(discord.ui.View):
+    def __init__(
+        self,
+        owner: int,
+        options: Sequence[HelpOption],
+        render: HelpRenderer,
+        *,
+        initial: str = "overview",
+        timeout: float = 60.0,
+    ) -> None:
+        super().__init__(timeout=timeout)
+        self.owner = owner
+        self.render = render
+        self.message: discord.Message | None = None
+        self.add_item(HelpSelect(options, initial))
+
+    async def on_timeout(self) -> None:
+        for child in self.children:
+            if isinstance(child, (discord.ui.Select, discord.ui.Button)):
+                child.disabled = True
+        if self.message is not None:
+            await attempt("Disable expired help menu", self.message.edit(view=self))
+
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item,
+    ) -> None:
+        await failure(interaction, error)

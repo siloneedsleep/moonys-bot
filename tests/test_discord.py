@@ -17,6 +17,7 @@ from bot.cogs.antiscam import (
     suspicious,
 )
 from bot.cogs.giveaway import parse_duration, pick_weighted_winners
+from bot.cogs.help import discover_commands
 from bot.config import Settings
 from bot.database.models import (
     Appeal,
@@ -31,12 +32,21 @@ from bot.services.lockdown import MASK, Lockdown, capture, changes
 from bot.ui.setup_v2 import PAGES, SetupView
 from bot.ui.views import (
     GiveawayJoinButton,
+    HelpSelect,
+    HelpView,
     IncidentButton,
     giveaway_view,
     incident_view,
 )
-from bot.utils.checks import Handled, command_guard
-from bot.utils.discord_io import Problem
+from bot.utils.checks import (
+    Handled,
+    check_bot_owner,
+    check_guild_owner,
+    command_guard,
+    is_bot_owner,
+    is_guild_owner,
+)
+from bot.utils.discord_io import Problem, RankDenied, failure
 from bot.utils.security_helpers import JoinTracker, assess_member_threat, stripped
 
 
@@ -122,14 +132,20 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_command_inventory_and_setup_payloads(self) -> None:
-        self.assertEqual(len(self.bot.cogs), 7)
-        self.assertEqual(len(self.bot.tree.get_commands()), 21)
+        self.assertEqual(len(self.bot.cogs), 9)
+        self.assertEqual(len(self.bot.tree.get_commands()), 23)
+        self.assertIsNone(self.bot.help_command)
+        self.assertIn("bot.cogs.help", self.bot.extensions)
+        self.assertIn("bot.cogs.admin", self.bot.extensions)
         panel = self.bot.tree.get_command("setup")
         self.assertIsNone(self.bot.get_command("setup"))
         self.assertEqual(
             panel.default_permissions, discord.Permissions(administrator=True)
         )
-        for name in ("gcreate", "gend", "greroll", "glist"):
+        say_cmd = self.bot.tree.get_command("say")
+        self.assertIsNotNone(say_cmd)
+        self.assertIsNone(self.bot.get_command("say"))
+        for name in ("gcreate", "gend", "greroll", "glist", "help"):
             self.assertIsNotNone(self.bot.get_command(name))
             self.assertIsNotNone(self.bot.tree.get_command(name))
         for name in (
@@ -1007,3 +1023,349 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             (await self.bot.db.get(UserEconomy, guild.id, other_entrant)).balance, 0
         )
+
+    async def test_dynamic_help_discovery_categories_lookup_and_timeout(self) -> None:
+        guild = self.guild
+        channel = guild.get_channel(201)
+        help_cog = self.bot.get_cog("Help")
+        regular = guild.get_member(41)
+        admin = guild.get_member(99)  # guild owner -> administrator=True
+
+        def make_ctx(author: discord.Member) -> MagicMock:
+            ctx = MagicMock(spec=commands.Context)
+            ctx.guild = guild
+            ctx.author = author
+            ctx.channel = channel
+            ctx.interaction = None
+            msg = MagicMock(spec=discord.Message)
+            msg.edit = AsyncMock()
+            ctx.send = AsyncMock(return_value=msg)
+            return ctx
+
+        # 1. Overview for regular member hides Admin Setup & admin commands
+        reg_ctx = make_ctx(regular)
+        await help_cog.help_command.callback(help_cog, reg_ctx, None)
+        reg_embed = reg_ctx.send.await_args.kwargs["embed"]
+        reg_view = reg_ctx.send.await_args.kwargs["view"]
+        self.assertIsInstance(reg_view, HelpView)
+        self.assertEqual(reg_view.timeout, 60.0)
+        self.assertIn("`!`", reg_embed.description)
+        select = reg_view.children[0]
+        self.assertIsInstance(select, HelpSelect)
+        option_keys = [opt.value for opt in select.options]
+        self.assertEqual(
+            option_keys,
+            ["overview", "security", "antiscam", "giveaway", "economy", "marriage"],
+        )
+        self.assertNotIn("admin", option_keys)
+
+        # Switching category via Select updates embed with both slash & prefix syntax
+        inter = MagicMock(spec=discord.Interaction)
+        inter.user = regular
+        inter.message = reg_view.message
+        inter.response.edit_message = AsyncMock()
+        select._values = ["giveaway"]
+        await select.callback(inter)
+        giveaway_embed = inter.response.edit_message.await_args.kwargs["embed"]
+        self.assertIn("`/glist`", giveaway_embed.description)
+        self.assertIn("`!glist`", giveaway_embed.description)
+        self.assertNotIn("/gend", giveaway_embed.description)
+        self.assertNotIn("/greroll", giveaway_embed.description)
+
+        # Non-owner attempting to use Select is rejected
+        other_inter = MagicMock(spec=discord.Interaction)
+        other_inter.user = admin
+        with self.assertRaises(Problem):
+            await select.callback(other_inter)
+
+        # Timeout disables Select menu and edits original message
+        await reg_view.on_timeout()
+        self.assertTrue(select.disabled)
+        reg_view.message.edit.assert_awaited_once_with(view=reg_view)
+
+        # 2. Overview for Administrator includes Admin Setup & admin commands
+        admin_ctx = make_ctx(admin)
+        await help_cog.help_command.callback(help_cog, admin_ctx, None)
+        admin_view = admin_ctx.send.await_args.kwargs["view"]
+        admin_select = admin_view.children[0]
+        self.assertIn("admin", [opt.value for opt in admin_select.options])
+        admin_inter = MagicMock(spec=discord.Interaction)
+        admin_inter.user = admin
+        admin_inter.message = admin_view.message
+        admin_inter.response.edit_message = AsyncMock()
+        admin_select._values = ["admin"]
+        await admin_select.callback(admin_inter)
+        admin_embed = admin_inter.response.edit_message.await_args.kwargs["embed"]
+        self.assertIn("`/setup`", admin_embed.description)
+        self.assertIn("`[Owner Server]`", admin_embed.description)
+        self.assertIn("`/say`", admin_embed.description)
+
+        # 3. Single-command lookup: blocked for non-admin on admin commands & unknown commands
+        for hidden_cmd in ("setup", "panic", "gend", "greroll", "nonexistent"):
+            blocked_ctx = make_ctx(regular)
+            await help_cog.help_command.callback(help_cog, blocked_ctx, hidden_cmd)
+            warn_embed = blocked_ctx.send.await_args.kwargs["embed"]
+            self.assertEqual(warn_embed.color.value, 0xD89A32)  # Tone.WARN
+
+        # Allowed single-command lookup displays syntax, params, cooldown, restriction, perms
+        await self.bot.db.configure(guild.id, mode="WHITELIST", channels=[])
+        daily_ctx = make_ctx(regular)
+        await help_cog.help_command.callback(help_cog, daily_ctx, "!daily")
+        daily_embed = daily_ctx.send.await_args.kwargs["embed"]
+        self.assertIn("`/daily`", daily_embed.description)
+        self.assertIn("`!daily`", daily_embed.description)
+        self.assertIn("Once per UTC day", daily_embed.description)
+        self.assertIn("WHITELIST", daily_embed.description)
+        self.assertIn("Blocked in this channel", daily_embed.description)
+
+        # Admin lookup of /gcreate displays parameters & permissions
+        gcreate_ctx = make_ctx(admin)
+        await help_cog.help_command.callback(help_cog, gcreate_ctx, "/gcreate")
+        gcreate_embed = gcreate_ctx.send.await_args.kwargs["embed"]
+        self.assertIn("`prize`", gcreate_embed.description)
+        self.assertIn("`auto_coin_payout`", gcreate_embed.description)
+        self.assertIn("Manage Guild", gcreate_embed.description)
+
+        # 4. Autocomplete hides admin commands from regular members
+        reg_auto = await help_cog.help_autocomplete(SimpleNamespace(user=regular), "g")
+        reg_names = [c.value for c in reg_auto]
+        self.assertIn("glist", reg_names)
+        self.assertNotIn("gend", reg_names)
+        self.assertNotIn("greroll", reg_names)
+
+        admin_auto = await help_cog.help_autocomplete(SimpleNamespace(user=admin), "g")
+        admin_names = [c.value for c in admin_auto]
+        self.assertIn("gend", admin_names)
+        self.assertIn("greroll", admin_names)
+
+        # 5. Dynamic discovery picks up a newly registered Cog automatically
+        class ExtraCog(commands.Cog):
+            @commands.command(name="pingtest")
+            async def pingtest(self, ctx: commands.Context) -> None:
+                """Check latency."""
+
+        await self.bot.add_cog(ExtraCog())
+        try:
+            found = discover_commands(self.bot)
+            self.assertIn("pingtest", found)
+            self.assertEqual(found["pingtest"].cog_name, "ExtraCog")
+            self.assertEqual(found["pingtest"].description, "Check latency.")
+        finally:
+            await self.bot.remove_cog("ExtraCog")
+
+    async def test_two_tier_ownership_permissions_and_help_badges(self) -> None:
+        guild = self.guild
+        channel = guild.get_channel(201)
+        regular = guild.get_member(41)
+        guild_owner = guild.get_member(99)  # guild.owner_id == 99
+
+        # Create a non-owner guild Administrator
+        non_owner_admin = MagicMock(spec=discord.Member)
+        non_owner_admin.id = 88
+        non_owner_admin.guild = guild
+        non_owner_admin.guild_permissions = discord.Permissions(administrator=True)
+
+        # Create a Tier 1 Owner BOT (via Settings.owner_id) who is NOT guild owner
+        self.bot.settings = Settings(
+            "offline", "!", "", "test", Path(":memory:"), None, owner_id=777
+        )
+        bot_owner = MagicMock(spec=discord.Member)
+        bot_owner.id = 777
+        bot_owner.guild = guild
+        bot_owner.guild_permissions = discord.Permissions.none()
+
+        # Tier 1 checks: OWNER_ID and dynamic bot.is_owner
+        self.assertTrue(await check_bot_owner(self.bot, bot_owner))
+        self.assertFalse(await check_bot_owner(self.bot, guild_owner))
+        with patch.object(self.bot, "is_owner", AsyncMock(return_value=True)):
+            self.assertTrue(await check_bot_owner(self.bot, regular))
+
+        # Tier 2 checks: guild owner & Owner BOT pass; non-owner admin & regular fail
+        self.assertTrue(await check_guild_owner(self.bot, guild, guild_owner))
+        self.assertTrue(await check_guild_owner(self.bot, guild, bot_owner))
+        self.assertFalse(await check_guild_owner(self.bot, guild, non_owner_admin))
+        self.assertFalse(await check_guild_owner(self.bot, guild, regular))
+
+        # Dynamic ownership transfer automatically follows guild.owner_id
+        with patch.object(guild, "owner_id", 41):
+            self.assertTrue(await check_guild_owner(self.bot, guild, regular))
+            self.assertFalse(await check_guild_owner(self.bot, guild, guild_owner))
+
+        # Owner BOT bypasses guild-level module disabled & channel restrictions
+        await self.bot.db.configure(
+            guild.id, economy=False, mode="WHITELIST", channels=[]
+        )
+        ctx = MagicMock(spec=commands.Context)
+        ctx.guild, ctx.author, ctx.bot, ctx.channel = (
+            guild,
+            bot_owner,
+            self.bot,
+            channel,
+        )
+        ctx.command = self.bot.get_command("daily")
+        self.assertTrue(await command_guard(ctx))
+
+        # Decorator works on both Slash (Interaction) and Prefix (Context)
+        class OwnerTestCog(commands.Cog):
+            @commands.hybrid_command(name="botsecret")
+            @is_bot_owner()
+            async def botsecret(self, c: commands.Context) -> None:
+                """Bot owner diagnostic."""
+
+            @commands.command(name="serveronly")
+            @is_guild_owner()
+            async def serveronly(self, c: commands.Context) -> None:
+                """Guild owner tool."""
+
+        await self.bot.add_cog(OwnerTestCog())
+        try:
+            botsecret = self.bot.get_command("botsecret")
+            serveronly = self.bot.get_command("serveronly")
+
+            # Prefix check denial raises RankDenied with clear tier label
+            ctx_go = MagicMock(spec=commands.Context)
+            ctx_go.bot, ctx_go.guild, ctx_go.author = self.bot, guild, guild_owner
+            ctx_go.interaction = None
+            ctx_go.command = None
+            with self.assertRaises(RankDenied) as bot_exc:
+                await botsecret.can_run(ctx_go)
+            self.assertEqual(bot_exc.exception.rank, "Owner BOT")
+
+            # failure() renders Danger Embed naming the required rank
+            ctx_go.send = AsyncMock()
+            await failure(ctx_go, bot_exc.exception)
+            denied_embed = ctx_go.send.await_args.kwargs["embed"]
+            self.assertEqual(denied_embed.color.value, 0xD64550)  # Tone.DANGER
+            self.assertIn("Owner BOT", denied_embed.title)
+            self.assertIn("Owner BOT", denied_embed.description)
+
+            # Slash check on HybridCommand app_command denies non-owner, allows Owner BOT
+            inter_go = MagicMock(spec=discord.Interaction)
+            inter_go.client, inter_go.guild, inter_go.user = (
+                self.bot,
+                guild,
+                guild_owner,
+            )
+            with self.assertRaises(RankDenied):
+                await botsecret.app_command.checks[0](inter_go)
+
+            inter_bo = MagicMock(spec=discord.Interaction)
+            inter_bo.client, inter_bo.guild, inter_bo.user = self.bot, guild, bot_owner
+            self.assertTrue(await botsecret.app_command.checks[0](inter_bo))
+
+            # Tier 2 prefix check denies non-owner admin, allows guild owner & Owner BOT
+            ctx_adm = MagicMock(spec=commands.Context)
+            ctx_adm.bot, ctx_adm.guild, ctx_adm.author = (
+                self.bot,
+                guild,
+                non_owner_admin,
+            )
+            ctx_adm.interaction = None
+            ctx_adm.command = None
+            with self.assertRaises(RankDenied) as srv_exc:
+                await serveronly.can_run(ctx_adm)
+            self.assertEqual(srv_exc.exception.rank, "Owner Server")
+            self.assertTrue(await serveronly.can_run(ctx_go))
+
+            # Help visibility & [Owner BOT] / [Owner Server] badges
+            help_cog = self.bot.get_cog("Help")
+            vis_admin = await help_cog._visible_commands(non_owner_admin)
+            self.assertNotIn("botsecret", vis_admin)
+            self.assertNotIn("setup", vis_admin)
+            self.assertNotIn("say", vis_admin)
+            self.assertIn("gend", vis_admin)
+
+            vis_owner = await help_cog._visible_commands(guild_owner)
+            self.assertNotIn("botsecret", vis_owner)
+            self.assertIn("setup", vis_owner)
+            self.assertIn("say", vis_owner)
+            self.assertEqual(vis_owner["setup"].badge, "[Owner Server]")
+            self.assertEqual(vis_owner["say"].badge, "[Owner Server]")
+
+            vis_bot_owner = await help_cog._visible_commands(bot_owner)
+            self.assertIn("botsecret", vis_bot_owner)
+            self.assertEqual(vis_bot_owner["botsecret"].badge, "[Owner BOT]")
+            self.assertIn("setup", vis_bot_owner)
+        finally:
+            await self.bot.remove_cog("OwnerTestCog")
+
+    async def test_say_command_plain_embed_reply_and_permissions(self) -> None:
+        guild = self.guild
+        channel = guild.get_channel(201)
+        admin_cog = self.bot.get_cog("Admin")
+        guild_owner = guild.get_member(99)
+        regular = guild.get_member(41)
+
+        def make_interaction(user: discord.Member) -> MagicMock:
+            inter = MagicMock(spec=discord.Interaction)
+            inter.client = self.bot
+            inter.guild = guild
+            inter.user = user
+            inter.channel = channel
+            inter.response.is_done.return_value = True
+            inter.followup.send = AsyncMock()
+            return inter
+
+        # Regular member denied with RankDenied("Owner Server")
+        with self.assertRaises(RankDenied) as exc_info:
+            await admin_cog.say.callback(
+                admin_cog, make_interaction(regular), "Hello world"
+            )
+        self.assertEqual(exc_info.exception.rank, "Owner Server")
+
+        sent_msg = SimpleNamespace(
+            jump_url=f"https://discord.com/channels/{guild.id}/{channel.id}/555"
+        )
+        # 1. Plain text mode (default use_embed=False)
+        inter1 = make_interaction(guild_owner)
+        with patch.object(
+            discord.TextChannel, "send", AsyncMock(return_value=sent_msg)
+        ) as send_mock:
+            await admin_cog.say.callback(admin_cog, inter1, "Chào mọi người!")
+            send_mock.assert_awaited_once()
+            self.assertEqual(send_mock.await_args.kwargs["content"], "Chào mọi người!")
+            self.assertNotIn("embed", send_mock.await_args.kwargs)
+            self.assertTrue(inter1.followup.send.await_args.kwargs["ephemeral"])
+            self.assertIsInstance(
+                inter1.followup.send.await_args.kwargs["embed"], discord.Embed
+            )
+
+        # 2. Embed mode with title + reply_to_message_id
+        inter2 = make_interaction(guild_owner)
+        ref_token = object()
+        target_msg = MagicMock()
+        target_msg.to_reference.return_value = ref_token
+        with (
+            patch.object(
+                discord.TextChannel,
+                "fetch_message",
+                AsyncMock(return_value=target_msg),
+            ) as fetch_mock,
+            patch.object(
+                discord.TextChannel, "send", AsyncMock(return_value=sent_msg)
+            ) as send_mock,
+        ):
+            await admin_cog.say.callback(
+                admin_cog,
+                inter2,
+                "Thông báo bảo trì",
+                channel=channel,
+                use_embed=True,
+                title="Thông báo",
+                reply_to_message_id="123456789",
+            )
+            fetch_mock.assert_awaited_once_with(123456789)
+            self.assertEqual(send_mock.await_args.kwargs["reference"], ref_token)
+            posted_embed = send_mock.await_args.kwargs["embed"]
+            self.assertEqual(posted_embed.title, "Thông báo")
+            self.assertEqual(posted_embed.description, "Thông báo bảo trì")
+            self.assertNotIn("content", send_mock.await_args.kwargs)
+
+        # 3. Invalid reply ID raises Problem
+        with self.assertRaises(Problem):
+            await admin_cog.say.callback(
+                admin_cog,
+                make_interaction(guild_owner),
+                "Test",
+                reply_to_message_id="not-a-number",
+            )

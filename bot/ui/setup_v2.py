@@ -9,7 +9,7 @@ from bot.cogs.antiscam import Antiscam
 from bot.cogs.quarantine import configure_room, validate_role
 from bot.database.models import GuildConfig, LockdownSnapshot
 from bot.ui.views import MoonModal
-from bot.utils.checks import guild_of, require_admin
+from bot.utils.checks import guild_of, require_guild_owner
 from bot.utils.discord_io import Problem, api, failure
 from bot.utils.embed_factory import Tone
 
@@ -139,7 +139,7 @@ class SettingsModal(MoonModal, title="Modules & security thresholds"):
             self.add_item(discord.ui.Label(text=label, component=item))
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        self.panel.authorize(interaction)
+        await self.panel.authorize(interaction)
         economy, marriage, raid, age, nuke = [
             f.value.lower().strip() for f in self.fields
         ]
@@ -236,13 +236,13 @@ class SetupView(discord.ui.LayoutView):
                 discord.ui.ActionRow(RoleField(name) if roles else ChannelField(name))
             )
 
-    def authorize(self, interaction: discord.Interaction) -> None:
-        require_admin(interaction.user)
+    async def authorize(self, interaction: discord.Interaction) -> None:
+        await require_guild_owner(self.bot, interaction.guild, interaction.user)
         if interaction.user.id != self.owner or interaction.guild is None:
             raise Problem("Open your own setup panel in the server.")
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        self.authorize(interaction)
+        await self.authorize(interaction)
         return True
 
     async def refresh(
