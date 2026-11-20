@@ -16,7 +16,14 @@ from bot.cogs.antiscam import (
     server_scam_reason,
     suspicious,
 )
-from bot.cogs.giveaway import parse_duration, pick_weighted_winners
+from bot.cogs.giveaway import (
+    parse_duration,
+    pick_weighted_winners,
+    render_giveaway_embed,
+    render_giveaway_header,
+    validate_emoji,
+    validate_image_url,
+)
 from bot.cogs.help import discover_commands
 from bot.cogs.owner import render_activity_text, validate_stream_url
 from bot.config import Settings
@@ -30,7 +37,7 @@ from bot.database.models import (
 )
 from bot.main import Moonys
 from bot.services.lockdown import MASK, Lockdown, capture, changes
-from bot.ui.setup_v2 import PAGES, SetupView
+from bot.ui.setup_v2 import PAGES, GiveawayThemeModal, SetupView
 from bot.ui.views import (
     GiveawayJoinButton,
     HelpLanguageButton,
@@ -194,9 +201,10 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
                 view.to_components()[0]["type"], discord.ComponentType.container.value
             )
         self.assertTrue(incident_view(100, 10, 4321, "unlock", "logs").is_persistent())
-        gview = giveaway_view(100, 8888)
+        gview = giveaway_view(100, 8888, count=3)
         self.assertTrue(gview.is_persistent())
-        self.assertEqual(gview.children[0].item.label, "🎉 Tham gia")
+        self.assertEqual(gview.children[0].item.label, "🎉 Tham gia (3)")
+        self.assertEqual(gview.children[0].item.custom_id, "gw:join:8888")
 
     async def test_restrictions_prefix_and_slash(self) -> None:
         guild, channel = self.guild, self.guild.get_channel(201)
@@ -946,8 +954,9 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         )
 
         # Verify GiveawayJoinButton custom_id pattern matches dynamic registration
-        btn = GiveawayJoinButton(guild.id, 88001)
-        self.assertEqual(btn.item.custom_id, f"moonys:gjoin:{guild.id}:88001")
+        btn = GiveawayJoinButton(guild.id, 88001, count=2)
+        self.assertEqual(btn.item.custom_id, "gw:join:88001")
+        self.assertEqual(btn.item.label, "🎉 Tham gia (2)")
 
     async def test_giveaway_commands_gcreate_glist_gend_greroll(self) -> None:
         guild = self.guild
@@ -975,6 +984,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         posted.id = 99001
         posted.edit = AsyncMock()
         posted.delete = AsyncMock()
+        posted.add_reaction = AsyncMock()
 
         with patch.object(discord.TextChannel, "send", AsyncMock(return_value=posted)):
             await cog.gcreate.callback(
@@ -1029,7 +1039,12 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
 
         # /greroll picks the other eligible entrant and does not double-pay auto_coin_payout
         reroll_ctx = make_ctx(guild.get_member(99))
-        with patch.object(discord.TextChannel, "send", AsyncMock()) as reroll_post:
+        with (
+            patch.object(
+                discord.TextChannel, "fetch_message", AsyncMock(return_value=posted)
+            ),
+            patch.object(discord.TextChannel, "send", AsyncMock()) as reroll_post,
+        ):
             await cog.greroll.callback(cog, reroll_ctx, "99001")
             reroll_post.assert_awaited_once()
         rerolled = await self.bot.db.find(GiveawayData, guild.id, 99001)
@@ -1771,3 +1786,177 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         vis_bot_owner = await help_cog._visible_commands(bot_owner)
         self.assertEqual(vis_bot_owner["presence"].badge, "[Owner BOT]")
         self.assertEqual(vis_bot_owner["presence-panel"].badge, "[Owner BOT]")
+
+    async def test_aesthetic_giveaway_ui_theme_modal_reactions_and_cache_resilience(
+        self,
+    ) -> None:
+        import re
+        from datetime import UTC, datetime
+
+        guild = self.guild
+        cog = self.bot.get_cog("Giveaway")
+        guild_owner = guild.get_member(99)
+
+        # 1. URL & custom Discord emoji validation
+        self.assertEqual(
+            validate_image_url("https://cdn.example.com/divider.gif"),
+            "https://cdn.example.com/divider.gif",
+        )
+        self.assertIsNone(validate_image_url("   "))
+        with self.assertRaises(Problem):
+            validate_image_url("ftp://bad.example/img.png")
+
+        self.assertEqual(
+            validate_emoji("<a:gw_star:123456789012345678>", "🎉"),
+            "<a:gw_star:123456789012345678>",
+        )
+        self.assertEqual(validate_emoji("✨", "🎉"), "✨")
+        with self.assertRaises(Problem):
+            validate_emoji("not-an-emoji", "🎉")
+
+        # 2. /setup GiveawayThemeModal persists guild defaults
+        setup_view = SetupView(
+            self.bot, guild_owner.id, await self.bot.db.config(guild.id), 0
+        )
+        theme_modal = GiveawayThemeModal(setup_view, await self.bot.db.config(guild.id))
+        theme_modal.banner._value = "https://cdn.example.com/purple-divider.png"
+        theme_modal.thumbnail._value = "https://cdn.example.com/thumb.png"
+        theme_modal.header_emoji._value = "<a:moon_gw:123456789012345678>"
+        theme_modal.bullet_emoji._value = "<:star_dot:987654321098765432>"
+
+        setup_inter = MagicMock(spec=discord.Interaction)
+        setup_inter.client = self.bot
+        setup_inter.guild = guild
+        setup_inter.user = guild_owner
+        setup_inter.response.is_done.return_value = False
+        setup_inter.response.defer = AsyncMock()
+        setup_inter.edit_original_response = AsyncMock()
+        await theme_modal.on_submit(setup_inter)
+
+        cfg = await self.bot.db.config(guild.id)
+        self.assertEqual(
+            cfg.giveaway_banner_url, "https://cdn.example.com/purple-divider.png"
+        )
+        self.assertEqual(
+            cfg.giveaway_thumbnail_url, "https://cdn.example.com/thumb.png"
+        )
+        self.assertEqual(cfg.giveaway_header_emoji, "<a:moon_gw:123456789012345678>")
+        self.assertEqual(cfg.giveaway_bullet_emoji, "<:star_dot:987654321098765432>")
+
+        # 3. Aesthetic card layout (active & ended) + per-giveaway override
+        ends_ts = 1_794_405_720
+        gw = GiveawayData(
+            guild_id=guild.id,
+            id=77001,
+            channel_id=201,
+            host_id=99,
+            prize="Nitro Boost 1 Tháng",
+            winners_count=2,
+            ends_at=ends_ts,
+            created_at=ends_ts - 3600,
+            entrants={"41": 1, "42": 1},
+            thumbnail_url="https://cdn.example.com/override-thumb.png",
+        )
+        header_active = render_giveaway_header(gw, cfg, "vi")
+        self.assertEqual(
+            header_active,
+            "<a:moon_gw:123456789012345678> **Giveaway đang diễn ra** <a:moon_gw:123456789012345678>",
+        )
+        embed_active = render_giveaway_embed(gw, "vi", guild=guild, config=cfg)
+        self.assertEqual(embed_active.author.name, guild.name)
+        self.assertEqual(embed_active.title, "**Nitro Boost 1 Tháng**")
+        self.assertIn(
+            f"<:star_dot:987654321098765432> **Thời gian :** <t:{ends_ts}:R>",
+            embed_active.description,
+        )
+        self.assertIn("**Người tham gia :** **2**", embed_active.description)
+        self.assertEqual(
+            embed_active.thumbnail.url, "https://cdn.example.com/override-thumb.png"
+        )
+        self.assertEqual(
+            embed_active.image.url, "https://cdn.example.com/purple-divider.png"
+        )
+        self.assertEqual(embed_active.footer.text, "2 người thắng | Kết thúc lúc")
+        self.assertEqual(
+            embed_active.timestamp,
+            datetime.fromtimestamp(ends_ts, tz=UTC),
+        )
+
+        # Ended state
+        gw.status = "ended"
+        gw.winners = [41]
+        self.assertIn("Giveaway đã kết thúc", render_giveaway_header(gw, cfg, "vi"))
+        embed_ended = render_giveaway_embed(gw, "vi", guild=guild, config=cfg)
+        self.assertIn("`Đã kết thúc`", embed_ended.description)
+        self.assertIn("**Người chiến thắng :** <@41>", embed_ended.description)
+
+        # 4. DynamicItem matches BOTH new gw:join:<id> AND legacy moonys:gjoin:<guild>:<id>
+        for raw_cid, exp_msg in (
+            ("gw:join:77001", 77001),
+            ("moonys:gjoin:100:77001", 77001),
+        ):
+            m = re.fullmatch(
+                GiveawayJoinButton.__discord_ui_compiled_template__, raw_cid
+            )
+            self.assertIsNotNone(m)
+            rebuilt = await GiveawayJoinButton.from_custom_id(
+                SimpleNamespace(guild_id=guild.id), MagicMock(), m
+            )
+            self.assertEqual(rebuilt.giveaway, exp_msg)
+
+        # 5. Reaction add/remove + button leave toggle update live entrant count
+        gw_live = GiveawayData(
+            guild_id=guild.id,
+            id=77002,
+            channel_id=201,
+            host_id=99,
+            prize="Free Role",
+            winners_count=1,
+            ends_at=int(cog.clock()) + 3600,
+            created_at=int(cog.clock()),
+        )
+        await self.bot.db.save(gw_live)
+
+        card_msg = MagicMock()
+        card_msg.edit = AsyncMock()
+        with (
+            patch.object(self.bot, "get_guild", return_value=guild),
+            patch.object(
+                discord.TextChannel, "fetch_message", AsyncMock(return_value=card_msg)
+            ),
+        ):
+            # User 41 joins via reaction
+            rx_add = SimpleNamespace(
+                guild_id=guild.id,
+                message_id=77002,
+                user_id=41,
+                member=guild.get_member(41),
+                emoji=discord.PartialEmoji(name="🎉"),
+            )
+            await cog.on_raw_reaction_add(rx_add)
+            saved = await self.bot.db.find(GiveawayData, guild.id, 77002)
+            self.assertEqual(saved.entrants, {"41": 1})
+            btn_label = card_msg.edit.await_args.kwargs["view"].children[0].item.label
+            self.assertEqual(btn_label, "🎉 Tham gia (1)")
+
+            # User 41 leaves via reaction remove
+            await cog.on_raw_reaction_remove(rx_add)
+            saved = await self.bot.db.find(GiveawayData, guild.id, 77002)
+            self.assertEqual(saved.entrants, {})
+            btn_label = card_msg.edit.await_args.kwargs["view"].children[0].item.label
+            self.assertEqual(btn_label, "🎉 Tham gia (0)")
+
+            # Uncached valid entrant (ID 55555 not in guild.members) is NOT dropped on finalize
+            saved.entrants = {"55555": 1}
+            await self.bot.db.save(saved)
+            fetched_member = SimpleNamespace(id=55555, bot=False)
+            with (
+                patch.object(
+                    discord.Guild,
+                    "fetch_member",
+                    AsyncMock(return_value=fetched_member),
+                ),
+                patch.object(discord.TextChannel, "send", AsyncMock()),
+            ):
+                ended = await cog.finalize(guild, 77002, scheduled=False)
+                self.assertEqual(ended.winners, [55555])

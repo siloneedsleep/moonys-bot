@@ -33,6 +33,10 @@ class GuildConfig(Record):
     age_days: int = 7
     nuke_limit: int = 3
     language: str = "vi"
+    giveaway_banner_url: str | None = None
+    giveaway_thumbnail_url: str | None = None
+    giveaway_header_emoji: str = "🎉"
+    giveaway_bullet_emoji: str = "🔹"
 
 
 @dataclass(slots=True)
@@ -117,6 +121,8 @@ class GiveawayData(Record):
     bonus_role: int = 0
     bonus_multiplier: int = 1
     auto_coin_payout: int = 0
+    banner_url: str | None = None
+    thumbnail_url: str | None = None
     entrants: dict[str, int] = field(default_factory=dict)
     winners: list[int] = field(default_factory=list)
     status: str = "active"

@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 import discord
 
 from bot.cogs.antiscam import Antiscam
+from bot.cogs.giveaway import validate_emoji, validate_image_url
 from bot.cogs.quarantine import configure_room, validate_role
 from bot.database.models import GuildConfig, LockdownSnapshot
 from bot.ui.views import MoonModal
@@ -124,10 +125,78 @@ class SetupButton(discord.ui.Button):
                 "Open module settings",
                 interaction.response.send_modal(SettingsModal(self.view, config)),
             )
+        elif self.action == "giveaway_theme":
+            config = await self.view.bot.db.config(guild_of(interaction).id)
+            await api(
+                "Open giveaway theme settings",
+                interaction.response.send_modal(GiveawayThemeModal(self.view, config)),
+            )
         elif self.action == "refresh":
             await self.view.refresh(interaction)
         else:
             await self.view.update(interaction, self.action, None)
+
+
+class GiveawayThemeModal(MoonModal):
+    def __init__(self, panel: SetupView, config: GuildConfig) -> None:
+        lang = config.language
+        super().__init__(title=t(lang, "setup.giveaway_modal.title"), timeout=300)
+        self.panel = panel
+        self.banner: discord.ui.TextInput = discord.ui.TextInput(
+            default=config.giveaway_banner_url or "",
+            required=False,
+            max_length=500,
+        )
+        self.thumbnail: discord.ui.TextInput = discord.ui.TextInput(
+            default=config.giveaway_thumbnail_url or "",
+            required=False,
+            max_length=500,
+        )
+        self.header_emoji: discord.ui.TextInput = discord.ui.TextInput(
+            default=config.giveaway_header_emoji or "🎉",
+            required=False,
+            max_length=64,
+        )
+        self.bullet_emoji: discord.ui.TextInput = discord.ui.TextInput(
+            default=config.giveaway_bullet_emoji or "🔹",
+            required=False,
+            max_length=64,
+        )
+        self.add_item(
+            discord.ui.Label(
+                text=t(lang, "setup.giveaway_modal.banner"), component=self.banner
+            )
+        )
+        self.add_item(
+            discord.ui.Label(
+                text=t(lang, "setup.giveaway_modal.thumbnail"), component=self.thumbnail
+            )
+        )
+        self.add_item(
+            discord.ui.Label(
+                text=t(lang, "setup.giveaway_modal.header_emoji"),
+                component=self.header_emoji,
+            )
+        )
+        self.add_item(
+            discord.ui.Label(
+                text=t(lang, "setup.giveaway_modal.bullet_emoji"),
+                component=self.bullet_emoji,
+            )
+        )
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        await self.panel.authorize(interaction)
+        await self.panel.update(
+            interaction,
+            "settings",
+            {
+                "giveaway_banner_url": validate_image_url(self.banner.value),
+                "giveaway_thumbnail_url": validate_image_url(self.thumbnail.value),
+                "giveaway_header_emoji": validate_emoji(self.header_emoji.value, "🎉"),
+                "giveaway_bullet_emoji": validate_emoji(self.bullet_emoji.value, "🔹"),
+            },
+        )
 
 
 class SettingsModal(MoonModal):
@@ -206,7 +275,12 @@ class SetupView(discord.ui.LayoutView):
                     "language",
                     t(lang, "lang.toggle_button"),
                     style=discord.ButtonStyle.success,
-                )
+                ),
+                SetupButton(
+                    "giveaway_theme",
+                    t(lang, "setup.btn.giveaway_theme"),
+                    style=discord.ButtonStyle.secondary,
+                ),
             )
         )
         box.add_item(discord.ui.Separator())

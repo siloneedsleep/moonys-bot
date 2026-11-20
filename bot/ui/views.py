@@ -196,16 +196,21 @@ class GiveawayHandler(Protocol):
 
 class GiveawayJoinButton(
     discord.ui.DynamicItem[discord.ui.Button],
-    template=r"moonys:gjoin:(?P<guild>[0-9]+):(?P<giveaway>[0-9]+)",
+    template=r"(?:gw:join:|moonys:gjoin:(?P<guild>[0-9]+):)(?P<msg_id>[0-9]+)",
 ):
     def __init__(
-        self, guild: int, giveaway: int, *, lang: str = DEFAULT_LANGUAGE
+        self,
+        guild: int,
+        giveaway: int,
+        *,
+        count: int = 0,
+        lang: str = DEFAULT_LANGUAGE,
     ) -> None:
         super().__init__(
             discord.ui.Button(
-                label=t(lang, "buttons.giveaway_join"),
+                label=t(lang, "buttons.giveaway_join", count=count),
                 style=discord.ButtonStyle.primary,
-                custom_id=f"moonys:gjoin:{guild}:{giveaway}",
+                custom_id=f"gw:join:{giveaway}",
             )
         )
         self.guild = guild
@@ -218,17 +223,23 @@ class GiveawayJoinButton(
         item: discord.ui.Item,
         match: re.Match[str],
     ) -> Self:
-        return cls(int(match["guild"]), int(match["giveaway"]))
+        guild_str = match.groupdict().get("guild")
+        guild_id = int(guild_str) if guild_str else (interaction.guild_id or 0)
+        return cls(guild_id, int(match["msg_id"]))
 
     async def callback(self, interaction: discord.Interaction) -> None:
         try:
             bot = cast("Moonys", interaction.client)
-            guild = bot.get_guild(self.guild)
+            guild = interaction.guild or bot.get_guild(self.guild)
             cog = bot.get_cog("Giveaway")
             if (
                 not guild
                 or not cog
-                or (interaction.guild_id and interaction.guild_id != self.guild)
+                or (
+                    self.guild
+                    and interaction.guild_id
+                    and interaction.guild_id != self.guild
+                )
             ):
                 raise Problem.from_key("buttons.giveaway_unavailable")
             await cast(GiveawayHandler, cog).handle_join(
@@ -242,6 +253,7 @@ def giveaway_view(
     guild: int,
     giveaway: int,
     *,
+    count: int = 0,
     ended: bool = False,
     lang: str = DEFAULT_LANGUAGE,
 ) -> discord.ui.View:
@@ -249,14 +261,14 @@ def giveaway_view(
     if ended:
         view.add_item(
             discord.ui.Button(
-                label=t(lang, "buttons.giveaway_ended"),
+                label=t(lang, "buttons.giveaway_ended", count=count),
                 style=discord.ButtonStyle.secondary,
-                custom_id=f"moonys:gend:{guild}:{giveaway}",
+                custom_id=f"gw:ended:{giveaway}",
                 disabled=True,
             )
         )
     else:
-        view.add_item(GiveawayJoinButton(guild, giveaway, lang=lang))
+        view.add_item(GiveawayJoinButton(guild, giveaway, count=count, lang=lang))
     return view
 
 
