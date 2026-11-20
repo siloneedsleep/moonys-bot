@@ -7,10 +7,13 @@ from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from dataclasses import asdict
 from typing import Any, TypeVar
+from urllib.parse import parse_qs, urlsplit
 
 import aiosqlite
+import certifi
 from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorClientSession
 from pymongo import DESCENDING
+from pymongo.errors import ServerSelectionTimeoutError
 
 from bot.config import Settings
 from bot.database.models import GuildConfig, Record
@@ -235,13 +238,40 @@ class MongoRepository(Repository):
         self.client.close()
 
 
+def _mongo_client_kwargs(uri: str) -> dict[str, Any]:
+    kwargs: dict[str, Any] = {"serverSelectionTimeoutMS": 15000}
+    parsed = urlsplit(uri)
+    params = {k.lower(): v[-1].lower() for k, v in parse_qs(parsed.query).items() if v}
+    tls_explicit = params.get("tls", params.get("ssl"))
+    uses_tls = (
+        parsed.scheme.lower() == "mongodb+srv" and tls_explicit != "false"
+    ) or tls_explicit == "true"
+    # Only pass certifi's CA bundle when TLS is enabled so local plain-TCP replica sets keep working.
+    if uses_tls and "tlscafile" not in params and "ssl_ca_certs" not in params:
+        kwargs["tlsCAFile"] = certifi.where()
+    return kwargs
+
+
 async def open_repository(settings: Settings) -> Repository:
     if settings.mongo_uri:
         client: AsyncIOMotorClient = AsyncIOMotorClient(
-            settings.mongo_uri, serverSelectionTimeoutMS=8000
+            settings.mongo_uri, **_mongo_client_kwargs(settings.mongo_uri)
         )
         try:
-            status = await client.admin.command("hello")
+            try:
+                status = await client.admin.command("hello")
+            except ServerSelectionTimeoutError as exc:
+                detail = str(exc)
+                if (
+                    "TLSV1_ALERT_INTERNAL_ERROR" in detail
+                    or "SSL handshake failed" in detail
+                ):
+                    raise RuntimeError(
+                        "MongoDB TLS handshake failed. If using MongoDB Atlas, whitelist this host's IP "
+                        "(or 0.0.0.0/0 for dynamic containers) under Atlas -> Network Access -> IP Access List, "
+                        "or clear MONGO_URI in .env to run on SQLite."
+                    ) from exc
+                raise
             if not (status.get("setName") or status.get("msg") == "isdbgrid"):
                 raise RuntimeError("MONGO_URI must connect to a replica set or mongos.")
             repo = MongoRepository(client, settings.database)

@@ -7,8 +7,15 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
+import certifi
+
 from bot.config import Settings
-from bot.database.adapter import MongoRepository, Transaction, open_repository
+from bot.database.adapter import (
+    MongoRepository,
+    Transaction,
+    _mongo_client_kwargs,
+    open_repository,
+)
 from bot.database.models import CoupleData, GiveawayData, GuildConfig, UserEconomy
 from bot.services.ledger import Ledger
 from bot.utils.discord_io import Problem
@@ -145,3 +152,15 @@ class LedgerTests(unittest.IsolatedAsyncioTestCase):
         self.repo = await open_repository(self.settings)
         due = await self.repo.due(GiveawayData, 200)
         self.assertEqual([row["id"] for row in due], [1001, 1002])
+
+    def test_mongo_client_tls_ca_selection(self) -> None:
+        srv = _mongo_client_kwargs("mongodb+srv://u:p@cluster.mongodb.net/moonys")
+        self.assertEqual(srv["tlsCAFile"], certifi.where())
+        local = _mongo_client_kwargs("mongodb://127.0.0.1:27017/?replicaSet=rs0")
+        self.assertNotIn("tlsCAFile", local)
+        explicit = _mongo_client_kwargs("mongodb://host:27017/?tls=true")
+        self.assertEqual(explicit["tlsCAFile"], certifi.where())
+        custom = _mongo_client_kwargs(
+            "mongodb+srv://u:p@cluster.mongodb.net/?tlsCAFile=/etc/ssl/custom.pem"
+        )
+        self.assertNotIn("tlsCAFile", custom)
