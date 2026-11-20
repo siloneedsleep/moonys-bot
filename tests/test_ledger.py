@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from bot.config import Settings
 from bot.database.adapter import MongoRepository, Transaction, open_repository
-from bot.database.models import CoupleData, GuildConfig, UserEconomy
+from bot.database.models import CoupleData, GiveawayData, GuildConfig, UserEconomy
 from bot.services.ledger import Ledger
 from bot.utils.discord_io import Problem
 
@@ -127,3 +127,21 @@ class LedgerTests(unittest.IsolatedAsyncioTestCase):
         await self.ledger.earn(1, 11, "hunt")
         with self.assertRaises(Problem):
             await self.ledger.earn(1, 11, "hunt")
+
+    async def test_giveaway_due_query_and_restart_persistence(self) -> None:
+        await self.repo.save(
+            GiveawayData(1, 1001, prize="Due first", ends_at=100, status="active")
+        )
+        await self.repo.save(
+            GiveawayData(2, 1002, prize="Due second", ends_at=150, status="active")
+        )
+        await self.repo.save(
+            GiveawayData(1, 1003, prize="Future", ends_at=500, status="active")
+        )
+        await self.repo.save(
+            GiveawayData(1, 1004, prize="Already ended", ends_at=50, status="ended")
+        )
+        await self.repo.close()
+        self.repo = await open_repository(self.settings)
+        due = await self.repo.due(GiveawayData, 200)
+        self.assertEqual([row["id"] for row in due], [1001, 1002])

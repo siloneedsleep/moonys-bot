@@ -131,6 +131,8 @@ class Lockdown:
                     incident=incident,
                     permissions=everyone.permissions.value,
                     verification=live.verification_level.value,
+                    invites_disabled="INVITES_DISABLED"
+                    in getattr(live, "features", ()),
                     reason=reason,
                     channels={str(c.id): capture(c) for c in surfaces},
                 )
@@ -148,18 +150,38 @@ class Lockdown:
                 )
             except Problem as exc:
                 errors.append(str(exc))
+            target_verification = (
+                discord.VerificationLevel.highest
+                if enable
+                else discord.VerificationLevel(snapshot.verification)
+            )
+            target_invites = True if enable else snapshot.invites_disabled
             try:
                 await api(
-                    "Update verification level",
+                    "Update guild security level",
                     guild.edit(
-                        verification_level=discord.VerificationLevel.highest
-                        if enable
-                        else discord.VerificationLevel(snapshot.verification),
+                        verification_level=target_verification,
+                        invites_disabled=target_invites,
                         reason=reason,
                     ),
                 )
             except Problem as exc:
-                errors.append(str(exc))
+                if isinstance(exc.__cause__, discord.HTTPException) and not isinstance(
+                    exc.__cause__, (discord.Forbidden, discord.NotFound)
+                ):
+                    # Non-Community servers reject INVITES_DISABLED; still apply verification level.
+                    try:
+                        await api(
+                            "Update verification level",
+                            guild.edit(
+                                verification_level=target_verification,
+                                reason=reason,
+                            ),
+                        )
+                    except Problem as inner:
+                        errors.append(str(inner))
+                else:
+                    errors.append(str(exc))
             for channel in surfaces:
                 try:
                     await self.channel(channel, snapshot, enable)

@@ -1,15 +1,21 @@
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import time
+import unicodedata
+from collections import deque
+from dataclasses import dataclass
 from datetime import timedelta
-from typing import TYPE_CHECKING
+from time import monotonic
+from typing import TYPE_CHECKING, Any
 
 import discord
 from discord.ext import commands
 
-from bot.database.models import Appeal, LockdownSnapshot
+from bot.cogs.quarantine import Quarantine
+from bot.database.models import Appeal, GuildConfig, LockdownSnapshot
 from bot.ui.views import IncidentButton, MoonModal, incident_view
 from bot.utils.checks import MoonCog, staff
 from bot.utils.discord_io import (
@@ -21,21 +27,187 @@ from bot.utils.discord_io import (
     respond,
 )
 from bot.utils.embed_factory import EmbedFactory, Tone
-from bot.utils.security_helpers import resolve_member
+from bot.utils.security_helpers import check_target, resolve_member
 
 if TYPE_CHECKING:
     from bot.main import Moonys
 
 log = logging.getLogger(__name__)
-RISK = re.compile(
-    r"mr\W*beast|nitro|steam|crypto|gift|airdrop|@everyone|@here|(?:https?|hxxps?|ftp)://|www\.|(?:[\w-]+\.)+[a-z]{2,63}\b",
+TRAP_CHANNEL_NAME = "🚫・anti-scam-trap"
+SPAM_WINDOW = 15.0
+SPAM_MIN_CHANNELS = 3
+IMPERSONATION_COOLDOWN = 600.0
+
+ZERO_WIDTH = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\u00ad\u034f]")
+NON_ALNUM = re.compile(r"[^a-z0-9]")
+MENTION_TAG = re.compile(r"<(?:@[!&]?|#)\d+>")
+WHITESPACE = re.compile(r"\s+")
+TRAILING_NOISE = re.compile(r"(?:[\s._-]*\d{1,6})+$")
+
+HOMOGLYPHS = str.maketrans(
+    {
+        "а": "a",
+        "е": "e",
+        "ё": "e",
+        "о": "o",
+        "р": "p",
+        "с": "c",
+        "х": "x",
+        "у": "y",
+        "і": "i",
+        "ї": "i",
+        "ј": "j",
+        "ѕ": "s",
+        "к": "k",
+        "м": "m",
+        "н": "h",
+        "т": "t",
+        "в": "b",
+        "ԁ": "d",
+        "ո": "n",
+        "ӏ": "l",
+        "ѵ": "v",
+        "ԝ": "w",
+        "զ": "q",
+        "ɡ": "g",
+        "α": "a",
+        "β": "b",
+        "ε": "e",
+        "η": "n",
+        "ι": "i",
+        "κ": "k",
+        "μ": "m",
+        "ν": "v",
+        "ο": "o",
+        "ρ": "p",
+        "τ": "t",
+        "υ": "u",
+        "χ": "x",
+        "ω": "w",
+        "ı": "i",
+        "ł": "l",
+        "ø": "o",
+        "đ": "d",
+        "ß": "s",
+        "ɑ": "a",
+        "ⅼ": "l",
+        "ⅰ": "i",
+        "ⅴ": "v",
+        "ⅹ": "x",
+    }
+)
+LEET = str.maketrans(
+    {
+        "0": "o",
+        "1": "i",
+        "3": "e",
+        "4": "a",
+        "5": "s",
+        "7": "t",
+        "8": "b",
+        "@": "a",
+        "$": "s",
+        "!": "i",
+        "|": "l",
+        "¡": "i",
+    }
+)
+
+URL_OR_INVITE = re.compile(
+    r"(?:https?|hxxps?|ftp)://|www\.|(?:discord\.gg|discord(?:app)?\.com/invite|dsc\.gg)/|"
+    r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|net|org|gg|xyz|io|co|me|gift|ru|tk|ml|ga|cf|gq|top|club|site|online|live|vip|store|shop|app|info|biz|cc|ly|to|tv|pw|pro|click|link|fun|win|bet|casino|money|cash|trade)\b",
     re.IGNORECASE,
 )
+TRAP_LINK_OR_MENTION = re.compile(
+    r"@everyone|@here|(?:https?|hxxps?|ftp)://|www\.|(?:[\w-]+\.)+[a-z]{2,63}\b",
+    re.IGNORECASE,
+)
+TRAP_KEYWORDS = re.compile(
+    r"mrbeast|nitro|steam|crypto|gift|airdrop|discordnitro|discordgift|steamcommunity|dlscord",
+    re.IGNORECASE,
+)
+PHISHING_LOOKALIKE = re.compile(
+    r"st[e3][a4](?:rn|nn)commun\w*|st[e3][a4]mcornmun\w*|st[e3][a4]mcommun[l1]ty|st3amcommun\w*|"
+    r"d[1l]sc[o0]rd|disc0rd|d[i1l]scr[o0]d|d[i1l]sc[o0]rcl|"
+    r"d[i1l]sc[o0]rd[-_]+n[i1l]tr[o0]|d[i1l]sc[o0]rd[-_]+g[i1l]ft|d[i1l]sc[o0]rdn[i1l]tr[o0]|"
+    r"n[i1l]tr[o0][-_]+g[i1l]ft|n[i1l]tr[o0][-_]+fr[e3]{2}|st[e3][a4]m[-_]+g[i1l]ft|"
+    r"steamcommunity[-_]+(?:gift|nitro|trade|free|drop)",
+    re.IGNORECASE,
+)
+MRBEAST_LURE = re.compile(
+    r"\b(?:casino|promo|code|bonus|withdraw|claim|crypto|btc|eth|usdt?|giveaway|gift|airdrop|free|prize|deposit|reward)\b|\$\s*\d+",
+    re.IGNORECASE,
+)
+GENERIC_PHISH_LURE = re.compile(
+    r"freenitro|nitrogift|steamgift|airdrop|cryptogiveaway|bonuscode|claimyour(?:free|gift|nitro|prize|reward)",
+    re.IGNORECASE,
+)
+
 WARNING = (
     "Do not chat, post links, or forward messages here. This channel catches compromised accounts. "
     "Posting a link, attachment, mass mention, or scam keyword results in a ban. "
     "Other messages receive a 24-hour timeout. Use the appeal button in your DMs if you made a mistake."
 )
+
+
+@dataclass(frozen=True, slots=True)
+class NormalizedText:
+    raw_lower: str
+    folded: str
+    leet: str
+    compact: str
+
+
+def normalize_text(text: str) -> NormalizedText:
+    raw_lower = text.lower()
+    cleaned = ZERO_WIDTH.sub("", text)
+    nfkc = unicodedata.normalize("NFKC", cleaned).lower()
+    stripped = "".join(
+        ch
+        for ch in unicodedata.normalize("NFD", nfkc)
+        if unicodedata.category(ch) != "Mn"
+    )
+    folded = stripped.translate(HOMOGLYPHS)
+    leet = folded.translate(LEET).replace("rn", "m").replace("vv", "w")
+    compact = NON_ALNUM.sub("", leet)
+    return NormalizedText(
+        raw_lower=raw_lower, folded=folded, leet=leet, compact=compact
+    )
+
+
+def canonical_name(name: str) -> str:
+    return normalize_text(name).compact
+
+
+def _dict_strings(obj: Any) -> list[str]:
+    result: list[str] = []
+    if isinstance(obj, str):
+        if obj:
+            result.append(obj)
+    elif isinstance(obj, dict):
+        for key, value in obj.items():
+            if key in ("type", "color", "width", "height", "style", "custom_id"):
+                continue
+            result.extend(_dict_strings(value))
+    elif isinstance(obj, (list, tuple)):
+        for item in obj:
+            result.extend(_dict_strings(item))
+    return result
+
+
+def _extract_part_texts(part: discord.Message | discord.MessageSnapshot) -> list[str]:
+    texts: list[str] = []
+    if part.content:
+        texts.append(part.content)
+    for embed in part.embeds:
+        texts.extend(_dict_strings(embed.to_dict()))
+    for component in part.components:
+        texts.extend(_dict_strings(component.to_dict()))
+    for attachment in part.attachments:
+        filename = getattr(attachment, "filename", "")
+        if filename:
+            texts.append(filename)
+    return texts
 
 
 def suspicious(message: discord.Message) -> bool:
@@ -46,14 +218,102 @@ def suspicious(message: discord.Message) -> bool:
     for part in parts:
         if part.attachments or getattr(part, "mention_everyone", False):
             return True
-        contents = [
-            part.content,
-            *(str(embed.to_dict()) for embed in part.embeds),
-            *(str(component.to_dict()) for component in part.components),
-        ]
-        if any(RISK.search(value.replace("\u200b", "")) for value in contents):
-            return True
+        for text in _extract_part_texts(part):
+            norm = normalize_text(text)
+            if (
+                TRAP_LINK_OR_MENTION.search(norm.folded)
+                or TRAP_KEYWORDS.search(norm.folded)
+                or TRAP_KEYWORDS.search(norm.leet)
+                or TRAP_KEYWORDS.search(norm.compact)
+                or PHISHING_LOOKALIKE.search(norm.folded)
+            ):
+                return True
     return False
+
+
+def server_scam_reason(message: discord.Message) -> str | None:
+    parts: list[tuple[bool, discord.Message | discord.MessageSnapshot]] = [
+        (False, message),
+        *((True, snap) for snap in message.message_snapshots),
+    ]
+    for is_forwarded, part in parts:
+        suffix = " (forwarded snapshot)" if is_forwarded else ""
+        texts = _extract_part_texts(part)
+        if not texts:
+            continue
+        combined = "\n".join(texts)
+        norm = normalize_text(combined)
+        has_delivery = bool(
+            part.attachments
+            or getattr(part, "mention_everyone", False)
+            or URL_OR_INVITE.search(norm.folded)
+            or URL_OR_INVITE.search(norm.leet)
+        )
+
+        if PHISHING_LOOKALIKE.search(norm.folded):
+            return f"phishing lookalike / typosquat signature{suffix}"
+
+        if "mrbeast" in norm.compact:
+            if "mrbeast" not in norm.raw_lower:
+                return f"obfuscated MrBeast scam signature{suffix}"
+            if (
+                has_delivery
+                or MRBEAST_LURE.search(norm.folded)
+                or MRBEAST_LURE.search(norm.leet)
+            ):
+                return f"MrBeast scam lure{suffix}"
+
+        if GENERIC_PHISH_LURE.search(norm.compact) and (has_delivery or is_forwarded):
+            return f"phishing lure{suffix}"
+    return None
+
+
+def message_fingerprint(message: discord.Message) -> str | None:
+    parts: list[discord.Message | discord.MessageSnapshot] = [
+        message,
+        *message.message_snapshots,
+    ]
+    chunks: list[str] = []
+    has_media = False
+    for part in parts:
+        if part.attachments or part.embeds:
+            has_media = True
+        chunks.extend(_extract_part_texts(part))
+    if not chunks:
+        return None
+    norm = normalize_text(" ".join(chunks))
+    cleaned = MENTION_TAG.sub("", norm.folded)
+    cleaned = WHITESPACE.sub(" ", cleaned).strip()
+    cleaned = TRAILING_NOISE.sub("", cleaned).strip()
+    if len(cleaned) < 4 and not has_media and not message.message_snapshots:
+        return None
+    return hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:24]
+
+
+def _honeypot_overwrites(
+    channel: discord.TextChannel, guild: discord.Guild, config: GuildConfig
+) -> dict[discord.Role | discord.Member | discord.Object, discord.PermissionOverwrite]:
+    overwrites = {
+        target: discord.PermissionOverwrite.from_pair(*overwrite.pair())
+        for target, overwrite in channel.overwrites.items()
+    }
+    overwrites.setdefault(guild.default_role, discord.PermissionOverwrite()).update(
+        view_channel=True, send_messages=True
+    )
+    for role_id in config.staff_roles:
+        role = guild.get_role(role_id)
+        if role:
+            overwrites.setdefault(role, discord.PermissionOverwrite()).update(
+                send_messages=False
+            )
+    overwrites.setdefault(guild.me, discord.PermissionOverwrite()).update(
+        view_channel=True,
+        send_messages=True,
+        embed_links=True,
+        read_message_history=True,
+        manage_messages=True,
+    )
+    return overwrites
 
 
 class AppealModal(MoonModal, title="Request a timeout review"):
@@ -110,12 +370,22 @@ class AppealModal(MoonModal, title="Request a timeout review"):
 
 
 class Antiscam(MoonCog):
+    def __init__(self, bot: Moonys) -> None:
+        super().__init__(bot)
+        self._spam_history: dict[
+            tuple[int, int], deque[tuple[float, int, str, discord.Message]]
+        ] = {}
+        self._spam_cleanup_at = 0.0
+        self._impersonation_seen: dict[tuple[int, int], float] = {}
+
     async def ensure_trap(
         self,
         guild: discord.Guild,
         *,
         selected: int = 0,
         create: bool = False,
+        restore_name: bool = False,
+        restore_position: bool = False,
     ) -> discord.TextChannel | None:
         async with self.bot.locks.for_key(("trap", guild.id)):
             config = await self.bot.db.config(guild.id)
@@ -137,7 +407,7 @@ class Antiscam(MoonCog):
                 channel = await api(
                     "Create honeypot",
                     guild.create_text_channel(
-                        "🚫・anti-scam-trap", position=0, reason="Moonys honeypot"
+                        TRAP_CHANNEL_NAME, position=0, reason="Moonys honeypot"
                     ),
                 )
                 await self.bot.db.configure(guild.id, trap=channel.id, trap_warning=0)
@@ -147,30 +417,24 @@ class Antiscam(MoonCog):
                 )
             if selected and selected != config.trap:
                 await self.bot.db.configure(guild.id, trap=channel.id, trap_warning=0)
-            overwrites = channel.overwrites
-            overwrites.setdefault(
-                guild.default_role, discord.PermissionOverwrite()
-            ).update(view_channel=True, send_messages=True)
-            for role_id in config.staff_roles:
-                role = guild.get_role(role_id)
-                if role:
-                    overwrites.setdefault(role, discord.PermissionOverwrite()).update(
-                        send_messages=False
-                    )
-            overwrites.setdefault(guild.me, discord.PermissionOverwrite()).update(
-                view_channel=True,
-                send_messages=True,
-                embed_links=True,
-                read_message_history=True,
-                manage_messages=True,
-            )
+            overwrites = _honeypot_overwrites(channel, guild, config)
             async with self.bot.locks.for_key(("panic", guild.id)):
                 panic = await self.bot.db.find(LockdownSnapshot, guild.id)
+                edit_kwargs: dict[str, Any] = {}
                 if not panic and overwrites != channel.overwrites:
+                    edit_kwargs["overwrites"] = overwrites
+                if restore_name and channel.name != TRAP_CHANNEL_NAME:
+                    edit_kwargs["name"] = TRAP_CHANNEL_NAME
+                if edit_kwargs:
                     await api(
                         "Configure honeypot",
-                        channel.edit(overwrites=overwrites, reason="Moonys honeypot"),
+                        channel.edit(reason="Moonys honeypot", **edit_kwargs),
                     )
+            if restore_position and channel.position != 0:
+                await attempt(
+                    "Restore honeypot position",
+                    channel.move(beginning=True, reason="Moonys honeypot"),
+                )
             warning = config.trap_warning if channel.id == config.trap else 0
             if warning:
                 try:
@@ -206,6 +470,50 @@ class Antiscam(MoonCog):
         if config.trap == channel.id:
             await self.ensure_trap(channel.guild)
 
+    @commands.Cog.listener()
+    async def on_guild_channel_update(
+        self, before: discord.abc.GuildChannel, after: discord.abc.GuildChannel
+    ) -> None:
+        if not isinstance(after, discord.TextChannel):
+            return
+        guild = after.guild
+        config = await self.bot.db.config(guild.id)
+        if config.trap != after.id:
+            return
+        if await self.bot.db.find(LockdownSnapshot, guild.id):
+            return
+        name_tampered = (
+            before.name == TRAP_CHANNEL_NAME and after.name != TRAP_CHANNEL_NAME
+        )
+        pos_tampered = before.position == 0 and after.position != 0
+        perms_tampered = _honeypot_overwrites(after, guild, config) != after.overwrites
+        if not (name_tampered or pos_tampered or perms_tampered):
+            return
+        try:
+            await self.ensure_trap(
+                guild,
+                restore_name=name_tampered,
+                restore_position=pos_tampered,
+            )
+            details = [
+                label
+                for flag, label in (
+                    (name_tampered, "name"),
+                    (pos_tampered, "position"),
+                    (perms_tampered, "permissions"),
+                )
+                if flag
+            ]
+            await log_event(
+                guild,
+                config.logs,
+                "Honeypot restored",
+                f"Channel <#{after.id}> tampered ({', '.join(details)}) and restored automatically.",
+                Tone.WARN,
+            )
+        except Problem as exc:
+            log.warning("Honeypot heal on update in %s: %s", guild.id, exc)
+
     async def warning_deleted(
         self, guild_id: int | None, channel: int, ids: set[int]
     ) -> None:
@@ -231,53 +539,26 @@ class Antiscam(MoonCog):
             payload.guild_id, payload.channel_id, payload.message_ids
         )
 
-    @commands.Cog.listener()
-    async def on_message(self, message: discord.Message) -> None:
-        member, guild = message.author, message.guild
-        if not guild or member.id == guild.me.id:
-            return
-        config = await self.bot.db.config(guild.id)
-        if message.channel.id != config.trap:
-            return
-        if message.webhook_id:
-            await attempt("Delete webhook honeypot message", message.delete())
-            await log_event(
-                guild,
-                config.logs,
-                "Webhook in honeypot",
-                f"Webhook {message.webhook_id} • message {message.id}",
-                Tone.WARN,
-            )
-            return
-        if not isinstance(member, discord.Member) or staff(member, config):
-            return
-        await attempt("Delete honeypot message", message.delete())
-        evidence = f"{member.mention} • channel <#{config.trap}> • message {message.id}"
-        if suspicious(message):
-            ok = await attempt(
-                "Ban honeypot account",
-                guild.ban(
-                    member,
-                    delete_message_seconds=86400,
-                    reason=f"High-risk honeypot post {message.id}",
-                ),
-            )
-            await log_event(
-                guild,
-                config.logs,
-                "Honeypot ban" if ok else "Honeypot ban failed",
-                evidence,
-            )
-            return
+    async def _timeout_with_appeal(
+        self,
+        guild: discord.Guild,
+        member: discord.Member,
+        config: GuildConfig,
+        incident_id: int,
+        title: str,
+        evidence: str,
+        dm_body: str,
+        reason: str,
+    ) -> None:
         until = discord.utils.utcnow() + timedelta(hours=24)
         ok = await attempt(
-            "Timeout honeypot account",
-            member.timeout(until, reason=f"Plain honeypot post {message.id}"),
+            "Timeout account",
+            member.timeout(until, reason=reason[:512]),
         )
         await log_event(
             guild,
             config.logs,
-            "Honeypot timeout" if ok else "Honeypot timeout failed",
+            title if ok else f"{title} failed",
             evidence,
             Tone.WARN,
         )
@@ -287,7 +568,7 @@ class Antiscam(MoonCog):
                     Appeal(
                         guild.id,
                         member.id,
-                        incident=message.id,
+                        incident=incident_id,
                         expires=int(until.timestamp()),
                     )
                 )
@@ -296,12 +577,310 @@ class Antiscam(MoonCog):
                 member.send(
                     embed=EmbedFactory.build(
                         "24-hour timeout",
-                        f"You posted in the anti-scam trap in **{guild.name}**. Your timeout ends <t:{int(until.timestamp())}:R>. Request staff review below.",
+                        f"{dm_body} Your timeout ends <t:{int(until.timestamp())}:R>. Request staff review below.",
                         Tone.WARN,
                     ),
-                    view=incident_view(guild.id, member.id, message.id, "appeal"),
+                    view=incident_view(guild.id, member.id, incident_id, "appeal"),
                 ),
             )
+
+    async def _contain_member(
+        self,
+        guild: discord.Guild,
+        member: discord.Member,
+        config: GuildConfig,
+        incident_id: int,
+        title: str,
+        evidence: str,
+        reason: str,
+    ) -> None:
+        if config.room and config.quarantine_role:
+            try:
+                await self.bot.cog(Quarantine).open_case(member, reason[:900])
+                await log_event(guild, config.logs, title, evidence, Tone.DANGER)
+                if config.alerts and config.alerts != config.logs:
+                    await log_event(guild, config.alerts, title, evidence, Tone.DANGER)
+                return
+            except Problem as exc:
+                evidence = f"{evidence}\nQuarantine fallback: {exc}"
+        await self._timeout_with_appeal(
+            guild,
+            member,
+            config,
+            incident_id,
+            title,
+            evidence,
+            f"Anti-scam protection triggered in **{guild.name}** ({reason}).",
+            reason,
+        )
+
+    def _track_cross_channel_spam(
+        self, guild_id: int, member_id: int, message: discord.Message
+    ) -> list[discord.Message]:
+        digest = message_fingerprint(message)
+        if digest is None:
+            return []
+        now = monotonic()
+        if now >= self._spam_cleanup_at:
+            self._spam_history = {
+                k: dq
+                for k, dq in self._spam_history.items()
+                if dq and dq[-1][0] >= now - SPAM_WINDOW
+            }
+            self._spam_cleanup_at = now + 60
+        key = (guild_id, member_id)
+        dq = self._spam_history.setdefault(key, deque(maxlen=20))
+        while dq and dq[0][0] < now - SPAM_WINDOW:
+            dq.popleft()
+        dq.append((now, message.channel.id, digest, message))
+        matching = [item for item in dq if item[2] == digest]
+        channels = {item[1] for item in matching}
+        if len(channels) >= SPAM_MIN_CHANNELS:
+            self._spam_history.pop(key, None)
+            return [item[3] for item in matching]
+        return []
+
+    @commands.Cog.listener()
+    async def on_message(self, message: discord.Message) -> None:
+        member, guild = message.author, message.guild
+        if not guild or member.id == guild.me.id:
+            return
+        config = await self.bot.db.config(guild.id)
+
+        if message.channel.id == config.trap:
+            if message.webhook_id:
+                await attempt("Delete webhook honeypot message", message.delete())
+                await log_event(
+                    guild,
+                    config.logs,
+                    "Webhook in honeypot",
+                    f"Webhook {message.webhook_id} • message {message.id}",
+                    Tone.WARN,
+                )
+                return
+            if not isinstance(member, discord.Member) or staff(member, config):
+                return
+            await attempt("Delete honeypot message", message.delete())
+            evidence = (
+                f"{member.mention} • channel <#{config.trap}> • message {message.id}"
+            )
+            if suspicious(message):
+                ok = await attempt(
+                    "Ban honeypot account",
+                    guild.ban(
+                        member,
+                        delete_message_seconds=86400,
+                        reason=f"High-risk honeypot post {message.id}",
+                    ),
+                )
+                await log_event(
+                    guild,
+                    config.logs,
+                    "Honeypot ban" if ok else "Honeypot ban failed",
+                    evidence,
+                )
+                return
+            await self._timeout_with_appeal(
+                guild,
+                member,
+                config,
+                message.id,
+                "Honeypot timeout",
+                evidence,
+                f"You posted in the anti-scam trap in **{guild.name}**.",
+                f"Plain honeypot post {message.id}",
+            )
+            return
+
+        if message.webhook_id:
+            reason = server_scam_reason(message)
+            if reason:
+                await attempt("Delete webhook scam message", message.delete())
+                await log_event(
+                    guild,
+                    config.logs,
+                    "Webhook scam blocked",
+                    f"Webhook {message.webhook_id} • channel <#{message.channel.id}> • {reason}",
+                    Tone.DANGER,
+                )
+            return
+
+        if (
+            not isinstance(member, discord.Member)
+            or member.bot
+            or staff(member, config)
+        ):
+            return
+
+        scam = server_scam_reason(message)
+        if scam:
+            await attempt("Delete scam message", message.delete())
+            evidence = (
+                f"{member.mention} • channel <#{message.channel.id}> • message {message.id}\n"
+                f"Detected: **{scam}**"
+            )
+            await self._contain_member(
+                guild,
+                member,
+                config,
+                message.id,
+                "Server-wide scam blocked",
+                evidence,
+                f"Anti-scam: {scam}",
+            )
+            return
+
+        spam_messages = self._track_cross_channel_spam(guild.id, member.id, message)
+        if spam_messages:
+            channel_mentions = ", ".join(
+                f"<#{cid}>"
+                for cid in dict.fromkeys(m.channel.id for m in spam_messages)
+            )
+            for spam_msg in spam_messages:
+                await attempt("Delete cross-channel spam", spam_msg.delete())
+            evidence = (
+                f"{member.mention} posted identical/similar content across "
+                f"**{len({m.channel.id for m in spam_messages})} channels** within {int(SPAM_WINDOW)}s: {channel_mentions}"
+            )
+            if suspicious(message):
+                banned = False
+                try:
+                    check_target(member)
+                    banned = await attempt(
+                        "Ban cross-channel scammer",
+                        guild.ban(
+                            member,
+                            delete_message_seconds=86400,
+                            reason=f"Cross-channel scam spam ({len(spam_messages)} msgs in {int(SPAM_WINDOW)}s)",
+                        ),
+                    )
+                except Problem as exc:
+                    evidence = f"{evidence}\n{exc}"
+                await log_event(
+                    guild,
+                    config.logs,
+                    "Cross-channel scam ban"
+                    if banned
+                    else "Cross-channel scam ban failed",
+                    evidence,
+                    Tone.DANGER,
+                )
+                if config.alerts and config.alerts != config.logs:
+                    await log_event(
+                        guild,
+                        config.alerts,
+                        "Cross-channel scam spam",
+                        evidence,
+                        Tone.DANGER,
+                    )
+                return
+            await self._contain_member(
+                guild,
+                member,
+                config,
+                message.id,
+                "Cross-channel spam detected",
+                evidence,
+                f"Cross-channel spam across {channel_mentions}",
+            )
+
+    async def check_impersonation(self, member: discord.Member) -> bool:
+        guild = member.guild
+        if member.bot or member.id == guild.owner_id:
+            return False
+        config = await self.bot.db.config(guild.id)
+        if staff(member, config):
+            return False
+        candidate_names = {
+            canonical_name(n)
+            for n in (
+                member.display_name,
+                member.name,
+                getattr(member, "global_name", None),
+            )
+            if n
+        }
+        candidate_names.discard("")
+        if not candidate_names:
+            return False
+
+        matched_vip: discord.Member | None = None
+        for vip in guild.members:
+            if vip.bot or vip.id == member.id:
+                continue
+            if vip.id != guild.owner_id and not vip.guild_permissions.administrator:
+                continue
+            vip_names = {
+                canonical_name(n)
+                for n in (vip.display_name, vip.name, getattr(vip, "global_name", None))
+                if n
+            }
+            if any(len(vn) >= 3 and vn in candidate_names for vn in vip_names):
+                matched_vip = vip
+                break
+
+        if matched_vip is None:
+            return False
+
+        now = monotonic()
+        self._impersonation_seen = {
+            k: v
+            for k, v in self._impersonation_seen.items()
+            if now - v < IMPERSONATION_COOLDOWN
+        }
+        cache_key = (guild.id, member.id)
+        if cache_key in self._impersonation_seen:
+            return True
+        self._impersonation_seen[cache_key] = now
+
+        role_label = "Owner" if matched_vip.id == guild.owner_id else "Admin"
+        reason = (
+            f"Impersonating {role_label} {matched_vip.display_name} ({matched_vip.id}) "
+            f"as '{member.display_name}'"
+        )
+        evidence = (
+            f"{member.mention} (`{member.id}`) matched {role_label} {matched_vip.mention}\n"
+            f"Display name: `{member.display_name}`"
+        )
+        await log_event(
+            guild, config.logs, "Admin/Owner impersonation", evidence, Tone.DANGER
+        )
+        if config.alerts and config.alerts != config.logs:
+            await log_event(
+                guild, config.alerts, "Admin/Owner impersonation", evidence, Tone.WARN
+            )
+        if config.room and config.quarantine_role:
+            try:
+                await self.bot.cog(Quarantine).open_case(member, reason)
+            except Problem as exc:
+                await log_event(
+                    guild,
+                    config.logs,
+                    "Impersonation quarantine failed",
+                    f"{evidence}\n{exc}",
+                    Tone.WARN,
+                )
+        return True
+
+    @commands.Cog.listener()
+    async def on_member_join(self, member: discord.Member) -> None:
+        await self.check_impersonation(member)
+
+    @commands.Cog.listener()
+    async def on_member_update(
+        self, before: discord.Member, after: discord.Member
+    ) -> None:
+        if before.display_name != after.display_name or before.name != after.name:
+            await self.check_impersonation(after)
+
+    @commands.Cog.listener()
+    async def on_user_update(self, before: discord.User, after: discord.User) -> None:
+        if before.display_name == after.display_name and before.name == after.name:
+            return
+        for guild in self.bot.guilds:
+            member = guild.get_member(after.id)
+            if member is not None:
+                await self.check_impersonation(member)
 
     async def pending(
         self,

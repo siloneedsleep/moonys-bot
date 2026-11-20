@@ -13,31 +13,57 @@ from bot.cogs.quarantine import Quarantine
 from bot.database.models import Case, GuildConfig, LockdownSnapshot
 from bot.services.lockdown import Channel, Lockdown
 from bot.ui.views import IncidentButton, incident_view
-from bot.utils.checks import MoonCog, guild_of, hybrid, require_admin
+from bot.utils.checks import MoonCog, guild_of, hybrid, require_admin, staff
 from bot.utils.discord_io import Problem, acknowledge, api, attempt, log_event, respond
 from bot.utils.embed_factory import EmbedFactory, Tone
 from bot.utils.security_helpers import (
+    JoinTracker,
     Velocity,
+    assess_member_threat,
     check_target,
     members,
     replace_roles,
     resolve_member,
-    risk_factors,
 )
 
 if TYPE_CHECKING:
     from bot.main import Moonys
 
 log = logging.getLogger(__name__)
+WEBHOOK_ACTIONS = (
+    discord.AuditLogAction.webhook_create,
+    discord.AuditLogAction.webhook_update,
+    discord.AuditLogAction.webhook_delete,
+)
+AUTOBAN_SCORE = 90
+QUARANTINE_SCORE = 65
+FLAG_SCORE = 25
+
+
+def _webhook_matches_channel(entry: discord.AuditLogEntry, channel_id: int) -> bool:
+    target = getattr(entry, "target", None)
+    if getattr(target, "channel_id", None) == channel_id:
+        return True
+    for container in (
+        getattr(entry, "extra", None),
+        getattr(entry, "after", None),
+        getattr(entry, "before", None),
+    ):
+        channel = getattr(container, "channel", None)
+        if getattr(channel, "id", None) == channel_id:
+            return True
+    # Deleted webhooks may only carry a bare Object target without channel metadata.
+    return getattr(target, "channel_id", None) is None
 
 
 class Security(MoonCog):
     def __init__(self, bot: Moonys) -> None:
         super().__init__(bot)
         self.lockdown = Lockdown(bot)
-        self.joins = Velocity()
+        self.joins = JoinTracker()
         self.actions = Velocity()
         self.seen: dict[int, float] = {}
+        self._auto_panic_at: dict[int, float] = {}
 
     async def panic_change(
         self,
@@ -191,34 +217,116 @@ class Security(MoonCog):
     async def on_member_join(self, member: discord.Member) -> None:
         guild = member.guild
         config = await self.bot.db.config(guild.id)
-        count = self.joins.add(guild.id, config.join_window)
-        if count == config.join_limit + 1:
-            await self.panic_change(
-                guild,
-                True,
-                f"{count} joins in {config.join_window}s",
-                discord.utils.time_snowflake(discord.utils.utcnow()),
-                automatic=True,
+        burst_window = config.join_window
+        slow_window = config.join_window * 10
+        burst_count, slow_count, batch = self.joins.record(
+            guild.id,
+            member,
+            burst_window=burst_window,
+            slow_window=slow_window,
+        )
+
+        burst_trigger = config.join_limit + 1
+        slow_trigger = 3 * burst_trigger
+        spike_reasons: list[str] = []
+        if burst_count >= burst_trigger:
+            spike_reasons.append(
+                f"sudden burst ({burst_count} joins in {burst_window}s)"
             )
+        if slow_count >= slow_trigger:
+            spike_reasons.append(
+                f"slow-drip raid ({slow_count} joins in {slow_window}s)"
+            )
+        if batch.coordinated:
+            spike_reasons.extend(batch.signals)
+
+        if spike_reasons:
+            now = monotonic()
+            if now - self._auto_panic_at.get(guild.id, -1e9) >= burst_window:
+                self._auto_panic_at[guild.id] = now
+                await self.panic_change(
+                    guild,
+                    True,
+                    "Auto-Panic • " + "; ".join(spike_reasons),
+                    discord.utils.time_snowflake(discord.utils.utcnow()),
+                    automatic=True,
+                )
+
         if member.bot:
             if not member.public_flags.verified_bot:
+                await log_event(
+                    guild,
+                    config.logs,
+                    "Unverified bot added",
+                    f"{member.mention} (`{member.id}`) joined without a verified bot badge.",
+                    Tone.WARN,
+                )
                 await self.audit(guild, discord.AuditLogAction.bot_add, member.id)
             return
-        factors = risk_factors(member, config)
-        reason = f"{member.mention} • " + ", ".join(factors)
-        if factors:
-            await log_event(guild, config.logs, "New member flagged", reason, Tone.WARN)
+
+        assessment = assess_member_threat(
+            member,
+            config,
+            burst_count=burst_count,
+            slow_count=slow_count,
+            batch=batch,
+        )
+        factor_summary = ", ".join(assessment.factors) if assessment.factors else "none"
+        reason = (
+            f"{member.mention} • threat **{assessment.score}/100** • {factor_summary}"
+        )
         case = await self.bot.db.find(Case, guild.id, member.id)
-        returning = case and case.phase in ("open", "opening")
-        if returning or (len(factors) >= 2 and config.room and config.quarantine_role):
+        returning = bool(case and case.phase in ("open", "opening"))
+
+        if assessment.score >= AUTOBAN_SCORE and not staff(member, config):
+            banned = False
             try:
-                await self.bot.cog(Quarantine).open_case(
-                    member, case.reason if case else reason
+                check_target(member)
+                banned = await attempt(
+                    "BotGuard auto-ban",
+                    guild.ban(
+                        member,
+                        delete_message_seconds=86400,
+                        reason=f"BotGuard score {assessment.score}/100: {factor_summary}"[
+                            :512
+                        ],
+                    ),
                 )
             except Problem as exc:
+                reason = f"{reason}\n{exc}"
+            await log_event(
+                guild,
+                config.logs,
+                "BotGuard auto-ban" if banned else "BotGuard auto-ban failed",
+                reason,
+                Tone.DANGER,
+            )
+            if banned:
+                return
+
+        if returning or assessment.score >= QUARANTINE_SCORE:
+            if config.room and config.quarantine_role:
+                try:
+                    await self.bot.cog(Quarantine).open_case(
+                        member, case.reason if case else reason
+                    )
+                except Problem as exc:
+                    await log_event(
+                        guild,
+                        config.logs,
+                        "Quarantine needs attention",
+                        f"{reason}\n{exc}",
+                    )
+            else:
                 await log_event(
-                    guild, config.logs, "Quarantine needs attention", f"{reason}\n{exc}"
+                    guild,
+                    config.logs,
+                    "High-risk member flagged",
+                    f"{reason}\nQuarantine room or role is not configured.",
+                    Tone.WARN,
                 )
+        elif assessment.score >= FLAG_SCORE:
+            await log_event(guild, config.logs, "New member flagged", reason, Tone.WARN)
 
     @commands.Cog.listener()
     async def on_guild_channel_delete(self, channel: discord.abc.GuildChannel) -> None:
@@ -233,6 +341,42 @@ class Security(MoonCog):
     @commands.Cog.listener()
     async def on_member_ban(self, guild: discord.Guild, user: discord.User) -> None:
         await self.audit(guild, discord.AuditLogAction.ban, user.id)
+
+    @commands.Cog.listener()
+    async def on_webhooks_update(self, channel: discord.abc.GuildChannel) -> None:
+        await self.audit_webhook(channel.guild, channel.id)
+
+    async def audit_webhook(self, guild: discord.Guild, channel_id: int) -> None:
+        async with self.bot.locks.for_key(("audit_webhook", guild.id)):
+            after = discord.utils.utcnow() - timedelta(seconds=20)
+
+            async def matches() -> list[discord.AuditLogEntry]:
+                found: list[discord.AuditLogEntry] = []
+                async for entry in guild.audit_logs(
+                    limit=25, after=after, oldest_first=False
+                ):
+                    if (
+                        entry.action in WEBHOOK_ACTIONS
+                        and entry.id not in self.seen
+                        and _webhook_matches_channel(entry, channel_id)
+                    ):
+                        found.append(entry)
+                return found
+
+            for delay in (0, 0.8, 2):
+                await asyncio.sleep(delay)
+                entries = await api("Read matching webhook audit entries", matches())
+                if entries:
+                    for entry in reversed(entries):
+                        await self._enforce_audit_entry(
+                            guild, entry, entry.action, channel_id
+                        )
+                    return
+            log.warning(
+                "Could not attribute webhook update on channel %s in guild %s",
+                channel_id,
+                guild.id,
+            )
 
     async def audit(
         self, guild: discord.Guild, action: discord.AuditLogAction, target: int
@@ -251,12 +395,19 @@ class Security(MoonCog):
             await asyncio.sleep(delay)
             entry = await api("Read matching audit entry", match())
             if entry:
-                break
-        else:
-            log.warning(
-                "Could not attribute %s on %s in guild %s", action, target, guild.id
-            )
-            return
+                await self._enforce_audit_entry(guild, entry, action, target)
+                return
+        log.warning(
+            "Could not attribute %s on %s in guild %s", action, target, guild.id
+        )
+
+    async def _enforce_audit_entry(
+        self,
+        guild: discord.Guild,
+        entry: discord.AuditLogEntry,
+        action: discord.AuditLogAction,
+        target: int,
+    ) -> None:
         now = monotonic()
         self.seen = {k: v for k, v in self.seen.items() if v > now - 70}
         if entry.id in self.seen or entry.user_id in (
@@ -272,7 +423,10 @@ class Security(MoonCog):
             return
         if self.actions.add((guild.id, actor.id), 60) <= config.nuke_limit:
             return
-        reason = f"{actor.mention} exceeded {config.nuke_limit} audited actions in 60s. Latest: {action.name}, target {target}, audit {entry.id}."
+        reason = (
+            f"{actor.mention} exceeded {config.nuke_limit} audited actions in 60s. "
+            f"Latest: {action.name}, target {target}, audit {entry.id}."
+        )
         try:
             check_target(actor)
             await replace_roles(actor, [], "Moonys anti-nuke")

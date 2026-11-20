@@ -169,3 +169,70 @@ def incident_view(
     for action in actions:
         view.add_item(IncidentButton(action, guild, subject, incident))
     return view
+
+
+class GiveawayHandler(Protocol):
+    async def handle_join(
+        self,
+        interaction: discord.Interaction,
+        guild: discord.Guild,
+        giveaway_id: int,
+    ) -> None: ...
+
+
+class GiveawayJoinButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"moonys:gjoin:(?P<guild>[0-9]+):(?P<giveaway>[0-9]+)",
+):
+    def __init__(self, guild: int, giveaway: int) -> None:
+        super().__init__(
+            discord.ui.Button(
+                label="🎉 Tham gia",
+                style=discord.ButtonStyle.primary,
+                custom_id=f"moonys:gjoin:{guild}:{giveaway}",
+            )
+        )
+        self.guild = guild
+        self.giveaway = giveaway
+
+    @classmethod
+    async def from_custom_id(
+        cls,
+        interaction: discord.Interaction,
+        item: discord.ui.Item,
+        match: re.Match[str],
+    ) -> Self:
+        return cls(int(match["guild"]), int(match["giveaway"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        try:
+            bot = cast("Moonys", interaction.client)
+            guild = bot.get_guild(self.guild)
+            cog = bot.get_cog("Giveaway")
+            if (
+                not guild
+                or not cog
+                or (interaction.guild_id and interaction.guild_id != self.guild)
+            ):
+                raise Problem("This giveaway is unavailable.")
+            await cast(GiveawayHandler, cog).handle_join(
+                interaction, guild, self.giveaway
+            )
+        except Exception as exc:  # noqa: BLE001 - DynamicItem callbacks bypass View.on_error.
+            await failure(interaction, exc)
+
+
+def giveaway_view(guild: int, giveaway: int, *, ended: bool = False) -> discord.ui.View:
+    view = discord.ui.View(timeout=None)
+    if ended:
+        view.add_item(
+            discord.ui.Button(
+                label="🎉 Đã kết thúc",
+                style=discord.ButtonStyle.secondary,
+                custom_id=f"moonys:gend:{guild}:{giveaway}",
+                disabled=True,
+            )
+        )
+    else:
+        view.add_item(GiveawayJoinButton(guild, giveaway))
+    return view

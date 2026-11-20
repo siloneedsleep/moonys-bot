@@ -37,6 +37,10 @@ class Transaction(ABC):
     async def ranked(self, bucket: str, guild: int, limit: int) -> list[Document]:
         raise NotImplementedError
 
+    @abstractmethod
+    async def due(self, bucket: str, cutoff: int) -> list[Document]:
+        raise NotImplementedError
+
     async def find(self, model: type[R], guild: int, key: int = 0) -> R | None:
         data = await self.read(model.bucket, guild, key)
         return model(**data) if data is not None else None
@@ -75,6 +79,9 @@ class Repository(ABC):
 
     async def ranked(self, model: type[R], guild: int, limit: int) -> list[Document]:
         return await self.run(lambda tx: tx.ranked(model.bucket, guild, limit))
+
+    async def due(self, model: type[R], cutoff: int) -> list[Document]:
+        return await self.run(lambda tx: tx.due(model.bucket, cutoff))
 
     async def delete(self, item: Record) -> None:
         await self.run(lambda tx: tx.delete(item))
@@ -123,6 +130,14 @@ class SQLiteTransaction(Transaction):
             "SELECT body FROM records WHERE bucket=? AND guild=? "
             "ORDER BY score DESC,id ASC LIMIT ?",
             (bucket, guild, limit),
+        ) as cursor:
+            return [json.loads(row[0]) for row in await cursor.fetchall()]
+
+    async def due(self, bucket: str, cutoff: int) -> list[Document]:
+        async with self.connection.execute(
+            "SELECT body FROM records WHERE bucket=? AND score > 0 AND score <= ? "
+            "ORDER BY score ASC,id ASC",
+            (bucket, cutoff),
         ) as cursor:
             return [json.loads(row[0]) for row in await cursor.fetchall()]
 
@@ -194,6 +209,14 @@ class MongoTransaction(Transaction):
         cursor = cursor.sort([("score", DESCENDING), ("key", 1)]).limit(limit)
         return [doc["body"] async for doc in cursor]
 
+    async def due(self, bucket: str, cutoff: int) -> list[Document]:
+        cursor = self.collection.find(
+            {"bucket": bucket, "score": {"$gt": 0, "$lte": cutoff}},
+            session=self.session,
+        )
+        cursor = cursor.sort([("score", 1), ("key", 1)])
+        return [doc["body"] async for doc in cursor]
+
 
 class MongoRepository(Repository):
     def __init__(self, client: AsyncIOMotorClient, database: str) -> None:
@@ -225,6 +248,9 @@ async def open_repository(settings: Settings) -> Repository:
             await repo.collection.create_index(
                 [("bucket", 1), ("guild", 1), ("score", -1), ("key", 1)],
             )
+            await repo.collection.create_index(
+                [("bucket", 1), ("score", 1), ("key", 1)],
+            )
             return repo
         except BaseException:
             client.close()
@@ -237,6 +263,7 @@ async def open_repository(settings: Settings) -> Repository:
             "CREATE TABLE IF NOT EXISTS records (bucket TEXT, guild INTEGER, id INTEGER,"
             "score INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(bucket,guild,id));"
             "CREATE INDEX IF NOT EXISTS ranking ON records(bucket,guild,score DESC,id);"
+            "CREATE INDEX IF NOT EXISTS schedule ON records(bucket,score,id);"
         )
     except BaseException:
         await connection.close()

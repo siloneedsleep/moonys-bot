@@ -72,6 +72,7 @@ class LockdownSnapshot(Record):
     incident: int = 0
     permissions: int = 0
     verification: int = 0
+    invites_disabled: bool = False
     channels: dict[str, dict[str, int | bool]] = field(default_factory=dict)
     reason: str = ""
     phase: str = "locking"
@@ -97,3 +98,30 @@ class Appeal(Record):
     incident: int = 0
     expires: int = 0
     submitted: bool = False
+
+
+@dataclass(slots=True)
+class GiveawayData(Record):
+    bucket: ClassVar[str] = "giveaway"
+    channel_id: int = 0
+    host_id: int = 0
+    prize: str = ""
+    winners_count: int = 1
+    ends_at: int = 0
+    created_at: int = 0
+    required_role: int = 0
+    min_account_days: int = 0
+    min_server_days: int = 0
+    entry_cost_mooncoin: int = 0
+    bonus_role: int = 0
+    bonus_multiplier: int = 1
+    auto_coin_payout: int = 0
+    entrants: dict[str, int] = field(default_factory=dict)
+    winners: list[int] = field(default_factory=list)
+    status: str = "active"
+    paid_out: bool = False
+
+    @property
+    def rank(self) -> int:
+        # Active giveaways store ends_at in score so the scheduler fetches due records in one indexed query.
+        return self.ends_at if self.status == "active" else 0
