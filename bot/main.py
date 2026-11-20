@@ -35,7 +35,9 @@ class Moonys(commands.Bot):
     def cog(self, model: type[C]) -> C:
         cog = self.get_cog(model.__cog_name__)
         if cog is None:
-            raise Problem(f"The {model.__cog_name__} module is unavailable.")
+            raise Problem.from_key(
+                "errors.module_unavailable", module=model.__cog_name__
+            )
         return cast(C, cog)
 
     def __init__(self, settings: Settings) -> None:

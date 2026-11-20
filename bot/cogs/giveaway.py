@@ -25,6 +25,7 @@ from bot.utils.checks import (
 )
 from bot.utils.discord_io import Problem, acknowledge, api, attempt, respond
 from bot.utils.embed_factory import EmbedFactory, Tone
+from bot.utils.i18n import DEFAULT_LANGUAGE, guild_lang, t
 
 if TYPE_CHECKING:
     from bot.main import Moonys
@@ -47,22 +48,22 @@ MAX_BONUS_MULTIPLIER = 20
 def parse_duration(raw: str) -> int:
     text = raw.strip().lower()
     if not text:
-        raise Problem("Enter a duration such as 30s, 10m, 2h, 1d, or 1d12h.")
+        raise Problem.from_key("giveaway.err.duration_empty")
     tokens = list(DURATION_TOKEN.finditer(text))
     if not tokens or "".join(m.group(0) for m in tokens).replace(
         " ", ""
     ) != text.replace(" ", ""):
-        raise Problem("Invalid duration format. Examples: 30s, 10m, 2h, 1d, 1d12h.")
+        raise Problem.from_key("giveaway.err.duration_invalid")
     total = sum(int(m.group(1)) * DURATION_UNITS[m.group(2).lower()] for m in tokens)
     if not MIN_DURATION_SECONDS <= total <= MAX_DURATION_SECONDS:
-        raise Problem("Duration must be between 5 seconds and 365 days.")
+        raise Problem.from_key("giveaway.err.duration_range")
     return total
 
 
 def parse_message_id(raw: str) -> int:
     cleaned = raw.strip()
     if not cleaned.isdigit():
-        raise Problem("Enter a valid numeric giveaway message ID.")
+        raise Problem.from_key("giveaway.err.message_id")
     return int(cleaned)
 
 
@@ -102,69 +103,96 @@ def pick_weighted_winners(
     return winners
 
 
-def render_giveaway_embed(giveaway: GiveawayData) -> discord.Embed:
+def render_giveaway_embed(
+    giveaway: GiveawayData, lang: str = DEFAULT_LANGUAGE
+) -> discord.Embed:
     ended = giveaway.status != "active"
     entrants_count = len(giveaway.entrants)
     tickets_count = sum(max(1, int(w)) for w in giveaway.entrants.values())
     lines = [
-        f"**Phần thưởng:** {giveaway.prize}",
-        f"**Người tổ chức:** <@{giveaway.host_id}>",
-        f"**Số người thắng:** {giveaway.winners_count}",
-        f"**{'Đã kết thúc' if ended else 'Kết thúc'}:** <t:{giveaway.ends_at}:R> (<t:{giveaway.ends_at}:F>)",
-        f"**Tham gia:** **{entrants_count:,}** người ({tickets_count:,} phiếu)",
+        t(lang, "giveaway.card.prize", prize=giveaway.prize),
+        t(lang, "giveaway.card.host", host_id=giveaway.host_id),
+        t(lang, "giveaway.card.winners_count", count=giveaway.winners_count),
+        t(
+            lang,
+            "giveaway.card.ended_at" if ended else "giveaway.card.ends",
+            ts=giveaway.ends_at,
+        ),
+        t(
+            lang,
+            "giveaway.card.entrants",
+            entrants=entrants_count,
+            tickets=tickets_count,
+        ),
     ]
 
     requirements: list[str] = []
     if giveaway.required_role:
-        requirements.append(f"Role yêu cầu: <@&{giveaway.required_role}>")
+        requirements.append(
+            t(lang, "giveaway.card.req_role", role_id=giveaway.required_role)
+        )
     if giveaway.min_account_days:
-        requirements.append(f"Tuổi tài khoản >= **{giveaway.min_account_days}** ngày")
+        requirements.append(
+            t(lang, "giveaway.card.req_account", days=giveaway.min_account_days)
+        )
     if giveaway.min_server_days:
         requirements.append(
-            f"Thời gian ở server >= **{giveaway.min_server_days}** ngày"
+            t(lang, "giveaway.card.req_server", days=giveaway.min_server_days)
         )
     if giveaway.entry_cost_mooncoin:
         requirements.append(
-            f"Phí tham gia: **{giveaway.entry_cost_mooncoin:,} MoonCoin**"
+            t(lang, "giveaway.card.req_fee", cost=giveaway.entry_cost_mooncoin)
         )
     if requirements:
-        lines.append("\n**Điều kiện tham gia:**\n• " + "\n• ".join(requirements))
+        lines.append(t(lang, "giveaway.card.req_header") + "\n• ".join(requirements))
 
     perks: list[str] = []
     if giveaway.bonus_role and giveaway.bonus_multiplier > 1:
         perks.append(
-            f"Bonus: <@&{giveaway.bonus_role}> nhận **×{giveaway.bonus_multiplier}** phiếu"
+            t(
+                lang,
+                "giveaway.card.perk_bonus",
+                role_id=giveaway.bonus_role,
+                mult=giveaway.bonus_multiplier,
+            )
         )
     if giveaway.auto_coin_payout:
         perks.append(
-            f"Tự động cộng thưởng: **{giveaway.auto_coin_payout:,} MoonCoin** / người thắng"
+            t(lang, "giveaway.card.perk_payout", payout=giveaway.auto_coin_payout)
         )
     if perks:
-        lines.append("\n**Ưu đãi & Giải thưởng:**\n• " + "\n• ".join(perks))
+        lines.append(t(lang, "giveaway.card.perks_header") + "\n• ".join(perks))
 
     if ended:
         if giveaway.winners:
             mentions = ", ".join(f"<@{uid}>" for uid in giveaway.winners)
             payout_note = (
-                f" • Đã cộng **{giveaway.auto_coin_payout:,} MoonCoin**"
+                t(lang, "giveaway.card.payout_note", payout=giveaway.auto_coin_payout)
                 if giveaway.paid_out and giveaway.auto_coin_payout
                 else ""
             )
-            lines.append(f"\n**Người thắng cuộc:** {mentions}{payout_note}")
+            lines.append(
+                t(
+                    lang,
+                    "giveaway.card.winners_line",
+                    mentions=mentions,
+                    payout_note=payout_note,
+                )
+            )
         else:
-            lines.append("\n**Người thắng cuộc:** Không có người tham gia hợp lệ.")
+            lines.append(t(lang, "giveaway.card.no_winners"))
 
-    title = (
-        f"🎉 Giveaway đã kết thúc • {giveaway.prize}"
-        if ended
-        else f"🎉 Giveaway • {giveaway.prize}"
+    title = t(
+        lang,
+        "giveaway.card.title_ended" if ended else "giveaway.card.title_active",
+        prize=giveaway.prize,
     )
     tone = (
         Tone.SUCCESS
         if (ended and giveaway.winners)
         else (Tone.WARN if ended else Tone.BRAND)
     )
-    return EmbedFactory.build(title, "\n".join(lines), tone)
+    return EmbedFactory.build(title, "\n".join(lines), tone, lang=lang)
 
 
 class Giveaway(MoonCog):
@@ -220,25 +248,23 @@ class Giveaway(MoonCog):
             return member
         config = await self.bot.db.config(guild_of(ctx).id)
         if not (staff(member, config) or member.guild_permissions.manage_guild):
-            raise Problem(
-                "Only server staff or members with Manage Server can manage giveaways."
-            )
+            raise Problem.from_key("giveaway.err.manager_only")
         return member
 
     @hybrid()
     @app_commands.default_permissions(manage_guild=True)
     @app_commands.describe(
-        prize="Giải thưởng giveaway",
-        duration="Thời lượng (ví dụ: 30s, 10m, 2h, 1d, 1d12h)",
-        winners="Số lượng người thắng (1-50)",
-        channel="Kênh đăng giveaway (mặc định là kênh hiện tại)",
-        required_role="Role bắt buộc để tham gia",
-        min_account_days="Số ngày tuổi tài khoản Discord tối thiểu",
-        min_server_days="Số ngày đã tham gia server tối thiểu",
-        entry_cost_mooncoin="Phí tham gia bằng MoonCoin",
-        bonus_role="Role nhận thêm phiếu rút thăm",
-        bonus_multiplier="Hệ số nhân phiếu cho bonus_role (1-20)",
-        auto_coin_payout="Số MoonCoin tự động cộng cho mỗi người thắng",
+        prize="Giveaway prize",
+        duration="Duration (e.g. 30s, 10m, 2h, 1d, 1d12h)",
+        winners="Number of winners (1-50)",
+        channel="Target channel (defaults to current channel)",
+        required_role="Required role to enter",
+        min_account_days="Minimum Discord account age in days",
+        min_server_days="Minimum days in server",
+        entry_cost_mooncoin="MoonCoin entry fee",
+        bonus_role="Role receiving bonus tickets",
+        bonus_multiplier="Ticket multiplier for bonus_role (1-20)",
+        auto_coin_payout="MoonCoin automatically deposited to each winner",
     )
     async def gcreate(
         self,
@@ -259,41 +285,40 @@ class Giveaway(MoonCog):
         host = await self._require_manager(ctx)
         guild = guild_of(ctx)
         config = await self.bot.db.config(guild.id)
+        lang = config.language
 
         prize_text = prize.strip()
         if not 1 <= len(prize_text) <= 250:
-            raise Problem("Prize must be between 1 and 250 characters.")
+            raise Problem.from_key("giveaway.err.prize_length")
         seconds = parse_duration(duration)
         if not 1 <= winners <= MAX_WINNERS:
-            raise Problem(f"Winners must be between 1 and {MAX_WINNERS}.")
-        if not 0 <= min_account_days <= 3650 or not 0 <= min_server_days <= 3650:
-            raise Problem("Day requirements must be between 0 and 3650.")
-        if not 0 <= entry_cost_mooncoin <= MAX_AMOUNT:
-            raise Problem(f"Entry cost must be between 0 and {MAX_AMOUNT:,} MoonCoin.")
-        if not 0 <= auto_coin_payout <= MAX_AMOUNT:
-            raise Problem(
-                f"Auto coin payout must be between 0 and {MAX_AMOUNT:,} MoonCoin."
+            raise Problem.from_key(
+                "giveaway.err.winners_range", max_winners=MAX_WINNERS
             )
+        if not 0 <= min_account_days <= 3650 or not 0 <= min_server_days <= 3650:
+            raise Problem.from_key("giveaway.err.days_range")
+        if not 0 <= entry_cost_mooncoin <= MAX_AMOUNT:
+            raise Problem.from_key(
+                "giveaway.err.entry_cost_range", max_amount=MAX_AMOUNT
+            )
+        if not 0 <= auto_coin_payout <= MAX_AMOUNT:
+            raise Problem.from_key("giveaway.err.payout_range", max_amount=MAX_AMOUNT)
         if not 1 <= bonus_multiplier <= MAX_BONUS_MULTIPLIER:
-            raise Problem(
-                f"Bonus multiplier must be between 1 and {MAX_BONUS_MULTIPLIER}."
+            raise Problem.from_key(
+                "giveaway.err.bonus_range", max_bonus=MAX_BONUS_MULTIPLIER
             )
         if bonus_multiplier > 1 and bonus_role is None:
-            raise Problem(
-                "Select a bonus_role when bonus_multiplier is greater than 1."
-            )
+            raise Problem.from_key("giveaway.err.bonus_role_needed")
         if required_role and required_role.is_default():
-            raise Problem("Select a required_role other than @everyone.")
+            raise Problem.from_key("giveaway.err.required_role_everyone")
         if bonus_role and bonus_role.is_default():
-            raise Problem("Select a bonus_role other than @everyone.")
+            raise Problem.from_key("giveaway.err.bonus_role_everyone")
 
         target_channel = channel or ctx.channel
         if not isinstance(target_channel, discord.TextChannel):
-            raise Problem("Choose a regular text channel for the giveaway.")
+            raise Problem.from_key("giveaway.err.text_channel")
         if target_channel.id == config.trap:
-            raise Problem(
-                "Giveaways cannot be posted in the anti-scam honeypot channel."
-            )
+            raise Problem.from_key("giveaway.err.in_trap")
 
         await acknowledge(ctx, True)
         now = int(self.clock())
@@ -314,17 +339,17 @@ class Giveaway(MoonCog):
             bonus_multiplier=bonus_multiplier if bonus_role else 1,
             auto_coin_payout=auto_coin_payout,
         )
-        # Save the giveaway record before attaching the join button so immediate clicks always resolve in DB.
+        # Persist the giveaway before attaching the join button so instant clicks always resolve in DB.
         message = await api(
             "Post giveaway",
-            target_channel.send(embed=render_giveaway_embed(draft)),
+            target_channel.send(embed=render_giveaway_embed(draft, lang)),
         )
         draft.id = message.id
         await self.bot.db.save(draft)
         try:
             await api(
                 "Attach giveaway join button",
-                message.edit(view=giveaway_view(guild.id, draft.id)),
+                message.edit(view=giveaway_view(guild.id, draft.id, lang=lang)),
             )
         except Problem:
             await self.bot.db.delete(draft)
@@ -333,20 +358,28 @@ class Giveaway(MoonCog):
 
         await respond(
             ctx,
-            "Giveaway created",
-            f"**{draft.prize}** đã được đăng tại {target_channel.mention}\n"
-            f"ID: `{draft.id}` • Kết thúc <t:{draft.ends_at}:R>",
+            t(lang, "giveaway.created_title"),
+            t(
+                lang,
+                "giveaway.created_body",
+                prize=draft.prize,
+                channel=target_channel.mention,
+                id=draft.id,
+                ends_at=draft.ends_at,
+            ),
             Tone.SUCCESS,
             private=True,
+            lang=lang,
         )
 
     @hybrid()
     @app_commands.default_permissions(manage_guild=True)
-    @app_commands.describe(message_id="ID tin nhắn giveaway cần kết thúc ngay")
+    @app_commands.describe(message_id="Giveaway message ID to end immediately")
     async def gend(self, ctx: commands.Context, message_id: str) -> None:
         """End an active giveaway immediately and select winners."""
         await self._require_manager(ctx)
         guild = guild_of(ctx)
+        lang = await guild_lang(self.bot, guild.id)
         giveaway_id = parse_message_id(message_id)
         await acknowledge(ctx, True)
         ended = await self.finalize(guild, giveaway_id, scheduled=False)
@@ -354,21 +387,28 @@ class Giveaway(MoonCog):
         winners_text = (
             ", ".join(f"<@{uid}>" for uid in ended.winners)
             if ended.winners
-            else "Không có người tham gia hợp lệ."
+            else t(lang, "giveaway.no_valid_winners")
         )
         await respond(
             ctx,
-            "Giveaway ended",
-            f"**{ended.prize}** (`{ended.id}`)\nNgười thắng: {winners_text}",
+            t(lang, "giveaway.ended_title"),
+            t(
+                lang,
+                "giveaway.ended_body",
+                prize=ended.prize,
+                id=ended.id,
+                winners=winners_text,
+            ),
             Tone.SUCCESS,
             private=True,
+            lang=lang,
         )
 
     @hybrid()
     @app_commands.default_permissions(manage_guild=True)
     @app_commands.describe(
-        message_id="ID tin nhắn giveaway đã kết thúc",
-        winners="Số người thắng mới (mặc định dùng số người thắng gốc)",
+        message_id="Finished giveaway message ID",
+        winners="Optional number of new winners",
     )
     async def greroll(
         self,
@@ -379,19 +419,22 @@ class Giveaway(MoonCog):
         """Reroll winners for a finished giveaway."""
         await self._require_manager(ctx)
         guild = guild_of(ctx)
+        lang = await guild_lang(self.bot, guild.id)
         giveaway_id = parse_message_id(message_id)
         if winners is not None and not 1 <= winners <= MAX_WINNERS:
-            raise Problem(f"Winners must be between 1 and {MAX_WINNERS}.")
+            raise Problem.from_key(
+                "giveaway.err.winners_range", max_winners=MAX_WINNERS
+            )
         await acknowledge(ctx, True)
 
         async with self.bot.locks.for_key(("giveaway", guild.id, giveaway_id)):
             existing = await self.bot.db.find(GiveawayData, guild.id, giveaway_id)
             if existing is None:
-                raise Problem("Giveaway not found.")
+                raise Problem.from_key("giveaway.err.not_found")
             if existing.status == "active":
-                raise Problem("This giveaway is still running. Use /gend first.")
+                raise Problem.from_key("giveaway.err.still_running")
             if not existing.entrants:
-                raise Problem("This giveaway has no entrants to reroll.")
+                raise Problem.from_key("giveaway.err.no_entrants")
 
             eligible = (
                 {m.id for m in guild.members if not m.bot} if guild.chunked else None
@@ -415,12 +458,12 @@ class Giveaway(MoonCog):
                 )
                 picked.extend(fallback)
             if not picked:
-                raise Problem("No eligible entrants remain in this server.")
+                raise Problem.from_key("giveaway.err.no_eligible")
 
             async def update(tx: Transaction) -> GiveawayData:
                 current = await tx.find(GiveawayData, guild.id, giveaway_id)
                 if current is None or current.status == "active":
-                    raise Problem("This giveaway cannot be rerolled right now.")
+                    raise Problem.from_key("giveaway.err.cannot_reroll")
                 current.winners = picked
                 await tx.put(current)
                 return current
@@ -429,7 +472,7 @@ class Giveaway(MoonCog):
 
         mentions = ", ".join(f"<@{uid}>" for uid in updated.winners)
         note = (
-            "\n*(Phần thưởng MoonCoin tự động đã được phát ở lần kết thúc ban đầu.)*"
+            t(lang, "giveaway.reroll_payout_note")
             if updated.paid_out and updated.auto_coin_payout
             else ""
         )
@@ -440,35 +483,50 @@ class Giveaway(MoonCog):
                 channel.send(
                     content=mentions,
                     embed=EmbedFactory.build(
-                        "🎲 Giveaway Reroll",
-                        f"**Phần thưởng:** {updated.prize}\n"
-                        f"**Người thắng mới:** {mentions}{note}",
+                        t(lang, "giveaway.reroll_post_title"),
+                        t(
+                            lang,
+                            "giveaway.reroll_post_body",
+                            prize=updated.prize,
+                            mentions=mentions,
+                            note=note,
+                        ),
                         Tone.SUCCESS,
+                        lang=lang,
                     ),
                     allowed_mentions=discord.AllowedMentions(users=True),
                 ),
             )
         await respond(
             ctx,
-            "Giveaway rerolled",
-            f"**{updated.prize}** (`{updated.id}`)\nNgười thắng mới: {mentions}",
+            t(lang, "giveaway.reroll_title"),
+            t(
+                lang,
+                "giveaway.reroll_body",
+                prize=updated.prize,
+                id=updated.id,
+                mentions=mentions,
+            ),
             Tone.SUCCESS,
             private=True,
+            lang=lang,
         )
 
     @hybrid()
     async def glist(self, ctx: commands.Context) -> None:
         """List all active giveaways in this server."""
         guild = guild_of(ctx)
+        lang = await guild_lang(self.bot, guild.id)
         rows = await self.bot.db.ranked(GiveawayData, guild.id, 100)
         active = [GiveawayData(**row) for row in rows if row.get("status") == "active"]
         active.sort(key=lambda g: g.ends_at)
         if not active:
             await respond(
                 ctx,
-                "Active giveaways",
-                "Hiện không có giveaway nào đang diễn ra trong server.",
+                t(lang, "giveaway.list_title"),
+                t(lang, "giveaway.list_empty"),
                 Tone.BRAND,
+                lang=lang,
             )
             return
         lines: list[str] = []
@@ -478,15 +536,35 @@ class Giveaway(MoonCog):
             )
             extras: list[str] = []
             if item.entry_cost_mooncoin:
-                extras.append(f"phí {item.entry_cost_mooncoin:,} MC")
+                extras.append(
+                    t(lang, "giveaway.list_fee", cost=item.entry_cost_mooncoin)
+                )
             if item.auto_coin_payout:
-                extras.append(f"thưởng {item.auto_coin_payout:,} MC")
+                extras.append(
+                    t(lang, "giveaway.list_payout", payout=item.auto_coin_payout)
+                )
             extra_text = f" • {', '.join(extras)}" if extras else ""
             lines.append(
-                f"**{index}.** [{item.prize}]({link}) • `{item.id}`\n"
-                f"   {len(item.entrants):,} tham gia • {item.winners_count} giải • kết thúc <t:{item.ends_at}:R>{extra_text}"
+                t(
+                    lang,
+                    "giveaway.list_item",
+                    index=index,
+                    prize=item.prize,
+                    link=link,
+                    id=item.id,
+                    entrants=len(item.entrants),
+                    winners=item.winners_count,
+                    ends_at=item.ends_at,
+                    extras=extra_text,
+                )
             )
-        await respond(ctx, "Active giveaways", "\n\n".join(lines), Tone.BRAND)
+        await respond(
+            ctx,
+            t(lang, "giveaway.list_title"),
+            "\n\n".join(lines),
+            Tone.BRAND,
+            lang=lang,
+        )
 
     async def handle_join(
         self,
@@ -495,13 +573,14 @@ class Giveaway(MoonCog):
         giveaway_id: int,
     ) -> None:
         await acknowledge(interaction, True)
+        lang = await guild_lang(self.bot, guild.id)
         member = (
             interaction.user
             if isinstance(interaction.user, discord.Member)
             else await api("Fetch member", guild.fetch_member(interaction.user.id))
         )
         if member.bot:
-            raise Problem("Bots cannot enter giveaways.")
+            raise Problem.from_key("giveaway.err.bots_banned")
 
         async with self.bot.locks.for_key(("giveaway", guild.id, giveaway_id)):
             giveaway = await self.bot.db.find(GiveawayData, guild.id, giveaway_id)
@@ -510,34 +589,32 @@ class Giveaway(MoonCog):
                 or giveaway.status != "active"
                 or giveaway.ends_at <= int(self.clock())
             ):
-                raise Problem("Giveaway này đã kết thúc.")
+                raise Problem.from_key("giveaway.err.ended")
             if str(member.id) in giveaway.entrants:
                 tickets = giveaway.entrants[str(member.id)]
-                raise Problem(f"Bạn đã tham gia giveaway này rồi ({tickets} phiếu).")
+                raise Problem.from_key("giveaway.err.already_joined", tickets=tickets)
 
             role_ids = {r.id for r in member.roles}
             if giveaway.required_role and giveaway.required_role not in role_ids:
-                raise Problem(
-                    f"Bạn cần có role <@&{giveaway.required_role}> để tham gia giveaway này."
+                raise Problem.from_key(
+                    "giveaway.err.need_role", role_id=giveaway.required_role
                 )
 
             now_dt = discord.utils.utcnow()
             if giveaway.min_account_days > 0:
                 account_days = (now_dt - member.created_at).total_seconds() / 86400
                 if account_days < giveaway.min_account_days:
-                    raise Problem(
-                        f"Tài khoản Discord của bạn cần ít nhất **{giveaway.min_account_days}** ngày tuổi."
+                    raise Problem.from_key(
+                        "giveaway.err.account_age", days=giveaway.min_account_days
                     )
 
             if giveaway.min_server_days > 0:
                 if member.joined_at is None:
-                    raise Problem(
-                        "Không thể xác minh thời gian tham gia server của bạn."
-                    )
+                    raise Problem.from_key("giveaway.err.server_join_unknown")
                 server_days = (now_dt - member.joined_at).total_seconds() / 86400
                 if server_days < giveaway.min_server_days:
-                    raise Problem(
-                        f"Bạn cần ở trong server ít nhất **{giveaway.min_server_days}** ngày."
+                    raise Problem.from_key(
+                        "giveaway.err.server_days", days=giveaway.min_server_days
                     )
 
             weight = (
@@ -555,9 +632,9 @@ class Giveaway(MoonCog):
                     or current.status != "active"
                     or current.ends_at <= int(self.clock())
                 ):
-                    raise Problem("Giveaway này đã kết thúc.")
+                    raise Problem.from_key("giveaway.err.ended")
                 if str(member.id) in current.entrants:
-                    raise Problem("Bạn đã tham gia giveaway này rồi.")
+                    raise Problem.from_key("giveaway.err.already_joined_short")
                 balance: int | None = None
                 if current.entry_cost_mooncoin > 0:
                     wallet = await tx.get(UserEconomy, guild.id, member.id)
@@ -574,25 +651,36 @@ class Giveaway(MoonCog):
             await attempt(
                 "Update giveaway entrant count",
                 interaction.message.edit(
-                    embed=render_giveaway_embed(updated),
-                    view=giveaway_view(guild.id, updated.id),
+                    embed=render_giveaway_embed(updated, lang),
+                    view=giveaway_view(guild.id, updated.id, lang=lang),
                 ),
             )
 
         details = [
-            f"Bạn đã tham gia **{updated.prize}** với **{weight}** phiếu rút thăm!",
-            f"Tổng số người tham gia hiện tại: **{len(updated.entrants):,}**.",
+            t(
+                lang,
+                "giveaway.joined_body",
+                prize=updated.prize,
+                weight=weight,
+                entrants=len(updated.entrants),
+            )
         ]
         if updated.entry_cost_mooncoin and remaining_balance is not None:
             details.append(
-                f"Đã trừ **{updated.entry_cost_mooncoin:,} MoonCoin** • Số dư còn lại: **{remaining_balance:,} MoonCoin**."
+                t(
+                    lang,
+                    "giveaway.joined_fee",
+                    cost=updated.entry_cost_mooncoin,
+                    balance=remaining_balance,
+                )
             )
         await respond(
             interaction,
-            "🎉 Tham gia thành công",
+            t(lang, "giveaway.joined_title"),
             "\n".join(details),
             Tone.SUCCESS,
             private=True,
+            lang=lang,
         )
 
     async def finalize(
@@ -602,6 +690,7 @@ class Giveaway(MoonCog):
         *,
         scheduled: bool = False,
     ) -> GiveawayData | None:
+        lang = await guild_lang(self.bot, guild.id)
         async with self.bot.locks.for_key(("giveaway", guild.id, giveaway_id)):
             eligible = (
                 {m.id for m in guild.members if not m.bot} if guild.chunked else None
@@ -612,7 +701,7 @@ class Giveaway(MoonCog):
                 if current is None or current.status != "active":
                     if scheduled:
                         return None
-                    raise Problem("Active giveaway not found.")
+                    raise Problem.from_key("giveaway.err.not_active")
                 picked = pick_weighted_winners(
                     current.entrants,
                     current.winners_count,
@@ -643,8 +732,8 @@ class Giveaway(MoonCog):
                 await attempt(
                     "Update ended giveaway message",
                     original.edit(
-                        embed=render_giveaway_embed(ended),
-                        view=giveaway_view(guild.id, ended.id, ended=True),
+                        embed=render_giveaway_embed(ended, lang),
+                        view=giveaway_view(guild.id, ended.id, ended=True, lang=lang),
                     ),
                 )
             except Problem as exc:
@@ -653,7 +742,7 @@ class Giveaway(MoonCog):
             if ended.winners:
                 mentions = ", ".join(f"<@{uid}>" for uid in ended.winners)
                 payout_line = (
-                    f"\n💰 Đã tự động cộng **{ended.auto_coin_payout:,} MoonCoin** vào ví mỗi người thắng!"
+                    t(lang, "giveaway.announce_payout", payout=ended.auto_coin_payout)
                     if ended.paid_out and ended.auto_coin_payout
                     else ""
                 )
@@ -662,10 +751,16 @@ class Giveaway(MoonCog):
                     channel.send(
                         content=mentions,
                         embed=EmbedFactory.build(
-                            "🎉 Chúc mừng người thắng Giveaway!",
-                            f"**Phần thưởng:** {ended.prize}\n"
-                            f"**Người thắng:** {mentions}{payout_line}",
+                            t(lang, "giveaway.announce_title"),
+                            t(
+                                lang,
+                                "giveaway.announce_body",
+                                prize=ended.prize,
+                                mentions=mentions,
+                                payout_line=payout_line,
+                            ),
                             Tone.SUCCESS,
+                            lang=lang,
                         ),
                         allowed_mentions=discord.AllowedMentions(users=True),
                     ),
@@ -675,9 +770,10 @@ class Giveaway(MoonCog):
                     "Announce empty giveaway",
                     channel.send(
                         embed=EmbedFactory.build(
-                            "🎉 Giveaway đã kết thúc",
-                            f"**Phần thưởng:** {ended.prize}\nKhông có người tham gia hợp lệ.",
+                            t(lang, "giveaway.announce_empty_title"),
+                            t(lang, "giveaway.announce_empty_body", prize=ended.prize),
                             Tone.WARN,
+                            lang=lang,
                         )
                     ),
                 )

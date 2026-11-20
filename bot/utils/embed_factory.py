@@ -1,6 +1,10 @@
+from __future__ import annotations
+
 from enum import Enum
 
 import discord
+
+from bot.utils.i18n import DEFAULT_LANGUAGE, t
 
 
 class Tone(Enum):
@@ -13,12 +17,18 @@ class Tone(Enum):
 
 class EmbedFactory:
     @staticmethod
-    def build(title: str, description: str, tone: Tone = Tone.BRAND) -> discord.Embed:
+    def build(
+        title: str,
+        description: str,
+        tone: Tone = Tone.BRAND,
+        *,
+        lang: str = DEFAULT_LANGUAGE,
+    ) -> discord.Embed:
         embed = discord.Embed(
             title=title[:256],
             description=description[:4096],
             color=tone.value,
             timestamp=discord.utils.utcnow(),
         )
-        embed.set_footer(text="Moonys BOT")
+        embed.set_footer(text=t(lang, "embed.footer"))
         return embed

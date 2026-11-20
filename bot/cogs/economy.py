@@ -13,6 +13,7 @@ from bot.ui.views import ChoiceView, Result
 from bot.utils.checks import MoonCog, guild_of, hybrid, member_of
 from bot.utils.discord_io import Problem, acknowledge, api, respond
 from bot.utils.embed_factory import Tone
+from bot.utils.i18n import guild_lang, t
 
 if TYPE_CHECKING:
     from bot.main import Moonys
@@ -24,20 +25,33 @@ class Economy(MoonCog):
         self, ctx: commands.Context, member: discord.Member | None = None
     ) -> None:
         """View a member's MoonCoin and inventory."""
+        guild = guild_of(ctx)
+        lang = await guild_lang(self.bot, guild.id)
         user = member or ctx.author
-        wallet = await self.bot.db.get(UserEconomy, guild_of(ctx).id, user.id)
+        wallet = await self.bot.db.get(UserEconomy, guild.id, user.id)
         items = ", ".join(f"{k} ×{v}" for k, v in wallet.inventory.items() if v)
         await respond(
             ctx,
-            "MoonCoin wallet",
-            f"{user.mention} • **{wallet.balance:,} MoonCoin**\nInventory • {items or 'empty'}",
+            t(lang, "economy.wallet_title"),
+            t(
+                lang,
+                "economy.wallet_body",
+                user=user.mention,
+                balance=wallet.balance,
+                items=items or t(lang, "economy.inventory_empty"),
+            ),
+            lang=lang,
         )
 
     async def reward(
         self, ctx: commands.Context, action: Literal["daily", "work", "hunt"]
     ) -> None:
-        body = await self.bot.ledger.earn(guild_of(ctx).id, ctx.author.id, action)
-        await respond(ctx, action.title(), body, Tone.SUCCESS)
+        guild = guild_of(ctx)
+        lang = await guild_lang(self.bot, guild.id)
+        body = await self.bot.ledger.earn(guild.id, ctx.author.id, action)
+        await respond(
+            ctx, t(lang, f"economy.title.{action}"), body, Tone.SUCCESS, lang=lang
+        )
 
     @hybrid("ECONOMY")
     async def daily(self, ctx: commands.Context) -> None:
@@ -57,11 +71,18 @@ class Economy(MoonCog):
     @hybrid("ECONOMY")
     async def shop(self, ctx: commands.Context) -> None:
         """Browse the MoonCoin shop."""
+        lang = await guild_lang(self.bot, guild_of(ctx).id)
         rows = [
-            f"**{name}** • {item.price:,} MoonCoin\n{item.description}"
+            t(
+                lang,
+                "economy.shop_row",
+                name=name,
+                price=item.price,
+                desc=t(lang, item.description_key),
+            )
             for name, item in CATALOG.items()
         ]
-        await respond(ctx, "MoonCoin shop", "\n\n".join(rows))
+        await respond(ctx, t(lang, "economy.shop_title"), "\n\n".join(rows), lang=lang)
 
     @hybrid("ECONOMY")
     async def buy(
@@ -72,19 +93,21 @@ class Economy(MoonCog):
     ) -> None:
         """Buy a shop item. For a personal role, supply a six-digit hex color."""
         if item == "color" and not re.fullmatch(r"#?[0-9a-fA-F]{6}", color):
-            raise Problem("Enter a six-digit hex color such as 8F83FF.")
+            raise Problem.from_key("economy.err.hex_color")
+        guild = guild_of(ctx)
+        lang = await guild_lang(self.bot, guild.id)
         if item != "color":
-            body = await self.bot.ledger.buy(guild_of(ctx).id, ctx.author.id, item)
+            body = await self.bot.ledger.buy(guild.id, ctx.author.id, item)
         else:
             await acknowledge(ctx)
-            async with self.bot.locks.for_key(
-                ("color", guild_of(ctx).id, ctx.author.id)
-            ):
-                body = await self.bot.ledger.buy(guild_of(ctx).id, ctx.author.id, item)
+            async with self.bot.locks.for_key(("color", guild.id, ctx.author.id)):
+                body = await self.bot.ledger.buy(guild.id, ctx.author.id, item)
                 await self.personal_color(
                     member_of(ctx), discord.Color(int(color.lstrip("#"), 16))
                 )
-        await respond(ctx, "Shop receipt", body, Tone.SUCCESS)
+        await respond(
+            ctx, t(lang, "economy.receipt_title"), body, Tone.SUCCESS, lang=lang
+        )
 
     async def personal_color(
         self, member: discord.Member, color: discord.Color
@@ -94,9 +117,7 @@ class Economy(MoonCog):
         role = guild.get_role(wallet.color_role)
         if role:
             if role.permissions.value or not role.is_assignable() or role.managed:
-                raise Problem(
-                    "The saved color role changed permissions or hierarchy. Ask an administrator to review it."
-                )
+                raise Problem.from_key("economy.err.color_role_changed")
             await api(
                 "Recolor personal role", role.edit(color=color, reason="Moonys shop")
             )
@@ -123,50 +144,66 @@ class Economy(MoonCog):
     async def rob(self, ctx: commands.Context, member: discord.Member) -> None:
         """Risk a fine to steal MoonCoin from another player."""
         if member.bot:
-            raise Problem("Choose a human member.")
-        body = await self.bot.ledger.rob(guild_of(ctx).id, ctx.author.id, member.id)
-        await respond(ctx, "Robbery result", body)
+            raise Problem.from_key("economy.err.human_member")
+        guild = guild_of(ctx)
+        lang = await guild_lang(self.bot, guild.id)
+        body = await self.bot.ledger.rob(guild.id, ctx.author.id, member.id)
+        await respond(ctx, t(lang, "economy.rob_title"), body, lang=lang)
 
     @hybrid("ECONOMY")
     async def coinflip(self, ctx: commands.Context, bet: int) -> None:
         """Wager MoonCoin and choose a side."""
         amount_ok(bet)
+        guild = guild_of(ctx)
+        lang = await guild_lang(self.bot, guild.id)
 
         async def choose(interaction: discord.Interaction, side: str) -> Result:
-            body = await self.bot.ledger.flip(
-                guild_of(ctx).id, ctx.author.id, bet, side
-            )
-            return "Coinflip result", body, Tone.BRAND
+            current_lang = await guild_lang(self.bot, guild.id)
+            body = await self.bot.ledger.flip(guild.id, ctx.author.id, bet, side)
+            return t(current_lang, "economy.coinflip_result_title"), body, Tone.BRAND
 
         choices = [
-            (side.title(), side, discord.ButtonStyle.primary)
+            (
+                t(lang, f"economy.coinflip_side.{side}"),
+                side,
+                discord.ButtonStyle.primary,
+            )
             for side in ("heads", "tails")
         ]
         view = ChoiceView(self.bot, ctx.author.id, "ECONOMY", choices, choose)
         await respond(
             ctx,
-            "Coinflip",
-            f"{ctx.author.mention}, choose a side for your **{bet:,} MoonCoin** wager.",
+            t(lang, "economy.coinflip_title"),
+            t(lang, "economy.coinflip_prompt", user=ctx.author.mention, bet=bet),
             view=view,
+            lang=lang,
         )
 
     @hybrid("ECONOMY")
     async def leaderboard(self, ctx: commands.Context) -> None:
         """Toggle between the richest members and couples with the most love."""
+        guild = guild_of(ctx)
+        lang = await guild_lang(self.bot, guild.id)
 
         async def choose(interaction: discord.Interaction, kind: str) -> Result:
+            current_lang = await guild_lang(self.bot, guild.id)
             couples = kind == "couples"
             return (
-                "Top couples" if couples else "Richest members",
-                await self.bot.ledger.ranking(guild_of(ctx).id, couples),
+                t(
+                    current_lang,
+                    "economy.leaderboard_couples"
+                    if couples
+                    else "economy.leaderboard_rich",
+                ),
+                await self.bot.ledger.ranking(guild.id, couples),
                 Tone.LOVE if couples else Tone.BRAND,
             )
 
         choices = [
-            (label, value, discord.ButtonStyle.secondary)
-            for label, value in (
-                ("Richest members", "rich"),
-                ("Top couples", "couples"),
+            (t(lang, label_key), value, discord.ButtonStyle.secondary)
+            for label_key, value in (
+                ("economy.leaderboard_rich", "rich"),
+                ("economy.leaderboard_couples", "couples"),
             )
         ]
         view = ChoiceView(
@@ -174,9 +211,10 @@ class Economy(MoonCog):
         )
         await respond(
             ctx,
-            "Richest members",
-            await self.bot.ledger.ranking(guild_of(ctx).id, False),
+            t(lang, "economy.leaderboard_rich"),
+            await self.bot.ledger.ranking(guild.id, False),
             view=view,
+            lang=lang,
         )
 
 

@@ -10,6 +10,7 @@ from discord.ext import commands
 from bot.database.models import GuildConfig
 from bot.utils.discord_io import Problem, RankDenied, attempt, respond
 from bot.utils.embed_factory import Tone
+from bot.utils.i18n import guild_lang, t
 
 if TYPE_CHECKING:
     from bot.main import Moonys
@@ -122,13 +123,13 @@ def hybrid(category: str = "", **kwargs: Any) -> Callable[..., commands.HybridCo
 
 def guild_of(target: commands.Context | discord.Interaction) -> discord.Guild:
     if target.guild is None:
-        raise Problem("Use this action inside a server.")
+        raise Problem.from_key("checks.guild_only")
     return target.guild
 
 
 def member_of(ctx: commands.Context) -> discord.Member:
     if not isinstance(ctx.author, discord.Member):
-        raise Problem("Use this action inside a server.")
+        raise Problem.from_key("checks.guild_only")
     return ctx.author
 
 
@@ -143,7 +144,7 @@ def require_admin(member: discord.Member | discord.User) -> None:
         not isinstance(member, discord.Member)
         or not member.guild_permissions.administrator
     ):
-        raise Problem("A server administrator must perform this action.")
+        raise Problem.from_key("checks.admin_required")
 
 
 def accessible(
@@ -162,12 +163,13 @@ async def restriction(
     category: str,
 ) -> str | None:
     if not isinstance(member, discord.Member):
-        return "Use this command inside a server."
+        return t("vi", "checks.guild_only")
     if await check_bot_owner(bot, member):
         return None
     config = await bot.db.config(member.guild.id)
+    lang = config.language
     if not getattr(config, category.lower()):
-        return f"The {category.lower()} module is disabled in this server."
+        return t(lang, "checks.module_disabled", module=category.lower())
     if member.guild_permissions.administrator:
         return None
     parent = channel.parent if isinstance(channel, discord.Thread) else channel
@@ -183,9 +185,9 @@ async def restriction(
         and accessible(member, c, config)
     ]
     return (
-        "Use an allowed channel: " + ", ".join(allowed[:25])
+        t(lang, "checks.use_allowed_channels", channels=", ".join(allowed[:25]))
         if allowed
-        else "No accessible channels are enabled. Contact a server administrator."
+        else t(lang, "checks.no_allowed_channels")
     )
 
 
@@ -197,12 +199,19 @@ async def command_guard(ctx: commands.Context) -> bool:
         return True
     reason = await restriction(ctx.bot, ctx.author, ctx.channel, category)
     if reason:
+        lang = await guild_lang(ctx.bot, ctx.guild.id)
         options: dict[str, Any] = {}
         if ctx.interaction is None:
             await attempt("Delete restricted command", ctx.message.delete())
             options["delete_after"] = 5
         await respond(
-            ctx, "Command restricted", reason, Tone.WARN, private=True, **options
+            ctx,
+            t(lang, "checks.command_restricted_title"),
+            reason,
+            Tone.WARN,
+            private=True,
+            lang=lang,
+            **options,
         )
         raise Handled()
     return True

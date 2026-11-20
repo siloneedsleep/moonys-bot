@@ -16,7 +16,7 @@ from pymongo import DESCENDING
 from pymongo.errors import ServerSelectionTimeoutError
 
 from bot.config import Settings
-from bot.database.models import GuildConfig, Record
+from bot.database.models import BotPresenceConfig, GuildConfig, Record
 
 R = TypeVar("R", bound=Record)
 T = TypeVar("T")
@@ -56,6 +56,7 @@ class Repository(ABC):
     def __init__(self) -> None:
         self._config: dict[int, GuildConfig] = {}
         self._config_writer = asyncio.Lock()
+        self._presence_writer = asyncio.Lock()
 
     async def config(self, guild: int) -> GuildConfig:
         if guild not in self._config:
@@ -101,6 +102,20 @@ class Repository(ABC):
             config = await self.run(update)
             self._config[guild] = config
             return deepcopy(config)
+
+    async def presence(self) -> BotPresenceConfig:
+        return await self.get(BotPresenceConfig, 0, 0)
+
+    async def save_presence(self, **changes: Any) -> BotPresenceConfig:
+        async def update(tx: Transaction) -> BotPresenceConfig:
+            current = await tx.get(BotPresenceConfig, 0, 0)
+            for name, value in changes.items():
+                setattr(current, name, value)
+            await tx.put(current)
+            return current
+
+        async with self._presence_writer:
+            return deepcopy(await self.run(update))
 
 
 class SQLiteTransaction(Transaction):

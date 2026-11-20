@@ -12,39 +12,44 @@ from bot.ui.views import MoonModal
 from bot.utils.checks import guild_of, require_guild_owner
 from bot.utils.discord_io import Problem, api, failure
 from bot.utils.embed_factory import Tone
+from bot.utils.i18n import next_lang, t
 
 if TYPE_CHECKING:
     from bot.main import Moonys
 
 PAGES = (
-    "Security channels",
-    "Quarantine & roles",
-    "Command channels",
-    "Modules & thresholds",
+    "setup.page.0",
+    "setup.page.1",
+    "setup.page.2",
+    "setup.page.3",
 )
 FIELDS = {
-    "trap": "Honeypot channel",
-    "logs": "Security log channel",
-    "alerts": "Staff alerts channel",
-    "room": "Interrogation parent channel",
-    "quarantine_role": "Quarantine role",
-    "staff_roles": "Staff roles",
-    "trusted_roles": "Anti-nuke exempt roles",
-    "channels": "Economy and marriage channels",
+    "trap": "setup.field.trap",
+    "logs": "setup.field.logs",
+    "alerts": "setup.field.alerts",
+    "room": "setup.field.room",
+    "quarantine_role": "setup.field.quarantine_role",
+    "staff_roles": "setup.field.staff_roles",
+    "trusted_roles": "setup.field.trusted_roles",
+    "channels": "setup.field.channels",
 }
 
 
-def mentions(keys: list[int], roles: bool = False) -> str:
-    return ", ".join(f"<@&{k}>" if roles else f"<#{k}>" for k in keys if k) or "None"
+def mentions(keys: list[int], lang: str, roles: bool = False) -> str:
+    return ", ".join(f"<@&{k}>" if roles else f"<#{k}>" for k in keys if k) or t(
+        lang, "setup.none"
+    )
 
 
 class PageSelect(discord.ui.Select):
-    def __init__(self, page: int) -> None:
+    def __init__(self, page: int, lang: str) -> None:
         super().__init__(
-            placeholder="Setup page",
+            placeholder=t(lang, "setup.page_placeholder"),
             options=[
-                discord.SelectOption(label=label, value=str(i), default=i == page)
-                for i, label in enumerate(PAGES)
+                discord.SelectOption(
+                    label=t(lang, key), value=str(i), default=i == page
+                )
+                for i, key in enumerate(PAGES)
             ],
         )
 
@@ -54,7 +59,7 @@ class PageSelect(discord.ui.Select):
 
 
 class ChannelField(discord.ui.ChannelSelect):
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, lang: str) -> None:
         self.field = name
         filters = [discord.ChannelType.text]
         if name != "room":
@@ -67,7 +72,7 @@ class ChannelField(discord.ui.ChannelSelect):
             ]
         super().__init__(
             channel_types=filters,
-            placeholder=FIELDS[name],
+            placeholder=t(lang, FIELDS[name]),
             min_values=0 if name == "channels" else 1,
             max_values=25 if name == "channels" else 1,
         )
@@ -81,11 +86,11 @@ class ChannelField(discord.ui.ChannelSelect):
 
 
 class RoleField(discord.ui.RoleSelect):
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, lang: str) -> None:
         self.field = name
         many = name.endswith("roles")
         super().__init__(
-            placeholder=FIELDS[name],
+            placeholder=t(lang, FIELDS[name]),
             min_values=0 if many else 1,
             max_values=25 if many else 1,
         )
@@ -93,7 +98,7 @@ class RoleField(discord.ui.RoleSelect):
     async def callback(self, interaction: discord.Interaction) -> None:
         assert isinstance(self.view, SetupView)
         if any(role.is_default() for role in self.values):
-            raise Problem("Select a role other than @everyone.")
+            raise Problem.from_key("setup.err.everyone_role")
         ids = [role.id for role in self.values]
         await self.view.update(
             interaction, self.field, ids if self.field.endswith("roles") else ids[0]
@@ -101,8 +106,14 @@ class RoleField(discord.ui.RoleSelect):
 
 
 class SetupButton(discord.ui.Button):
-    def __init__(self, action: str, label: str) -> None:
-        super().__init__(label=label, style=discord.ButtonStyle.primary)
+    def __init__(
+        self,
+        action: str,
+        label: str,
+        *,
+        style: discord.ButtonStyle = discord.ButtonStyle.primary,
+    ) -> None:
+        super().__init__(label=label, style=style)
         self.action = action
 
     async def callback(self, interaction: discord.Interaction) -> None:
@@ -119,17 +130,18 @@ class SetupButton(discord.ui.Button):
             await self.view.update(interaction, self.action, None)
 
 
-class SettingsModal(MoonModal, title="Modules & security thresholds"):
+class SettingsModal(MoonModal):
     def __init__(self, panel: SetupView, config: GuildConfig) -> None:
-        super().__init__(timeout=300)
+        lang = config.language
+        super().__init__(title=t(lang, "setup.modal.title"), timeout=300)
         self.panel = panel
         self.fields: list[discord.ui.TextInput] = []
         values = (
-            ("Economy module (on/off)", "on" if config.economy else "off"),
-            ("Marriage module (on/off)", "on" if config.marriage else "off"),
-            ("Raid joins / seconds", f"{config.join_limit}/{config.join_window}"),
-            ("Minimum account age in days", str(config.age_days)),
-            ("Safe staff actions per 60 seconds", str(config.nuke_limit)),
+            (t(lang, "setup.modal.economy"), "on" if config.economy else "off"),
+            (t(lang, "setup.modal.marriage"), "on" if config.marriage else "off"),
+            (t(lang, "setup.modal.raid"), f"{config.join_limit}/{config.join_window}"),
+            (t(lang, "setup.modal.age"), str(config.age_days)),
+            (t(lang, "setup.modal.nuke"), str(config.nuke_limit)),
         )
         for label, value in values:
             item: discord.ui.TextInput = discord.ui.TextInput(
@@ -144,23 +156,19 @@ class SettingsModal(MoonModal, title="Modules & security thresholds"):
             f.value.lower().strip() for f in self.fields
         ]
         if economy not in ("on", "off") or marriage not in ("on", "off"):
-            raise Problem("Enter on or off for each module.")
+            raise Problem.from_key("setup.err.on_off")
         try:
             limit, window = map(int, raid.split("/"))
             age_days, nuke_limit = int(age), int(nuke)
         except ValueError as exc:
-            raise Problem(
-                "Use whole numbers and enter raid velocity as joins/seconds."
-            ) from exc
+            raise Problem.from_key("setup.err.numbers") from exc
         if not (
             1 <= limit <= 1000
             and 1 <= window <= 3600
             and 0 <= age_days <= 3650
             and 1 <= nuke_limit <= 100
         ):
-            raise Problem(
-                "Use 1–1000 joins, 1–3600 seconds, 0–3650 days and 1–100 staff actions."
-            )
+            raise Problem.from_key("setup.err.ranges")
         await self.panel.update(
             interaction,
             "settings",
@@ -181,65 +189,106 @@ class SetupView(discord.ui.LayoutView):
     ) -> None:
         super().__init__(timeout=600)
         self.bot, self.owner, self.page = bot, owner, page
+        lang = config.language
         box: discord.ui.Container = discord.ui.Container(accent_color=Tone.BRAND.value)
         box.add_item(
             discord.ui.Section(
-                discord.ui.TextDisplay(f"## Moonys setup\n{PAGES[page]}"),
-                accessory=SetupButton("refresh", "Refresh"),
+                discord.ui.TextDisplay(
+                    t(lang, "setup.title", page=t(lang, PAGES[page]))
+                ),
+                accessory=SetupButton("refresh", t(lang, "setup.btn.refresh")),
             )
         )
-        box.add_item(discord.ui.ActionRow(PageSelect(page)))
+        box.add_item(discord.ui.ActionRow(PageSelect(page, lang)))
+        box.add_item(
+            discord.ui.ActionRow(
+                SetupButton(
+                    "language",
+                    t(lang, "lang.toggle_button"),
+                    style=discord.ButtonStyle.success,
+                )
+            )
+        )
         box.add_item(discord.ui.Separator())
         if page == 0:
-            self.field_rows(box, config, ("trap", "logs", "alerts"))
+            self.field_rows(box, config, ("trap", "logs", "alerts"), lang)
             box.add_item(
-                discord.ui.ActionRow(SetupButton("create", "Auto-create honeypot"))
+                discord.ui.ActionRow(
+                    SetupButton("create", t(lang, "setup.btn.create_trap"))
+                )
             )
         elif page == 1:
             self.field_rows(
-                box, config, ("room", "quarantine_role", "staff_roles", "trusted_roles")
+                box,
+                config,
+                ("room", "quarantine_role", "staff_roles", "trusted_roles"),
+                lang,
             )
         elif page == 2:
             box.add_item(
                 discord.ui.TextDisplay(
-                    f"**{config.mode}** • Applies to economy and marriage commands. Threads follow their parent channel."
+                    t(lang, "setup.filter_summary", mode=config.mode)
                 )
             )
-            self.field_rows(box, config, ("channels",))
-            label = "Use whitelist" if config.mode == "BLACKLIST" else "Use blacklist"
+            self.field_rows(box, config, ("channels",), lang)
+            label = t(
+                lang,
+                "setup.btn.use_whitelist"
+                if config.mode == "BLACKLIST"
+                else "setup.btn.use_blacklist",
+            )
             box.add_item(discord.ui.ActionRow(SetupButton("mode", label)))
         else:
             box.add_item(
                 discord.ui.TextDisplay(
-                    f"Economy **{'on' if config.economy else 'off'}** • Marriage **{'on' if config.marriage else 'off'}**\n"
-                    f"Lock after more than **{config.join_limit} joins / {config.join_window}s**. Flag accounts younger than **{config.age_days} days**.\n"
-                    f"Strip roles after more than **{config.nuke_limit} audited actions / 60s**."
+                    t(
+                        lang,
+                        "setup.thresholds_summary",
+                        economy=t(lang, "setup.on" if config.economy else "setup.off"),
+                        marriage=t(
+                            lang, "setup.on" if config.marriage else "setup.off"
+                        ),
+                        language=t(lang, f"lang.name.{lang}"),
+                        join_limit=config.join_limit,
+                        join_window=config.join_window,
+                        age_days=config.age_days,
+                        nuke_limit=config.nuke_limit,
+                    )
                 )
             )
             box.add_item(
                 discord.ui.ActionRow(
-                    SetupButton("settings", "Edit modules and thresholds")
+                    SetupButton("settings", t(lang, "setup.btn.edit_settings"))
                 )
             )
         self.add_item(box)
 
     @staticmethod
     def field_rows(
-        box: discord.ui.Container, config: GuildConfig, names: tuple[str, ...]
+        box: discord.ui.Container,
+        config: GuildConfig,
+        names: tuple[str, ...],
+        lang: str,
     ) -> None:
         for name in names:
             roles = "role" in name
             value = getattr(config, name)
-            selected = mentions(value if isinstance(value, list) else [value], roles)
-            box.add_item(discord.ui.TextDisplay(f"**{FIELDS[name]}** • {selected}"))
+            selected = mentions(
+                value if isinstance(value, list) else [value], lang, roles
+            )
             box.add_item(
-                discord.ui.ActionRow(RoleField(name) if roles else ChannelField(name))
+                discord.ui.TextDisplay(f"**{t(lang, FIELDS[name])}** • {selected}")
+            )
+            box.add_item(
+                discord.ui.ActionRow(
+                    RoleField(name, lang) if roles else ChannelField(name, lang)
+                )
             )
 
     async def authorize(self, interaction: discord.Interaction) -> None:
         await require_guild_owner(self.bot, interaction.guild, interaction.user)
         if interaction.user.id != self.owner or interaction.guild is None:
-            raise Problem("Open your own setup panel in the server.")
+            raise Problem.from_key("setup.err.own_panel")
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         await self.authorize(interaction)
@@ -267,7 +316,11 @@ class SetupView(discord.ui.LayoutView):
         guild = guild_of(interaction)
         async with self.bot.locks.for_key(("setup", guild.id)):
             config = await self.bot.db.config(guild.id)
-            if name == "mode":
+            if name == "language":
+                await self.bot.db.configure(
+                    guild.id, language=next_lang(config.language)
+                )
+            elif name == "mode":
                 await self.bot.db.configure(
                     guild.id,
                     mode="WHITELIST" if config.mode == "BLACKLIST" else "BLACKLIST",
@@ -280,17 +333,15 @@ class SetupView(discord.ui.LayoutView):
                     "logs",
                     "alerts",
                 ) and await self.bot.db.find(LockdownSnapshot, guild.id):
-                    raise Problem(
-                        "Restore the panic snapshot before changing security channels or roles."
-                    )
+                    raise Problem.from_key("setup.err.restore_panic_first")
                 if name == "trap" and value in (
                     config.room,
                     config.logs,
                     config.alerts,
                 ):
-                    raise Problem("The honeypot needs a dedicated channel.")
+                    raise Problem.from_key("setup.err.dedicated_trap")
                 if name in ("room", "logs", "alerts") and value == config.trap:
-                    raise Problem("Choose a channel outside the honeypot.")
+                    raise Problem.from_key("setup.err.outside_trap")
                 trap = self.bot.cog(Antiscam)
                 if name in ("trap", "create"):
                     await trap.ensure_trap(
@@ -301,9 +352,7 @@ class SetupView(discord.ui.LayoutView):
                     if name == "quarantine_role":
                         validate_role(guild.get_role(value))
                     if new.quarantine_role in (*new.staff_roles, *new.trusted_roles):
-                        raise Problem(
-                            "Keep the quarantine role separate from staff and trusted roles."
-                        )
+                        raise Problem.from_key("setup.err.quarantine_separate")
                     if (
                         name in ("room", "quarantine_role", "staff_roles")
                         and new.room

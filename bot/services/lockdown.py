@@ -7,6 +7,7 @@ import discord
 
 from bot.database.models import LockdownSnapshot
 from bot.utils.discord_io import Problem, api
+from bot.utils.i18n import t
 from bot.utils.security_helpers import LOCK_FLAGS, stripped
 
 if TYPE_CHECKING:
@@ -109,15 +110,18 @@ class Lockdown:
         automatic: bool = False,
     ) -> tuple[LockdownSnapshot | None, str]:
         async with self.bot.locks.for_key(("panic", guild.id)):
+            lang = (await self.bot.db.config(guild.id)).language
             snapshot = await self.bot.db.find(LockdownSnapshot, guild.id)
             if expected and (not snapshot or snapshot.incident != expected):
-                raise Problem("This alert belongs to a closed incident.")
+                raise Problem.from_key("lockdown.stale_incident")
             if not enable and not snapshot:
-                return None, "The server is already unlocked."
+                return None, t(lang, "lockdown.already_unlocked")
             if enable and snapshot and automatic:
-                return snapshot, f"Existing incident • {snapshot.phase}."
+                return snapshot, t(
+                    lang, "lockdown.existing_incident", phase=snapshot.phase
+                )
             if enable and snapshot and snapshot.phase == "restoring":
-                raise Problem("Finish the pending restore with panic off first.")
+                raise Problem.from_key("lockdown.finish_restore_first")
             channels = await api("Read server channels", guild.fetch_channels())
             surfaces = [c for c in channels if isinstance(c, Channel)]
             if snapshot is None:
@@ -188,10 +192,12 @@ class Lockdown:
                 except Problem as exc:
                     errors.append(f"<#{channel.id}> {exc}")
             if errors:
-                return snapshot, (
-                    f"**{len(errors)} update(s) pending.** Snapshot retained. "
-                    f"Retry `/panic {'on' if enable else 'off'}`.\n"
-                    + "\n".join(errors[:5])
+                return snapshot, t(
+                    lang,
+                    "lockdown.pending_updates",
+                    count=len(errors),
+                    mode="on" if enable else "off",
+                    details="\n".join(errors[:5]),
                 )
             if enable:
                 snapshot.phase = "active"
@@ -200,9 +206,7 @@ class Lockdown:
                 await self.bot.db.delete(snapshot)
             return (
                 snapshot,
-                "Lockdown active."
-                if enable
-                else "Permissions and verification level restored.",
+                t(lang, "lockdown.active") if enable else t(lang, "lockdown.restored"),
             )
 
     async def channel(

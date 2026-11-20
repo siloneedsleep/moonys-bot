@@ -32,6 +32,7 @@ class GuildConfig(Record):
     join_window: int = 15
     age_days: int = 7
     nuke_limit: int = 3
+    language: str = "vi"
 
 
 @dataclass(slots=True)
@@ -125,3 +126,15 @@ class GiveawayData(Record):
     def rank(self) -> int:
         # Active giveaways store ends_at in score so the scheduler fetches due records in one indexed query.
         return self.ends_at if self.status == "active" else 0
+
+
+@dataclass(slots=True)
+class BotPresenceConfig(Record):
+    bucket: ClassVar[str] = "bot_presence"
+    status: str = "online"
+    activity_type: str = "custom"
+    activity_text: str = ""
+    stream_url: str | None = None
+    rotate_enabled: bool = False
+    rotate_list: list[str] = field(default_factory=list)
+    rotate_interval: int = 30

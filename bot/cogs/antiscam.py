@@ -27,6 +27,7 @@ from bot.utils.discord_io import (
     respond,
 )
 from bot.utils.embed_factory import EmbedFactory, Tone
+from bot.utils.i18n import t
 from bot.utils.security_helpers import check_target, resolve_member
 
 if TYPE_CHECKING:
@@ -141,12 +142,6 @@ MRBEAST_LURE = re.compile(
 GENERIC_PHISH_LURE = re.compile(
     r"freenitro|nitrogift|steamgift|airdrop|cryptogiveaway|bonuscode|claimyour(?:free|gift|nitro|prize|reward)",
     re.IGNORECASE,
-)
-
-WARNING = (
-    "Do not chat, post links, or forward messages here. This channel catches compromised accounts. "
-    "Posting a link, attachment, mass mention, or scam keyword results in a ban. "
-    "Other messages receive a 24-hour timeout. Use the appeal button in your DMs if you made a mistake."
 )
 
 
@@ -316,37 +311,53 @@ def _honeypot_overwrites(
     return overwrites
 
 
-class AppealModal(MoonModal, title="Request a timeout review"):
-    verification: discord.ui.TextInput = discord.ui.TextInput(
-        label="Type APPEAL to confirm", max_length=12
-    )
-    statement: discord.ui.TextInput = discord.ui.TextInput(
-        label="What happened?",
-        style=discord.TextStyle.paragraph,
-        min_length=5,
-        max_length=800,
-    )
-
+class AppealModal(MoonModal):
     def __init__(
-        self, cog: Antiscam, guild: discord.Guild, button: IncidentButton
+        self, cog: Antiscam, guild: discord.Guild, button: IncidentButton, lang: str
     ) -> None:
-        super().__init__(timeout=300)
-        self.cog, self.guild, self.button = cog, guild, button
+        super().__init__(title=t(lang, "antiscam.appeal_modal_title"), timeout=300)
+        self.cog, self.guild, self.button, self.lang = cog, guild, button, lang
+        self.verification: discord.ui.TextInput = discord.ui.TextInput(max_length=12)
+        self.statement: discord.ui.TextInput = discord.ui.TextInput(
+            style=discord.TextStyle.paragraph,
+            min_length=5,
+            max_length=800,
+        )
+        self.add_item(
+            discord.ui.Label(
+                text=t(lang, "antiscam.appeal_verify_label"),
+                component=self.verification,
+            )
+        )
+        self.add_item(
+            discord.ui.Label(
+                text=t(lang, "antiscam.appeal_statement_label"),
+                component=self.statement,
+            )
+        )
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         await acknowledge(interaction, True)
         if self.verification.value.strip().upper() != "APPEAL":
-            raise Problem("Open the appeal form again and type APPEAL to confirm.")
+            raise Problem.from_key("antiscam.appeal_err_confirm")
         async with self.cog.bot.locks.for_key(
             ("appeal", self.guild.id, interaction.user.id)
         ):
             appeal = await self.cog.pending(self.guild, interaction, self.button)
             config = await self.cog.bot.db.config(self.guild.id)
-            body = f"Member <@{appeal.id}> • trap message {appeal.incident}\n{self.statement.value}"
+            lang = config.language
+            body = t(
+                lang,
+                "antiscam.appeal_log_body",
+                user_id=appeal.id,
+                incident=appeal.incident,
+                statement=self.statement.value,
+            )
+            title = t(lang, "antiscam.appeal_log_title")
             delivered = False
             for channel in dict.fromkeys((config.alerts, config.logs)):
                 if await log_event(
-                    self.guild, channel, "Timeout appeal", body, Tone.WARN
+                    self.guild, channel, title, body, Tone.WARN, lang=lang
                 ):
                     delivered = True
                     break
@@ -355,17 +366,18 @@ class AppealModal(MoonModal, title="Request a timeout review"):
                 await api(
                     "Deliver appeal to owner",
                     owner.send(
-                        embed=EmbedFactory.build("Timeout appeal", body, Tone.WARN)
+                        embed=EmbedFactory.build(title, body, Tone.WARN, lang=lang)
                     ),
                 )
             appeal.submitted = True
             await self.cog.bot.db.save(appeal)
         await respond(
             interaction,
-            "Appeal submitted",
-            "Staff received your statement and can review the timeout.",
+            t(lang, "antiscam.appeal_submitted_title"),
+            t(lang, "antiscam.appeal_submitted_body"),
             Tone.SUCCESS,
             private=True,
+            lang=lang,
         )
 
 
@@ -389,6 +401,7 @@ class Antiscam(MoonCog):
     ) -> discord.TextChannel | None:
         async with self.bot.locks.for_key(("trap", guild.id)):
             config = await self.bot.db.config(guild.id)
+            lang = config.language
             key = selected or config.trap
             if not key and not create:
                 return None
@@ -402,7 +415,7 @@ class Antiscam(MoonCog):
                     if not isinstance(exc.__cause__, discord.NotFound) or selected:
                         raise
             if channel is not None and not isinstance(channel, discord.TextChannel):
-                raise Problem("The honeypot must be a text channel.")
+                raise Problem.from_key("antiscam.err.text_channel")
             if channel is None:
                 channel = await api(
                     "Create honeypot",
@@ -447,7 +460,10 @@ class Antiscam(MoonCog):
                 "Post honeypot warning",
                 channel.send(
                     embed=EmbedFactory.build(
-                        "🚫 Anti-scam trap • Do not post", WARNING, Tone.DANGER
+                        t(lang, "antiscam.warning_title"),
+                        t(lang, "antiscam.warning_body"),
+                        Tone.DANGER,
+                        lang=lang,
                     )
                 ),
             )
@@ -489,6 +505,7 @@ class Antiscam(MoonCog):
         perms_tampered = _honeypot_overwrites(after, guild, config) != after.overwrites
         if not (name_tampered or pos_tampered or perms_tampered):
             return
+        lang = config.language
         try:
             await self.ensure_trap(
                 guild,
@@ -496,20 +513,26 @@ class Antiscam(MoonCog):
                 restore_position=pos_tampered,
             )
             details = [
-                label
-                for flag, label in (
-                    (name_tampered, "name"),
-                    (pos_tampered, "position"),
-                    (perms_tampered, "permissions"),
+                t(lang, key)
+                for flag, key in (
+                    (name_tampered, "antiscam.detail.name"),
+                    (pos_tampered, "antiscam.detail.position"),
+                    (perms_tampered, "antiscam.detail.permissions"),
                 )
                 if flag
             ]
             await log_event(
                 guild,
                 config.logs,
-                "Honeypot restored",
-                f"Channel <#{after.id}> tampered ({', '.join(details)}) and restored automatically.",
+                t(lang, "antiscam.restored_title"),
+                t(
+                    lang,
+                    "antiscam.restored_body",
+                    channel_id=after.id,
+                    details=", ".join(details),
+                ),
                 Tone.WARN,
+                lang=lang,
             )
         except Problem as exc:
             log.warning("Honeypot heal on update in %s: %s", guild.id, exc)
@@ -545,22 +568,24 @@ class Antiscam(MoonCog):
         member: discord.Member,
         config: GuildConfig,
         incident_id: int,
-        title: str,
+        title_ok: str,
+        title_fail: str,
         evidence: str,
-        dm_body: str,
+        dm_intro: str,
         reason: str,
     ) -> None:
+        lang = config.language
         until = discord.utils.utcnow() + timedelta(hours=24)
         ok = await attempt(
-            "Timeout account",
-            member.timeout(until, reason=reason[:512]),
+            "Timeout account", member.timeout(until, reason=reason[:512])
         )
         await log_event(
             guild,
             config.logs,
-            title if ok else f"{title} failed",
+            title_ok if ok else title_fail,
             evidence,
             Tone.WARN,
+            lang=lang,
         )
         if ok:
             async with self.bot.locks.for_key(("appeal", guild.id, member.id)):
@@ -576,11 +601,19 @@ class Antiscam(MoonCog):
                 "DM timeout appeal",
                 member.send(
                     embed=EmbedFactory.build(
-                        "24-hour timeout",
-                        f"{dm_body} Your timeout ends <t:{int(until.timestamp())}:R>. Request staff review below.",
+                        t(lang, "antiscam.timeout_dm_title"),
+                        t(
+                            lang,
+                            "antiscam.timeout_dm_footer",
+                            intro=dm_intro,
+                            until=int(until.timestamp()),
+                        ),
                         Tone.WARN,
+                        lang=lang,
                     ),
-                    view=incident_view(guild.id, member.id, incident_id, "appeal"),
+                    view=incident_view(
+                        guild.id, member.id, incident_id, "appeal", lang=lang
+                    ),
                 ),
             )
 
@@ -594,23 +627,29 @@ class Antiscam(MoonCog):
         evidence: str,
         reason: str,
     ) -> None:
+        lang = config.language
         if config.room and config.quarantine_role:
             try:
                 await self.bot.cog(Quarantine).open_case(member, reason[:900])
-                await log_event(guild, config.logs, title, evidence, Tone.DANGER)
+                await log_event(
+                    guild, config.logs, title, evidence, Tone.DANGER, lang=lang
+                )
                 if config.alerts and config.alerts != config.logs:
-                    await log_event(guild, config.alerts, title, evidence, Tone.DANGER)
+                    await log_event(
+                        guild, config.alerts, title, evidence, Tone.DANGER, lang=lang
+                    )
                 return
             except Problem as exc:
-                evidence = f"{evidence}\nQuarantine fallback: {exc}"
+                evidence = f"{evidence}\n{exc.render(lang)}"
         await self._timeout_with_appeal(
             guild,
             member,
             config,
             incident_id,
             title,
+            title,
             evidence,
-            f"Anti-scam protection triggered in **{guild.name}** ({reason}).",
+            t(lang, "antiscam.timeout_dm_scam", guild=guild.name, reason=reason),
             reason,
         )
 
@@ -646,6 +685,7 @@ class Antiscam(MoonCog):
         if not guild or member.id == guild.me.id:
             return
         config = await self.bot.db.config(guild.id)
+        lang = config.language
 
         if message.channel.id == config.trap:
             if message.webhook_id:
@@ -653,17 +693,21 @@ class Antiscam(MoonCog):
                 await log_event(
                     guild,
                     config.logs,
-                    "Webhook in honeypot",
-                    f"Webhook {message.webhook_id} • message {message.id}",
+                    t(lang, "antiscam.webhook_trap_title"),
+                    t(
+                        lang,
+                        "antiscam.webhook_trap_body",
+                        webhook_id=message.webhook_id,
+                        message_id=message.id,
+                    ),
                     Tone.WARN,
+                    lang=lang,
                 )
                 return
             if not isinstance(member, discord.Member) or staff(member, config):
                 return
             await attempt("Delete honeypot message", message.delete())
-            evidence = (
-                f"{member.mention} • channel <#{config.trap}> • message {message.id}"
-            )
+            evidence = f"{member.mention} • <#{config.trap}> • `{message.id}`"
             if suspicious(message):
                 ok = await attempt(
                     "Ban honeypot account",
@@ -676,8 +720,12 @@ class Antiscam(MoonCog):
                 await log_event(
                     guild,
                     config.logs,
-                    "Honeypot ban" if ok else "Honeypot ban failed",
+                    t(
+                        lang,
+                        "antiscam.trap_ban_title" if ok else "antiscam.trap_ban_failed",
+                    ),
                     evidence,
+                    lang=lang,
                 )
                 return
             await self._timeout_with_appeal(
@@ -685,9 +733,10 @@ class Antiscam(MoonCog):
                 member,
                 config,
                 message.id,
-                "Honeypot timeout",
+                t(lang, "antiscam.trap_timeout_title"),
+                t(lang, "antiscam.trap_timeout_failed"),
                 evidence,
-                f"You posted in the anti-scam trap in **{guild.name}**.",
+                t(lang, "antiscam.timeout_dm_trap", guild=guild.name),
                 f"Plain honeypot post {message.id}",
             )
             return
@@ -699,9 +748,16 @@ class Antiscam(MoonCog):
                 await log_event(
                     guild,
                     config.logs,
-                    "Webhook scam blocked",
-                    f"Webhook {message.webhook_id} • channel <#{message.channel.id}> • {reason}",
+                    t(lang, "antiscam.webhook_scam_title"),
+                    t(
+                        lang,
+                        "antiscam.webhook_scam_body",
+                        webhook_id=message.webhook_id,
+                        channel_id=message.channel.id,
+                        reason=reason,
+                    ),
                     Tone.DANGER,
+                    lang=lang,
                 )
             return
 
@@ -715,16 +771,20 @@ class Antiscam(MoonCog):
         scam = server_scam_reason(message)
         if scam:
             await attempt("Delete scam message", message.delete())
-            evidence = (
-                f"{member.mention} • channel <#{message.channel.id}> • message {message.id}\n"
-                f"Detected: **{scam}**"
+            evidence = t(
+                lang,
+                "antiscam.server_scam_body",
+                member=member.mention,
+                channel_id=message.channel.id,
+                message_id=message.id,
+                reason=scam,
             )
             await self._contain_member(
                 guild,
                 member,
                 config,
                 message.id,
-                "Server-wide scam blocked",
+                t(lang, "antiscam.server_scam_title"),
                 evidence,
                 f"Anti-scam: {scam}",
             )
@@ -738,9 +798,13 @@ class Antiscam(MoonCog):
             )
             for spam_msg in spam_messages:
                 await attempt("Delete cross-channel spam", spam_msg.delete())
-            evidence = (
-                f"{member.mention} posted identical/similar content across "
-                f"**{len({m.channel.id for m in spam_messages})} channels** within {int(SPAM_WINDOW)}s: {channel_mentions}"
+            evidence = t(
+                lang,
+                "antiscam.spam_body",
+                member=member.mention,
+                count=len({m.channel.id for m in spam_messages}),
+                window=int(SPAM_WINDOW),
+                channels=channel_mentions,
             )
             if suspicious(message):
                 banned = False
@@ -755,23 +819,28 @@ class Antiscam(MoonCog):
                         ),
                     )
                 except Problem as exc:
-                    evidence = f"{evidence}\n{exc}"
+                    evidence = f"{evidence}\n{exc.render(lang)}"
                 await log_event(
                     guild,
                     config.logs,
-                    "Cross-channel scam ban"
-                    if banned
-                    else "Cross-channel scam ban failed",
+                    t(
+                        lang,
+                        "antiscam.spam_ban_title"
+                        if banned
+                        else "antiscam.spam_ban_failed",
+                    ),
                     evidence,
                     Tone.DANGER,
+                    lang=lang,
                 )
                 if config.alerts and config.alerts != config.logs:
                     await log_event(
                         guild,
                         config.alerts,
-                        "Cross-channel scam spam",
+                        t(lang, "antiscam.spam_alert_title"),
                         evidence,
                         Tone.DANGER,
+                        lang=lang,
                     )
                 return
             await self._contain_member(
@@ -779,7 +848,7 @@ class Antiscam(MoonCog):
                 member,
                 config,
                 message.id,
-                "Cross-channel spam detected",
+                t(lang, "antiscam.spam_detected_title"),
                 evidence,
                 f"Cross-channel spam across {channel_mentions}",
             )
@@ -789,6 +858,7 @@ class Antiscam(MoonCog):
         if member.bot or member.id == guild.owner_id:
             return False
         config = await self.bot.db.config(guild.id)
+        lang = config.language
         if staff(member, config):
             return False
         candidate_names = {
@@ -812,7 +882,11 @@ class Antiscam(MoonCog):
                 continue
             vip_names = {
                 canonical_name(n)
-                for n in (vip.display_name, vip.name, getattr(vip, "global_name", None))
+                for n in (
+                    vip.display_name,
+                    vip.name,
+                    getattr(vip, "global_name", None),
+                )
                 if n
             }
             if any(len(vn) >= 3 and vn in candidate_names for vn in vip_names):
@@ -838,17 +912,19 @@ class Antiscam(MoonCog):
             f"Impersonating {role_label} {matched_vip.display_name} ({matched_vip.id}) "
             f"as '{member.display_name}'"
         )
-        evidence = (
-            f"{member.mention} (`{member.id}`) matched {role_label} {matched_vip.mention}\n"
-            f"Display name: `{member.display_name}`"
+        evidence = t(
+            lang,
+            "antiscam.impersonation_body",
+            member=member.mention,
+            member_id=member.id,
+            role=role_label,
+            vip=matched_vip.mention,
+            display_name=member.display_name,
         )
-        await log_event(
-            guild, config.logs, "Admin/Owner impersonation", evidence, Tone.DANGER
-        )
+        title = t(lang, "antiscam.impersonation_title")
+        await log_event(guild, config.logs, title, evidence, Tone.DANGER, lang=lang)
         if config.alerts and config.alerts != config.logs:
-            await log_event(
-                guild, config.alerts, "Admin/Owner impersonation", evidence, Tone.WARN
-            )
+            await log_event(guild, config.alerts, title, evidence, Tone.WARN, lang=lang)
         if config.room and config.quarantine_role:
             try:
                 await self.bot.cog(Quarantine).open_case(member, reason)
@@ -856,9 +932,10 @@ class Antiscam(MoonCog):
                 await log_event(
                     guild,
                     config.logs,
-                    "Impersonation quarantine failed",
-                    f"{evidence}\n{exc}",
+                    t(lang, "antiscam.impersonation_quarantine_failed"),
+                    f"{evidence}\n{exc.render(lang)}",
                     Tone.WARN,
+                    lang=lang,
                 )
         return True
 
@@ -889,7 +966,7 @@ class Antiscam(MoonCog):
         button: IncidentButton,
     ) -> Appeal:
         if interaction.user.id != button.subject:
-            raise Problem("Only the timed-out member can submit an appeal.")
+            raise Problem.from_key("antiscam.appeal_err_owner")
         appeal = await self.bot.db.find(Appeal, guild.id, button.subject)
         if (
             not appeal
@@ -897,7 +974,7 @@ class Antiscam(MoonCog):
             or appeal.expires <= time.time()
             or appeal.submitted
         ):
-            raise Problem("This appeal expired or has already been submitted.")
+            raise Problem.from_key("antiscam.appeal_err_expired")
         return appeal
 
     async def handle_button(
@@ -907,9 +984,12 @@ class Antiscam(MoonCog):
         button: IncidentButton,
     ) -> None:
         await self.pending(guild, interaction, button)
+        config = await self.bot.db.config(guild.id)
         await api(
             "Open appeal form",
-            interaction.response.send_modal(AppealModal(self, guild, button)),
+            interaction.response.send_modal(
+                AppealModal(self, guild, button, config.language)
+            ),
         )
 
 

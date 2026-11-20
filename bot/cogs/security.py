@@ -25,6 +25,7 @@ from bot.utils.checks import (
 )
 from bot.utils.discord_io import Problem, acknowledge, api, attempt, log_event, respond
 from bot.utils.embed_factory import EmbedFactory, Tone
+from bot.utils.i18n import guild_lang, t
 from bot.utils.security_helpers import (
     JoinTracker,
     Velocity,
@@ -61,7 +62,6 @@ def _webhook_matches_channel(entry: discord.AuditLogEntry, channel_id: int) -> b
         channel = getattr(container, "channel", None)
         if getattr(channel, "id", None) == channel_id:
             return True
-    # Deleted webhooks may only carry a bare Object target without channel metadata.
     return getattr(target, "channel_id", None) is None
 
 
@@ -95,7 +95,10 @@ class Security(MoonCog):
         if not snapshot:
             return status
         config = await self.bot.db.config(guild.id)
-        await log_event(guild, config.logs, "Panic mode", f"{status}\n{reason}")
+        lang = config.language
+        await log_event(
+            guild, config.logs, t(lang, "panic.title"), f"{status}\n{reason}", lang=lang
+        )
         if enable and not snapshot.announced:
             async with self.bot.locks.for_key(("announce", guild.id)):
                 current = await self.bot.db.find(LockdownSnapshot, guild.id)
@@ -119,10 +122,16 @@ class Security(MoonCog):
         snapshot: LockdownSnapshot,
         status: str,
     ) -> None:
+        lang = config.language
         embed = EmbedFactory.build(
-            f"Emergency • {guild.name}", f"{status}\n{snapshot.reason}", Tone.DANGER
+            t(lang, "panic.emergency_title", guild=guild.name),
+            f"{status}\n{snapshot.reason}",
+            Tone.DANGER,
+            lang=lang,
         )
-        view = incident_view(guild.id, 0, snapshot.incident, "unlock", "logs")
+        view = incident_view(
+            guild.id, 0, snapshot.incident, "unlock", "logs", lang=lang
+        )
         channel = guild.get_channel(config.alerts)
         for member in await members(guild):
             if member.bot or not member.guild_permissions.administrator:
@@ -152,15 +161,19 @@ class Security(MoonCog):
     @is_guild_owner()
     async def panic(self, ctx: commands.Context, mode: Literal["on", "off"]) -> None:
         """Lock the server or restore its saved permissions."""
-        await require_guild_owner(self.bot, guild_of(ctx), ctx.author)
+        guild = guild_of(ctx)
+        await require_guild_owner(self.bot, guild, ctx.author)
+        lang = await guild_lang(self.bot, guild.id)
         await acknowledge(ctx, True)
         status = await self.panic_change(
-            guild_of(ctx),
+            guild,
             mode == "on",
-            f"Requested by {ctx.author} ({ctx.author.id})",
+            t(lang, "panic.requested_by", user=ctx.author, user_id=ctx.author.id),
             ctx.message.id,
         )
-        await respond(ctx, "Panic mode", status, Tone.WARN, private=True)
+        await respond(
+            ctx, t(lang, "panic.title"), status, Tone.WARN, private=True, lang=lang
+        )
 
     async def handle_button(
         self,
@@ -174,26 +187,40 @@ class Security(MoonCog):
         )
         if not await check_bot_owner(self.bot, member):
             require_admin(member)
+        config = await self.bot.db.config(guild.id)
+        lang = config.language
         if button.action == "logs":
-            config = await self.bot.db.config(guild.id)
             channel = guild.get_channel(config.logs)
             if not channel or not channel.permissions_for(member).view_channel:
-                raise Problem("No accessible security log channel is configured.")
+                raise Problem.from_key("panic.no_log_channel")
             await respond(
                 interaction,
-                "Security logs",
-                f"[Open #{channel.name}](https://discord.com/channels/{guild.id}/{channel.id})",
+                t(lang, "panic.logs_title"),
+                t(
+                    lang,
+                    "panic.logs_link",
+                    channel=channel.name,
+                    url=f"https://discord.com/channels/{guild.id}/{channel.id}",
+                ),
                 private=True,
+                lang=lang,
             )
         else:
             result = await self.panic_change(
                 guild,
                 False,
-                f"Emergency unlock by {member.id}",
+                t(lang, "panic.unlocked_by", user_id=member.id),
                 interaction.id,
                 expected=button.incident,
             )
-            await respond(interaction, "Panic mode", result, Tone.SUCCESS, private=True)
+            await respond(
+                interaction,
+                t(lang, "panic.title"),
+                result,
+                Tone.SUCCESS,
+                private=True,
+                lang=lang,
+            )
 
     @commands.Cog.listener()
     async def on_guild_channel_create(self, channel: discord.abc.GuildChannel) -> None:
@@ -228,6 +255,7 @@ class Security(MoonCog):
     async def on_member_join(self, member: discord.Member) -> None:
         guild = member.guild
         config = await self.bot.db.config(guild.id)
+        lang = config.language
         burst_window = config.join_window
         slow_window = config.join_window * 10
         burst_count, slow_count, batch = self.joins.record(
@@ -235,6 +263,7 @@ class Security(MoonCog):
             member,
             burst_window=burst_window,
             slow_window=slow_window,
+            lang=lang,
         )
 
         burst_trigger = config.join_limit + 1
@@ -242,11 +271,11 @@ class Security(MoonCog):
         spike_reasons: list[str] = []
         if burst_count >= burst_trigger:
             spike_reasons.append(
-                f"sudden burst ({burst_count} joins in {burst_window}s)"
+                t(lang, "panic.auto_burst", count=burst_count, window=burst_window)
             )
         if slow_count >= slow_trigger:
             spike_reasons.append(
-                f"slow-drip raid ({slow_count} joins in {slow_window}s)"
+                t(lang, "panic.auto_slow", count=slow_count, window=slow_window)
             )
         if batch.coordinated:
             spike_reasons.extend(batch.signals)
@@ -258,7 +287,7 @@ class Security(MoonCog):
                 await self.panic_change(
                     guild,
                     True,
-                    "Auto-Panic • " + "; ".join(spike_reasons),
+                    t(lang, "panic.auto_reason", reasons="; ".join(spike_reasons)),
                     discord.utils.time_snowflake(discord.utils.utcnow()),
                     automatic=True,
                 )
@@ -268,9 +297,15 @@ class Security(MoonCog):
                 await log_event(
                     guild,
                     config.logs,
-                    "Unverified bot added",
-                    f"{member.mention} (`{member.id}`) joined without a verified bot badge.",
+                    t(lang, "botguard.unverified_bot_title"),
+                    t(
+                        lang,
+                        "botguard.unverified_bot_body",
+                        member=member.mention,
+                        member_id=member.id,
+                    ),
                     Tone.WARN,
+                    lang=lang,
                 )
                 await self.audit(guild, discord.AuditLogAction.bot_add, member.id)
             return
@@ -282,9 +317,17 @@ class Security(MoonCog):
             slow_count=slow_count,
             batch=batch,
         )
-        factor_summary = ", ".join(assessment.factors) if assessment.factors else "none"
-        reason = (
-            f"{member.mention} • threat **{assessment.score}/100** • {factor_summary}"
+        factor_summary = (
+            ", ".join(assessment.factors)
+            if assessment.factors
+            else t(lang, "setup.none")
+        )
+        reason = t(
+            lang,
+            "botguard.threat_line",
+            member=member.mention,
+            score=assessment.score,
+            factors=factor_summary,
         )
         case = await self.bot.db.find(Case, guild.id, member.id)
         returning = bool(case and case.phase in ("open", "opening"))
@@ -304,13 +347,17 @@ class Security(MoonCog):
                     ),
                 )
             except Problem as exc:
-                reason = f"{reason}\n{exc}"
+                reason = f"{reason}\n{exc.render(lang)}"
             await log_event(
                 guild,
                 config.logs,
-                "BotGuard auto-ban" if banned else "BotGuard auto-ban failed",
+                t(
+                    lang,
+                    "botguard.autoban_title" if banned else "botguard.autoban_failed",
+                ),
                 reason,
                 Tone.DANGER,
+                lang=lang,
             )
             if banned:
                 return
@@ -325,19 +372,28 @@ class Security(MoonCog):
                     await log_event(
                         guild,
                         config.logs,
-                        "Quarantine needs attention",
-                        f"{reason}\n{exc}",
+                        t(lang, "botguard.quarantine_attention"),
+                        f"{reason}\n{exc.render(lang)}",
+                        lang=lang,
                     )
             else:
                 await log_event(
                     guild,
                     config.logs,
-                    "High-risk member flagged",
-                    f"{reason}\nQuarantine room or role is not configured.",
+                    t(lang, "botguard.high_risk_title"),
+                    f"{reason}\n{t(lang, 'botguard.quarantine_unconfigured')}",
                     Tone.WARN,
+                    lang=lang,
                 )
         elif assessment.score >= FLAG_SCORE:
-            await log_event(guild, config.logs, "New member flagged", reason, Tone.WARN)
+            await log_event(
+                guild,
+                config.logs,
+                t(lang, "botguard.flagged_title"),
+                reason,
+                Tone.WARN,
+                lang=lang,
+            )
 
     @commands.Cog.listener()
     async def on_guild_channel_delete(self, channel: discord.abc.GuildChannel) -> None:
@@ -432,37 +488,38 @@ class Security(MoonCog):
         if await check_bot_owner(self.bot, actor):
             return
         config = await self.bot.db.config(guild.id)
+        lang = config.language
         if any(r.id in config.trusted_roles for r in actor.roles):
             return
         if self.actions.add((guild.id, actor.id), 60) <= config.nuke_limit:
             return
-        reason = (
-            f"{actor.mention} exceeded {config.nuke_limit} audited actions in 60s. "
-            f"Latest: {action.name}, target {target}, audit {entry.id}."
+        reason = t(
+            lang,
+            "botguard.antinuke_reason",
+            actor=actor.mention,
+            limit=config.nuke_limit,
+            action=action.name,
+            target=target,
+            audit_id=entry.id,
         )
         try:
             check_target(actor)
             await replace_roles(actor, [], "Moonys anti-nuke")
-            reason += " Assignable roles removed."
+            reason += " " + t(lang, "botguard.antinuke_stripped")
         except Problem as exc:
-            reason += f" {exc}"
-        await log_event(guild, config.logs, "Anti-nuke intervention", reason)
+            reason += f" {exc.render(lang)}"
+        title = t(lang, "botguard.antinuke_title")
+        await log_event(guild, config.logs, title, reason, lang=lang)
         owner = await resolve_member(guild, guild.owner_id)
-        if not await attempt(
-            "Alert owner",
-            owner.send(
-                embed=EmbedFactory.build("Anti-nuke intervention", reason, Tone.DANGER)
-            ),
-        ):
+        embed = EmbedFactory.build(title, reason, Tone.DANGER, lang=lang)
+        if not await attempt("Alert owner", owner.send(embed=embed)):
             channel = guild.get_channel(config.alerts)
             if isinstance(channel, discord.TextChannel):
                 await attempt(
                     "Alert owner in server",
                     channel.send(
                         owner.mention,
-                        embed=EmbedFactory.build(
-                            "Anti-nuke intervention", reason, Tone.DANGER
-                        ),
+                        embed=embed,
                         allowed_mentions=discord.AllowedMentions(users=[owner]),
                     ),
                 )

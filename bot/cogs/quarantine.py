@@ -18,6 +18,7 @@ from bot.utils.checks import (
 )
 from bot.utils.discord_io import Problem, acknowledge, api, log_event, respond
 from bot.utils.embed_factory import EmbedFactory, Tone
+from bot.utils.i18n import t
 from bot.utils.security_helpers import assignable, check_target, members, replace_roles
 
 if TYPE_CHECKING:
@@ -40,9 +41,7 @@ def validate_role(role: discord.Role | None) -> discord.Role:
         manage_webhooks=True,
     )
     if not role or not role.is_assignable() or role.permissions.value & dangerous.value:
-        raise Problem(
-            "Choose an assignable quarantine role without moderation privileges."
-        )
+        raise Problem.from_key("quarantine.err.role_invalid")
     return role
 
 
@@ -52,9 +51,9 @@ async def configure_room(
     channel = guild.get_channel(config.room)
     role = validate_role(guild.get_role(config.quarantine_role))
     if role.id in (*config.staff_roles, *config.trusted_roles):
-        raise Problem("The quarantine role cannot also be a staff or trusted role.")
+        raise Problem.from_key("quarantine.err.role_conflict")
     if not isinstance(channel, discord.TextChannel) or channel.is_news():
-        raise Problem("Select a regular text channel for private interrogations.")
+        raise Problem.from_key("quarantine.err.room_type")
     overwrites = channel.overwrites
     overwrites.setdefault(role, discord.PermissionOverwrite()).update(
         view_channel=True,
@@ -103,26 +102,33 @@ class Quarantine(MoonCog):
     ) -> None:
         """Open or resume a private staff investigation."""
         config = await self.bot.db.config(guild_of(ctx).id)
+        lang = config.language
         actor = member_of(ctx)
         if not (staff(actor, config) or await check_bot_owner(self.bot, actor)):
-            raise Problem("A configured staff member must open a case.")
+            raise Problem.from_key("quarantine.err.staff_only")
         check_target(member, None if await check_bot_owner(self.bot, actor) else actor)
         await acknowledge(ctx, True)
         thread = await self.open_case(member, reason[:900])
         await respond(
-            ctx, "Quarantine case", f"Staff room • <#{thread}>", Tone.WARN, private=True
+            ctx,
+            t(lang, "quarantine.case_title"),
+            t(lang, "quarantine.case_room", thread_id=thread),
+            Tone.WARN,
+            private=True,
+            lang=lang,
         )
 
     async def open_case(self, member: discord.Member, reason: str) -> int:
         guild = member.guild
         async with self.bot.locks.for_key(("case", guild.id, member.id)):
             config = await self.bot.db.config(guild.id)
+            lang = config.language
             case = await self.bot.db.find(Case, guild.id, member.id)
             if case and case.phase not in ("opening", "open"):
-                raise Problem("This case has a pending staff decision.")
+                raise Problem.from_key("quarantine.err.pending")
             check_target(member)
             if member.bot or staff(member, config):
-                raise Problem("Quarantine is restricted to non-staff human members.")
+                raise Problem.from_key("quarantine.err.human_only")
             room_id = case.room if case else config.room
             role_id = case.quarantine_role if case else config.quarantine_role
             config.room, config.quarantine_role = room_id, role_id
@@ -130,7 +136,7 @@ class Quarantine(MoonCog):
             room = guild.get_channel(room_id)
             role = validate_role(guild.get_role(role_id))
             if not isinstance(room, discord.TextChannel):
-                raise Problem("The configured interrogation channel is missing.")
+                raise Problem.from_key("quarantine.err.room_missing")
             if case is None:
                 case = Case(
                     guild.id,
@@ -166,7 +172,7 @@ class Quarantine(MoonCog):
                 case.panel = 0
                 await self.bot.db.save(case)
             if not isinstance(thread, discord.Thread):
-                raise Problem("The saved room is not an interrogation thread.")
+                raise Problem.from_key("quarantine.err.not_thread")
             if thread.archived:
                 await api(
                     "Reopen interrogation",
@@ -190,12 +196,18 @@ class Quarantine(MoonCog):
                     "Post case evidence",
                     thread.send(
                         embed=EmbedFactory.build(
-                            "Private interrogation",
-                            f"Member {member.mention}\nReason • {case.reason}\nStaff can record a decision below.",
+                            t(lang, "quarantine.panel_title"),
+                            t(
+                                lang,
+                                "quarantine.panel_body",
+                                member=member.mention,
+                                reason=case.reason,
+                            ),
                             Tone.WARN,
+                            lang=lang,
                         ),
                         view=incident_view(
-                            guild.id, member.id, thread.id, "restore", "ban"
+                            guild.id, member.id, thread.id, "restore", "ban", lang=lang
                         ),
                     ),
                 )
@@ -205,9 +217,10 @@ class Quarantine(MoonCog):
             await log_event(
                 guild,
                 config.logs,
-                "Quarantine opened",
+                t(lang, "quarantine.opened_title"),
                 f"{member.mention} • {thread.mention}\n{case.reason}",
                 Tone.WARN,
+                lang=lang,
             )
             return thread.id
 
@@ -219,10 +232,12 @@ class Quarantine(MoonCog):
     ) -> None:
         await acknowledge(interaction, True)
         config = await self.bot.db.config(guild.id)
-        if not isinstance(interaction.user, discord.Member) or not staff(
-            interaction.user, config
+        lang = config.language
+        if not isinstance(interaction.user, discord.Member) or not (
+            staff(interaction.user, config)
+            or await check_bot_owner(self.bot, interaction.user)
         ):
-            raise Problem("Only current server staff can decide this case.")
+            raise Problem.from_key("quarantine.err.staff_decide")
         async with self.bot.locks.for_key(("case", guild.id, button.subject)):
             case = await self.bot.db.find(Case, guild.id, button.subject)
             if (
@@ -230,9 +245,9 @@ class Quarantine(MoonCog):
                 or case.thread != interaction.channel_id
                 or case.thread != button.incident
             ):
-                raise Problem("This case has already closed or the control is stale.")
+                raise Problem.from_key("quarantine.err.stale")
             if case.phase not in ("open", button.action, f"archive-{button.action}"):
-                raise Problem("A different action is pending on this case.")
+                raise Problem.from_key("quarantine.err.different_pending")
             if not case.phase.startswith("archive-"):
                 member = guild.get_member(case.id)
                 if not member:
@@ -247,22 +262,29 @@ class Quarantine(MoonCog):
                         ):
                             raise
                 if member:
-                    check_target(member, interaction.user)
+                    check_target(
+                        member,
+                        None
+                        if await check_bot_owner(self.bot, interaction.user)
+                        else interaction.user,
+                    )
                 case.phase = button.action
                 case.decided_by = interaction.user.id
                 await self.bot.db.save(case)
             await self.finish(guild, case, config)
         await respond(
             interaction,
-            "Case closed",
-            f"Decision recorded for <@{case.id}>.",
+            t(lang, "quarantine.closed_title"),
+            t(lang, "quarantine.closed_body", user_id=case.id),
             Tone.SUCCESS,
             private=True,
+            lang=lang,
         )
 
     async def finish(
         self, guild: discord.Guild, case: Case, config: GuildConfig
     ) -> None:
+        lang = config.language
         action = case.phase.removeprefix("archive-")
         if case.phase == "ban":
             await api(
@@ -277,9 +299,7 @@ class Quarantine(MoonCog):
             check_target(member)
             roles = [r for key in case.roles if (r := guild.get_role(key))]
             if any(not r.is_assignable() for r in roles):
-                raise Problem(
-                    "A saved role is above my current role. Fix the hierarchy and retry."
-                )
+                raise Problem.from_key("quarantine.err.role_hierarchy")
             await replace_roles(member, roles, f"Exonerated in case {case.thread}")
         if not case.phase.startswith("archive-"):
             case.phase = f"archive-{action}"
@@ -287,9 +307,18 @@ class Quarantine(MoonCog):
         await log_event(
             guild,
             config.logs,
-            "Quarantine decision",
-            f"Decision **{action}** • member <@{case.id}> • staff <@{case.decided_by}>\nEvidence <#{case.thread}> • {case.reason}",
+            t(lang, "quarantine.decision_title"),
+            t(
+                lang,
+                "quarantine.decision_body",
+                action=action,
+                user_id=case.id,
+                staff_id=case.decided_by,
+                thread_id=case.thread,
+                reason=case.reason,
+            ),
             Tone.SUCCESS if action == "restore" else Tone.DANGER,
+            lang=lang,
         )
         try:
             thread = await api("Fetch case thread", guild.fetch_channel(case.thread))

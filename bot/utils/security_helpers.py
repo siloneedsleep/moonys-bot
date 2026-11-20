@@ -12,6 +12,7 @@ import discord
 
 from bot.database.models import GuildConfig
 from bot.utils.discord_io import Problem, api
+from bot.utils.i18n import DEFAULT_LANGUAGE, t
 
 PREFIX_TRIM = re.compile(r"[\d_.-]+$")
 BATCH_CREATION_WINDOW = 600.0
@@ -61,6 +62,7 @@ def detect_batch_signatures(
     current: JoinRecord,
     *,
     min_cluster: int = BATCH_MIN_CLUSTER,
+    lang: str = DEFAULT_LANGUAGE,
 ) -> BatchSignals:
     unique: dict[int, JoinRecord] = {}
     for rec in records:
@@ -121,11 +123,20 @@ def detect_batch_signatures(
 
     signals: list[str] = []
     if prefix_cluster >= min_cluster:
-        signals.append(f"username prefix cluster '{prefix_stem}' ({prefix_cluster})")
+        signals.append(
+            t(lang, "security.batch.prefix", stem=prefix_stem, count=prefix_cluster)
+        )
     if creation_cluster >= min_cluster:
-        signals.append(f"batch creation timestamps ({creation_cluster})")
+        signals.append(t(lang, "security.batch.creation", count=creation_cluster))
     if default_avatar_wave:
-        signals.append(f"default avatar wave ({default_count}/{len(members_seen)})")
+        signals.append(
+            t(
+                lang,
+                "security.batch.avatar_wave",
+                count=default_count,
+                total=len(members_seen),
+            )
+        )
 
     return BatchSignals(
         prefix_cluster=prefix_cluster if prefix_cluster >= min_cluster else 0,
@@ -152,6 +163,7 @@ class JoinTracker:
         burst_window: int,
         slow_window: int,
         now: float | None = None,
+        lang: str = DEFAULT_LANGUAGE,
     ) -> tuple[int, int, BatchSignals]:
         ts = monotonic() if now is None else now
         if ts >= self._cleanup_at:
@@ -186,7 +198,11 @@ class JoinTracker:
                 burst_count += 1
             if rec.joined_at >= batch_cutoff:
                 recent_batch.append(rec)
-        return burst_count, slow_count, detect_batch_signatures(recent_batch, entry)
+        return (
+            burst_count,
+            slow_count,
+            detect_batch_signatures(recent_batch, entry, lang=lang),
+        )
 
 
 def assess_member_threat(
@@ -197,6 +213,7 @@ def assess_member_threat(
     slow_count: int = 1,
     batch: BatchSignals | None = None,
 ) -> ThreatAssessment:
+    lang = config.language
     score = 0
     factors: list[str] = []
 
@@ -205,19 +222,19 @@ def assess_member_threat(
     if config.age_days > 0:
         if age_seconds < 86400:
             score += 45
-            factors.append("account age <1d")
+            factors.append(t(lang, "security.factor.age_lt_1d"))
         elif age_days < config.age_days:
             score += 35
-            factors.append(f"account age {age_days}d")
+            factors.append(t(lang, "security.factor.age_days", days=age_days))
 
     if member.avatar is None:
         score += 25
-        factors.append("default avatar")
+        factors.append(t(lang, "security.factor.default_avatar"))
 
     flags = member.public_flags
     if flags.spammer:
         score += 45
-        factors.append("Discord spammer flag")
+        factors.append(t(lang, "security.factor.spammer"))
     trusted_badge = any(
         (
             flags.staff,
@@ -245,32 +262,60 @@ def assess_member_threat(
         score -= 15
     elif flags.value == 0:
         score += 5
-        factors.append("no public badges")
+        factors.append(t(lang, "security.factor.no_badges"))
 
     burst_trigger = config.join_limit + 1
     slow_trigger = 3 * (config.join_limit + 1)
     if burst_count >= burst_trigger:
         score += 25
-        factors.append(f"raid burst ({burst_count}/{config.join_window}s)")
+        factors.append(
+            t(
+                lang,
+                "security.factor.burst",
+                count=burst_count,
+                window=config.join_window,
+            )
+        )
     elif slow_count >= slow_trigger:
         score += 25
-        factors.append(f"slow-drip raid ({slow_count}/{config.join_window * 10}s)")
+        factors.append(
+            t(
+                lang,
+                "security.factor.slow_drip",
+                count=slow_count,
+                window=config.join_window * 10,
+            )
+        )
     elif config.join_limit >= 2 and burst_count >= max(2, burst_trigger // 2):
         score += 10
-        factors.append(f"elevated velocity ({burst_count}/{config.join_window}s)")
+        factors.append(
+            t(
+                lang,
+                "security.factor.elevated",
+                count=burst_count,
+                window=config.join_window,
+            )
+        )
 
     if batch is not None:
         if batch.member_prefix_match:
             score += 15
             factors.append(
-                f"prefix batch '{batch.prefix_stem}' ({batch.prefix_cluster})"
+                t(
+                    lang,
+                    "security.factor.prefix_batch",
+                    stem=batch.prefix_stem,
+                    count=batch.prefix_cluster,
+                )
             )
         if batch.member_creation_match:
             score += 15
-            factors.append(f"creation batch ({batch.creation_cluster})")
+            factors.append(
+                t(lang, "security.factor.creation_batch", count=batch.creation_cluster)
+            )
         if batch.default_avatar_wave and member.avatar is None:
             score += 10
-            factors.append("default avatar wave")
+            factors.append(t(lang, "security.factor.avatar_wave"))
 
     return ThreatAssessment(score=max(0, min(100, score)), factors=tuple(factors))
 
@@ -309,9 +354,9 @@ def risk_factors(member: discord.Member, config: GuildConfig) -> list[str]:
     age = (discord.utils.utcnow() - member.created_at).days
     factors = []
     if age < config.age_days:
-        factors.append(f"account age {age}d")
+        factors.append(t(config.language, "security.factor.age_days", days=age))
     if member.avatar is None:
-        factors.append("no avatar")
+        factors.append(t(config.language, "security.factor.default_avatar"))
     return factors
 
 
@@ -321,12 +366,12 @@ def check_target(member: discord.Member, actor: discord.Member | None = None) ->
         member.id in (guild.owner_id, guild.me.id)
         or member.top_role >= guild.me.top_role
     ):
-        raise Problem("That member is outside my role hierarchy.")
+        raise Problem.from_key("security.outside_hierarchy")
     if actor and (
         member == actor
         or (actor.id != guild.owner_id and member.top_role >= actor.top_role)
     ):
-        raise Problem("Choose a member below your highest role.")
+        raise Problem.from_key("security.below_your_role")
 
 
 def assignable(member: discord.Member) -> list[discord.Role]:
@@ -366,7 +411,7 @@ async def members(guild: discord.Guild) -> list[discord.Member]:
 
 async def resolve_member(guild: discord.Guild, key: int | None) -> discord.Member:
     if key is None:
-        raise Problem("Discord did not identify this member.")
+        raise Problem.from_key("security.member_unidentified")
     member = guild.get_member(key)
     if member is not None:
         return member

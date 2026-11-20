@@ -21,6 +21,7 @@ from bot.utils.checks import (
 )
 from bot.utils.discord_io import api, respond
 from bot.utils.embed_factory import EmbedFactory, Tone
+from bot.utils.i18n import DEFAULT_LANGUAGE, guild_lang, load_locale, next_lang, t
 
 if TYPE_CHECKING:
     from bot.main import Moonys
@@ -39,12 +40,26 @@ RANK_NAMES: dict[str, str] = {
 @dataclass(frozen=True, slots=True)
 class CategorySpec:
     key: str
-    label: str
-    description: str
+    label_key: str
+    desc_key: str
     cogs: tuple[str, ...]
     tone: Tone = Tone.BRAND
     admin_only: bool = False
-    passive_note: str = ""
+    passive_key: str = ""
+    dynamic_cog: str = ""
+
+    def label(self, lang: str) -> str:
+        if self.dynamic_cog:
+            return f"📦 {self.dynamic_cog}"
+        return t(lang, self.label_key)
+
+    def description(self, lang: str) -> str:
+        if self.dynamic_cog:
+            return t(lang, "help.cat.extra.desc", cog=self.dynamic_cog)
+        return t(lang, self.desc_key)
+
+    def passive_note(self, lang: str) -> str:
+        return t(lang, self.passive_key) if self.passive_key else ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,77 +85,66 @@ class CommandInfo:
     default_permissions: discord.Permissions | None
     rank: str
     badge: str
-    cooldown_text: str
-    permission_text: str
+    cooldown_key: str
+    cooldown_rate: int = 0
+    cooldown_per: float = 0.0
 
 
 CORE_CATEGORIES: tuple[CategorySpec, ...] = (
     CategorySpec(
         key="security",
-        label="🛡️ BotGuard & Security",
-        description="Anti-raid, anti-nuke, panic mode & quarantine",
+        label_key="help.cat.security.label",
+        desc_key="help.cat.security.desc",
         cogs=("Security", "Quarantine"),
         tone=Tone.DANGER,
-        passive_note=(
-            "Passive protection active automatically:\n"
-            "• Sliding-window burst & slow-drip raid detection + batch signatures\n"
-            "• Heuristic threat scoring (0–100): auto-quarantine (65–89) & auto-ban (90+)\n"
-            "• Audit-log anti-nuke (channel/role deletes, webhooks, mass bans, unverified bots)"
-        ),
+        passive_key="help.cat.security.passive",
     ),
     CategorySpec(
         key="antiscam",
-        label="🚫 Anti-Scam & Honeypot",
-        description="Self-healing honeypot, phishing & impersonation shield",
+        label_key="help.cat.antiscam.label",
+        desc_key="help.cat.antiscam.desc",
         cogs=("Antiscam",),
         tone=Tone.WARN,
-        passive_note=(
-            "Passive protection active server-wide:\n"
-            "• Self-healing `#🚫・anti-scam-trap` honeypot (bans links/keywords/forwards; 24h timeout + DM appeal for plain posts)\n"
-            "• Normalized homoglyph & leetspeak scanner across messages, embeds & forwarded snapshots\n"
-            "• Cross-channel spam detector (`>= 3` channels in 15s)\n"
-            "• Admin/Owner display-name impersonation quarantine\n"
-            "Configure the honeypot channel and staff roles via `/setup`."
-        ),
+        passive_key="help.cat.antiscam.passive",
     ),
     CategorySpec(
         key="giveaway",
-        label="🎉 Giveaway System",
-        description="Persistent giveaways, bonus tickets & MoonCoin payouts",
+        label_key="help.cat.giveaway.label",
+        desc_key="help.cat.giveaway.desc",
         cogs=("Giveaway",),
         tone=Tone.SUCCESS,
     ),
     CategorySpec(
         key="economy",
-        label="💰 Economy (MoonCoin)",
-        description="Wallets, daily streak, jobs, hunting, shop & coinflip",
+        label_key="help.cat.economy.label",
+        desc_key="help.cat.economy.desc",
         cogs=("Economy",),
         tone=Tone.BRAND,
     ),
     CategorySpec(
         key="marriage",
-        label="💍 Marriage & Couples",
-        description="Proposals, daily love, shared bank & home tiers",
+        label_key="help.cat.marriage.label",
+        desc_key="help.cat.marriage.desc",
         cogs=("Marriage",),
         tone=Tone.LOVE,
     ),
     CategorySpec(
         key="admin",
-        label="⚙️ Admin Setup",
-        description="Server setup panel, /say & owner administration",
-        cogs=("Setup", "Admin"),
+        label_key="help.cat.admin.label",
+        desc_key="help.cat.admin.desc",
+        cogs=("Setup", "Admin", "Owner"),
         tone=Tone.WARN,
         admin_only=True,
     ),
 )
 
-LEDGER_COOLDOWNS: dict[str, str] = {
-    "daily": "Once per UTC day",
-    "work": "30 minutes",
-    "hunt": "15 minutes",
-    "rob": "1 hour",
-    "coinflip": "5 seconds",
-    "love": "Once per UTC day (shared per couple)",
+LEDGER_COOLDOWN_KEYS: dict[str, str] = {
+    "daily": "help.cooldown.daily",
+    "work": "help.cooldown.work",
+    "hunt": "help.cooldown.hunt",
+    "rob": "help.cooldown.rob",
+    "coinflip": "help.cooldown.coinflip",
+    "love": "help.cooldown.love",
 }
 
 OPTION_TYPE_LABELS: dict[discord.AppCommandOptionType, str] = {
@@ -156,40 +160,60 @@ OPTION_TYPE_LABELS: dict[discord.AppCommandOptionType, str] = {
 }
 
 
-def _format_permissions(
-    perms: discord.Permissions | None, cog_name: str, rank: str
-) -> str:
-    if rank == "OWNER_BOT":
-        return "Owner BOT"
-    if rank == "OWNER_SERVER":
-        return "Owner Server (or Owner BOT)"
-    if perms and perms.value:
-        names = [flag.replace("_", " ").title() for flag, enabled in perms if enabled]
-        if cog_name == "Giveaway":
-            names.append("or Configured Staff Role")
+def _localized_description(info: CommandInfo, lang: str) -> str:
+    key = f"help.cmd.{info.name}"
+    if key in load_locale(lang) or key in load_locale("en"):
+        return t(lang, key)
+    return info.description or t(lang, "help.no_description")
+
+
+def _format_permissions(info: CommandInfo, lang: str) -> str:
+    if info.rank == "OWNER_BOT":
+        return t(lang, "help.perm_owner_bot")
+    if info.rank == "OWNER_SERVER":
+        return t(lang, "help.perm_owner_server")
+    if info.default_permissions and info.default_permissions.value:
+        names = [
+            flag.replace("_", " ").title()
+            for flag, enabled in info.default_permissions
+            if enabled
+        ]
+        if info.cog_name == "Giveaway":
+            names.append(t(lang, "help.perm_giveaway_extra"))
         return ", ".join(names)
-    if cog_name == "Quarantine":
-        return "Administrator or Configured Staff Role"
-    return "Everyone"
+    if info.cog_name == "Quarantine":
+        return t(lang, "help.perm_staff_or_admin")
+    return t(lang, "help.perm_everyone")
+
+
+def _format_cooldown(info: CommandInfo, lang: str) -> str:
+    if info.cooldown_rate > 0:
+        return t(
+            lang,
+            "help.cooldown.custom",
+            rate=info.cooldown_rate,
+            per=f"{info.cooldown_per:g}",
+        )
+    return t(lang, info.cooldown_key)
 
 
 def _extract_cooldown(
     prefix_cmd: commands.Command[Any, Any, Any] | None,
     app_cmd: app_commands.Command[Any, Any, Any] | None,
     name: str,
-) -> str:
+) -> tuple[str, int, float]:
     if prefix_cmd is not None:
         bucket = getattr(prefix_cmd, "_buckets", None)
         cd = getattr(bucket, "_cooldown", None)
         if cd is not None:
-            return f"{cd.rate} use(s) per {cd.per:g}s"
+            return "help.cooldown.custom", int(cd.rate), float(cd.per)
     if app_cmd is not None:
         for check in app_cmd.checks:
             for cell in check.__closure__ or ():
                 val = cell.cell_contents
                 if isinstance(val, app_commands.Cooldown):
-                    return f"{val.rate} use(s) per {val.per:g}s"
-    return LEDGER_COOLDOWNS.get(name, "None")
+                    return "help.cooldown.custom", int(val.rate), float(val.per)
+    return LEDGER_COOLDOWN_KEYS.get(name, "help.cooldown.none"), 0, 0.0
 
 
 def _extract_params(
@@ -304,9 +328,9 @@ def discover_commands(bot: Moonys) -> dict[str, CommandInfo]:
             (app_cmd.description if app_cmd and app_cmd.description else "")
             or (prefix_cmd.short_doc if prefix_cmd and prefix_cmd.short_doc else "")
             or (prefix_cmd.help if prefix_cmd and prefix_cmd.help else "")
-            or "No description provided."
+            or ""
         )
-        description = raw_desc.strip().splitlines()[0]
+        description = raw_desc.strip().splitlines()[0] if raw_desc.strip() else ""
 
         extras: dict[str, Any] = {}
         if app_cmd is not None:
@@ -317,6 +341,7 @@ def discover_commands(bot: Moonys) -> dict[str, CommandInfo]:
 
         default_perms = app_cmd.default_permissions if app_cmd is not None else None
         rank = _detect_rank(prefix_cmd, app_cmd, extras, default_perms, cog_name)
+        cd_key, cd_rate, cd_per = _extract_cooldown(prefix_cmd, app_cmd, name)
 
         discovered[name] = CommandInfo(
             name=name,
@@ -330,8 +355,9 @@ def discover_commands(bot: Moonys) -> dict[str, CommandInfo]:
             default_permissions=default_perms,
             rank=rank,
             badge=RANK_BADGES.get(rank, ""),
-            cooldown_text=_extract_cooldown(prefix_cmd, app_cmd, name),
-            permission_text=_format_permissions(default_perms, cog_name, rank),
+            cooldown_key=cd_key,
+            cooldown_rate=cd_rate,
+            cooldown_per=cd_per,
         )
     return discovered
 
@@ -351,7 +377,11 @@ async def can_view_command(
 
 
 def format_syntax(
-    info: CommandInfo, prefix: str, *, include_params: bool = False
+    info: CommandInfo,
+    prefix: str,
+    *,
+    include_params: bool = False,
+    lang: str = DEFAULT_LANGUAGE,
 ) -> str:
     sig = ""
     if include_params and info.parameters:
@@ -365,9 +395,9 @@ def format_syntax(
     if info.has_prefix:
         parts.append(f"`{prefix}{info.name}{sig}`")
     if info.has_slash and not info.has_prefix:
-        return f"{parts[0]} *(Slash only)*"
+        return f"{parts[0]} {t(lang, 'help.slash_only')}"
     if info.has_prefix and not info.has_slash:
-        return f"{parts[0]} *(Prefix only)*"
+        return f"{parts[0]} {t(lang, 'help.prefix_only')}"
     return " • ".join(parts)
 
 
@@ -387,10 +417,11 @@ def build_categories(
             specs.append(
                 CategorySpec(
                     key=f"cog:{cog_name.lower()}",
-                    label=f"📦 {cog_name}",
-                    description=f"{cog_name} module commands",
+                    label_key="",
+                    desc_key="",
                     cogs=(cog_name,),
                     tone=Tone.BRAND,
+                    dynamic_cog=cog_name,
                 )
             )
     return specs
@@ -403,22 +434,23 @@ async def _channel_restriction_status(
     channel: Any,
     config: GuildConfig,
 ) -> str:
+    lang = config.language
     if not info.category_filter:
-        return "Unrestricted (available in all server channels)"
-    if await check_bot_owner(bot, member):
-        return f"{info.category_filter.title()} channel filter • Owner BOT bypasses all guild restrictions"
+        return t(lang, "help.restriction_unrestricted")
     module_name = info.category_filter.title()
+    if await check_bot_owner(bot, member):
+        return t(lang, "help.restriction_bot_owner", module=module_name)
     enabled = bool(getattr(config, info.category_filter.lower(), True))
     if not enabled:
-        return f"**{module_name} module is currently disabled** in this server"
+        return t(lang, "help.restriction_disabled", module=module_name)
     if member.guild_permissions.administrator:
-        return f"{module_name} channel filter (**{config.mode}**) • Admins bypass channel restrictions"
+        return t(lang, "help.restriction_admin", module=module_name, mode=config.mode)
     parent = channel.parent if isinstance(channel, discord.Thread) else channel
     allowed_here = isinstance(parent, discord.abc.GuildChannel) and accessible(
         member, parent, config
     )
-    status = "Allowed in this channel" if allowed_here else "Blocked in this channel"
-    return f"{module_name} channel filter (**{config.mode}**) • {status}"
+    key = "help.restriction_allowed" if allowed_here else "help.restriction_blocked"
+    return t(lang, key, module=module_name, mode=config.mode)
 
 
 class Help(MoonCog):
@@ -429,40 +461,61 @@ class Help(MoonCog):
                 visible[name] = info
         return visible
 
+    def _build_options(
+        self, categories: list[CategorySpec], lang: str
+    ) -> list[HelpOption]:
+        return [
+            ("overview", t(lang, "help.overview_label"), t(lang, "help.overview_desc")),
+            *(
+                (spec.key, spec.label(lang), spec.description(lang))
+                for spec in categories
+            ),
+        ]
+
     def _render_overview(
         self,
         categories: list[CategorySpec],
         visible: dict[str, CommandInfo],
+        lang: str,
         *,
         is_guild_owner_user: bool,
     ) -> discord.Embed:
         prefix = self.bot.settings.prefix
         lines = [
-            f"**Total commands available:** **{len(visible)}**",
-            f"**Bot prefix:** `{prefix}` • **Slash commands:** `/` (e.g. `/command` or `{prefix}command`)",
+            t(lang, "help.overview_total", count=len(visible)),
+            t(lang, "help.overview_prefix", prefix=prefix),
+            t(
+                lang,
+                "help.overview_language",
+                language=t(lang, f"lang.name.{lang}"),
+                code=lang,
+            ),
             "",
-            "**Quick-start guide:**",
-            "• Select a category in the menu below to browse commands.",
-            f"• Run `/help <command>` or `{prefix}help <command>` for full parameters, cooldowns, and channel rules.",
+            t(lang, "help.overview_quickstart_header"),
+            t(lang, "help.overview_qs_select"),
+            t(lang, "help.overview_qs_lookup", prefix=prefix),
         ]
         if is_guild_owner_user:
-            lines.append(
-                "• Server & Bot Owners can configure channels, honeypot, and thresholds with `/setup` `[Owner Server]`."
-            )
+            lines.append(t(lang, "help.overview_qs_owner"))
         lines.append("")
-        lines.append("**Categories:**")
+        lines.append(t(lang, "help.overview_categories_header"))
         for spec in categories:
             cmds = [info for info in visible.values() if info.cog_name in spec.cogs]
-            count_text = f"{len(cmds)} command(s)" if cmds else "Passive protection"
-            lines.append(f"• **{spec.label}** — {count_text}")
+            count_text = (
+                t(lang, "help.count_commands", count=len(cmds))
+                if cmds
+                else t(lang, "help.passive_protection")
+            )
+            lines.append(f"• **{spec.label(lang)}** — {count_text}")
         return EmbedFactory.build(
-            "Moonys BOT • Help Center", "\n".join(lines), Tone.BRAND
+            t(lang, "help.title"), "\n".join(lines), Tone.BRAND, lang=lang
         )
 
     def _render_category(
         self,
         spec: CategorySpec,
         visible: dict[str, CommandInfo],
+        lang: str,
     ) -> discord.Embed:
         prefix = self.bot.settings.prefix
         cmds = sorted(
@@ -472,19 +525,20 @@ class Help(MoonCog):
         lines: list[str] = []
         if cmds:
             for info in cmds:
-                syntax = format_syntax(info, prefix)
+                syntax = format_syntax(info, prefix, lang=lang)
                 badge = f" `{info.badge}`" if info.badge else ""
-                lines.append(f"{syntax}{badge}\n↳ {info.description}")
-        if spec.passive_note:
+                lines.append(f"{syntax}{badge}\n↳ {_localized_description(info, lang)}")
+        passive = spec.passive_note(lang)
+        if passive:
             if lines:
                 lines.append("")
-            lines.append(spec.passive_note)
+            lines.append(passive)
         if not lines:
-            lines.append("No commands are available in this category for your role.")
-        lines.append(
-            f"\nUse `/help <command>` or `{prefix}help <command>` for detailed usage."
+            lines.append(t(lang, "help.category_empty"))
+        lines.append("\n" + t(lang, "help.category_footer", prefix=prefix))
+        return EmbedFactory.build(
+            spec.label(lang), "\n".join(lines), spec.tone, lang=lang
         )
-        return EmbedFactory.build(spec.label, "\n".join(lines), spec.tone)
 
     async def _render_command_detail(
         self,
@@ -493,45 +547,53 @@ class Help(MoonCog):
         channel: Any,
         config: GuildConfig,
     ) -> discord.Embed:
+        lang = config.language
         prefix = self.bot.settings.prefix
-        base_title = (
-            f"Help • /{info.name}" if info.has_slash else f"Help • {prefix}{info.name}"
-        )
+        cmd_ref = f"/{info.name}" if info.has_slash else f"{prefix}{info.name}"
+        base_title = t(lang, "help.detail_title", cmd=cmd_ref)
         title = f"{base_title} {info.badge}" if info.badge else base_title
         lines = [
-            f"**Description:** {info.description}",
-            f"**Usage:** {format_syntax(info, prefix, include_params=True)}",
+            t(lang, "help.detail_desc", desc=_localized_description(info, lang)),
+            t(
+                lang,
+                "help.detail_usage",
+                usage=format_syntax(info, prefix, include_params=True, lang=lang),
+            ),
         ]
         if info.aliases:
             alias_text = ", ".join(f"`{prefix}{a}`" for a in info.aliases)
-            lines.append(f"**Aliases:** {alias_text}")
+            lines.append(t(lang, "help.detail_aliases", aliases=alias_text))
 
         if info.parameters:
             param_lines: list[str] = []
             for param in info.parameters:
                 req = (
-                    "required"
+                    t(lang, "help.param_required")
                     if param.required
-                    else f"optional, default `{param.default}`"
+                    else t(lang, "help.param_optional", default=param.default)
                 )
                 kind = " | ".join(param.choices) if param.choices else param.type_name
                 extra = f" — {param.description}" if param.description else ""
                 param_lines.append(f"• `{param.name}` (`{kind}`, {req}){extra}")
-            lines.append("\n**Parameters:**\n" + "\n".join(param_lines))
+            lines.append(t(lang, "help.detail_params_header") + "\n".join(param_lines))
         else:
-            lines.append("**Parameters:** None")
+            lines.append(t(lang, "help.detail_params_none"))
 
         restriction_text = await _channel_restriction_status(
             self.bot, info, member, channel, config
         )
         lines.extend(
             [
-                f"\n**Cooldown:** {info.cooldown_text}",
-                f"**Channel restriction:** {restriction_text}",
-                f"**Required permissions:** {info.permission_text}",
+                t(lang, "help.detail_cooldown", cooldown=_format_cooldown(info, lang)),
+                t(lang, "help.detail_restriction", status=restriction_text),
+                t(
+                    lang,
+                    "help.detail_permissions",
+                    perms=_format_permissions(info, lang),
+                ),
             ]
         )
-        return EmbedFactory.build(title, "\n".join(lines), Tone.BRAND)
+        return EmbedFactory.build(title, "\n".join(lines), Tone.BRAND, lang=lang)
 
     @hybrid(name="help")
     @app_commands.describe(command_name="Optional command name to inspect in detail")
@@ -541,6 +603,8 @@ class Help(MoonCog):
         """Browse interactive help categories or inspect a single command."""
         guild = guild_of(ctx)
         member = member_of(ctx)
+        config = await self.bot.db.config(guild.id)
+        lang = config.language
         prefix = self.bot.settings.prefix
         all_commands = discover_commands(self.bot)
 
@@ -565,24 +629,25 @@ class Help(MoonCog):
             if found is None:
                 await respond(
                     ctx,
-                    "Command unavailable",
-                    f"Command `{query or command_name}` was not found.",
+                    t(lang, "help.not_found_title"),
+                    t(lang, "help.not_found_body", query=query or command_name),
                     Tone.WARN,
                     private=True,
+                    lang=lang,
                 )
                 return
             if not await can_view_command(self.bot, found, member):
                 req_rank = RANK_NAMES.get(found.rank, "Administrator")
                 await respond(
                     ctx,
-                    "Command restricted",
-                    f"Command `{found.name}` requires **{req_rank}** permission.",
+                    t(lang, "help.restricted_title"),
+                    t(lang, "help.restricted_body", name=found.name, rank=req_rank),
                     Tone.WARN,
                     private=True,
+                    lang=lang,
                 )
                 return
 
-            config = await self.bot.db.config(guild.id)
             embed = await self._render_command_detail(
                 found, member, ctx.channel, config
             )
@@ -595,26 +660,43 @@ class Help(MoonCog):
             self.bot, visible, show_admin_category=is_owner_server
         )
         spec_map = {spec.key: spec for spec in categories}
-        options: list[HelpOption] = [
-            ("overview", "🏠 Overview", "Summary, prefix & quick-start guide"),
-            *((spec.key, spec.label, spec.description) for spec in categories),
-        ]
+        options = self._build_options(categories, lang)
 
-        async def render_page(key: str) -> discord.Embed:
+        async def render_page(
+            key: str, *, active_lang: str | None = None
+        ) -> discord.Embed:
+            current_lang = active_lang or await guild_lang(self.bot, guild.id)
             current_visible = await self._visible_commands(member)
             if key == "overview" or key not in spec_map:
                 return self._render_overview(
                     categories,
                     current_visible,
+                    current_lang,
                     is_guild_owner_user=is_owner_server,
                 )
-            return self._render_category(spec_map[key], current_visible)
+            return self._render_category(spec_map[key], current_visible, current_lang)
+
+        async def toggle_language(
+            interaction: discord.Interaction, current_key: str
+        ) -> tuple[str, list[HelpOption], discord.Embed]:
+            current_cfg = await self.bot.db.config(guild.id)
+            updated_lang = next_lang(current_cfg.language)
+            await self.bot.db.configure(guild.id, language=updated_lang)
+            new_options = self._build_options(categories, updated_lang)
+            new_embed = await render_page(current_key, active_lang=updated_lang)
+            return updated_lang, new_options, new_embed
 
         embed = self._render_overview(
-            categories, visible, is_guild_owner_user=is_owner_server
+            categories, visible, lang, is_guild_owner_user=is_owner_server
         )
         view = HelpView(
-            member.id, options, render_page, initial="overview", timeout=60.0
+            member.id,
+            options,
+            render_page,
+            initial="overview",
+            timeout=60.0,
+            lang=lang,
+            toggle_language=toggle_language,
         )
         message = await api("Send help menu", ctx.send(embed=embed, view=view))
         view.message = message

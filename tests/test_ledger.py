@@ -99,10 +99,13 @@ class LedgerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.repo.get(UserEconomy, 1, 22)).balance, 105)
         self.now += 86400
         await self.ledger.household(1, 22, "love")
+        self.assertIn("21", await self.ledger.ranking(1, True))
+        await self.repo.configure(1, language="en")
         self.assertIn("21 love", await self.ledger.ranking(1, True))
         await self.repo.close()
         self.repo = await open_repository(self.settings)
         self.assertEqual((await self.repo.get(CoupleData, 1, 777)).tier, 1)
+        self.assertEqual((await self.repo.config(1)).language, "en")
 
     async def test_rollback_and_config_merge(self) -> None:
         async def abort(tx: Transaction) -> None:
@@ -119,6 +122,7 @@ class LedgerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.repo.config(1)).logs, 22)
 
     async def test_shield_color_and_durable_cooldowns(self) -> None:
+        await self.repo.configure(1, language="en")
         await self.seed(11, 2500)
         await self.seed(22, 1500)
         await self.ledger.buy(1, 22, "shield")
@@ -164,3 +168,24 @@ class LedgerTests(unittest.IsolatedAsyncioTestCase):
             "mongodb+srv://u:p@cluster.mongodb.net/?tlsCAFile=/etc/ssl/custom.pem"
         )
         self.assertNotIn("tlsCAFile", custom)
+
+    async def test_bot_presence_persistence_across_restart(self) -> None:
+        await self.repo.save_presence(
+            status="dnd",
+            activity_type="streaming",
+            activity_text="Live on {servers}",
+            stream_url="https://twitch.tv/moonys",
+            rotate_enabled=True,
+            rotate_list=["A", "B"],
+            rotate_interval=45,
+        )
+        await self.repo.close()
+        self.repo = await open_repository(self.settings)
+        loaded = await self.repo.presence()
+        self.assertEqual(loaded.status, "dnd")
+        self.assertEqual(loaded.activity_type, "streaming")
+        self.assertEqual(loaded.activity_text, "Live on {servers}")
+        self.assertEqual(loaded.stream_url, "https://twitch.tv/moonys")
+        self.assertTrue(loaded.rotate_enabled)
+        self.assertEqual(loaded.rotate_list, ["A", "B"])
+        self.assertEqual(loaded.rotate_interval, 45)
