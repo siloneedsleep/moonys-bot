@@ -16,7 +16,13 @@ from bot.database.adapter import (
     _mongo_client_kwargs,
     open_repository,
 )
-from bot.database.models import CoupleData, GiveawayData, GuildConfig, UserEconomy
+from bot.database.models import (
+    CoupleData,
+    GiveawayData,
+    GiveawayTemplateConfig,
+    GuildConfig,
+    UserEconomy,
+)
 from bot.services.ledger import Ledger
 from bot.utils.discord_io import Problem
 
@@ -189,3 +195,47 @@ class LedgerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(loaded.rotate_enabled)
         self.assertEqual(loaded.rotate_list, ["A", "B"])
         self.assertEqual(loaded.rotate_interval, 45)
+
+    async def test_giveaway_template_persistence_across_restart(self) -> None:
+        custom_tpl = GiveawayTemplateConfig(
+            outside_text_active="✨ **Moonys GA Live** ✨",
+            outside_text_ended="🌙 **Moonys GA Ended** 🌙",
+            embed_color="#C8B6FF",
+            title_active="✨ Giveaway started ✨",
+            title_ended="✨ Giveaway ended ✨",
+            prize_template="✶⋆.° {prize} ɞ ┼ .₊",
+            host_line="🌸 **Host:** {host}",
+            ends_line="⏳ **Ends:** {time}",
+            ended_status_text="`Ended`",
+            entrants_line="🎟️ **Entrants:** **{count}**",
+            winners_line="👑 **Winners:** {winners}",
+            requirements_line="🔒 **Req:** {req}",
+            banner_url="https://cdn.example.com/banner.gif",
+            thumbnail_url="https://cdn.example.com/thumb.png",
+            footer_template="{winners_count} winners • Moonys",
+            footer_icon_url="https://cdn.example.com/icon.png",
+            join_button_emoji="<:flower:123456789012345678>",
+            join_button_label="Tham Gia",
+            list_button_emoji="<a:list:987654321098765432>",
+            list_button_label="Danh Sách",
+            customized=True,
+        )
+        await self.repo.configure(77, giveaway_template=custom_tpl)
+        await self.repo.close()
+        self.repo = await open_repository(self.settings)
+
+        loaded = await self.repo.config(77)
+        self.assertIsInstance(loaded.giveaway_template, GiveawayTemplateConfig)
+        self.assertEqual(loaded.giveaway_template, custom_tpl)
+
+        coerced = GuildConfig(
+            88,
+            giveaway_template={  # type: ignore[arg-type]
+                "embed_color": "#ABCDEF",
+                "customized": True,
+                "unknown_future_field": "ignored",
+            },
+        )
+        self.assertIsInstance(coerced.giveaway_template, GiveawayTemplateConfig)
+        self.assertEqual(coerced.giveaway_template.embed_color, "#ABCDEF")
+        self.assertTrue(coerced.giveaway_template.customized)

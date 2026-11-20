@@ -1,5 +1,33 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import ClassVar, Literal
+
+
+@dataclass(slots=True)
+class GiveawayTemplateConfig:
+    outside_text_active: str = "🎉 **Giveaway đang diễn ra** 🎉"
+    outside_text_ended: str = "🎊 **Giveaway đã kết thúc** 🎊"
+    embed_color: str = "#6762D4"
+    title_active: str = ""
+    title_ended: str = ""
+    prize_template: str = "**{prize}**"
+    host_line: str = "🔹 **Tổ chức bởi :** {host}"
+    ends_line: str = "🔹 **Thời gian :** {time}"
+    ended_status_text: str = "`Đã kết thúc`"
+    entrants_line: str = "🔹 **Người tham gia :** **{count}**"
+    winners_line: str = "🔹 **Người chiến thắng :** {winners}"
+    requirements_line: str = "🔹 **Điều kiện :** {req}"
+    banner_url: str | None = None
+    thumbnail_url: str | None = None
+    footer_template: str = "{winners_count} người thắng | Kết thúc lúc"
+    footer_icon_url: str | None = None
+    join_button_emoji: str | None = "🎉"
+    join_button_label: str = "Tham gia"
+    list_button_emoji: str | None = "📋"
+    list_button_label: str = "Danh sách"
+    customized: bool = False
+
+
+_TEMPLATE_FIELDS = frozenset(f.name for f in fields(GiveawayTemplateConfig))
 
 
 @dataclass(slots=True)
@@ -37,6 +65,18 @@ class GuildConfig(Record):
     giveaway_thumbnail_url: str | None = None
     giveaway_header_emoji: str = "🎉"
     giveaway_bullet_emoji: str = "🔹"
+    giveaway_template: GiveawayTemplateConfig = field(
+        default_factory=GiveawayTemplateConfig
+    )
+
+    def __post_init__(self) -> None:
+        if isinstance(self.giveaway_template, dict):
+            cleaned = {
+                k: v for k, v in self.giveaway_template.items() if k in _TEMPLATE_FIELDS
+            }
+            self.giveaway_template = GiveawayTemplateConfig(**cleaned)
+        elif self.giveaway_template is None:
+            self.giveaway_template = GiveawayTemplateConfig()
 
 
 @dataclass(slots=True)

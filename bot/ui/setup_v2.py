@@ -187,16 +187,24 @@ class GiveawayThemeModal(MoonModal):
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         await self.panel.authorize(interaction)
-        await self.panel.update(
-            interaction,
-            "settings",
-            {
-                "giveaway_banner_url": validate_image_url(self.banner.value),
-                "giveaway_thumbnail_url": validate_image_url(self.thumbnail.value),
-                "giveaway_header_emoji": validate_emoji(self.header_emoji.value, "🎉"),
-                "giveaway_bullet_emoji": validate_emoji(self.bullet_emoji.value, "🔹"),
-            },
-        )
+        banner = validate_image_url(self.banner.value)
+        thumb = validate_image_url(self.thumbnail.value)
+        header_emoji = validate_emoji(self.header_emoji.value, "🎉")
+        bullet_emoji = validate_emoji(self.bullet_emoji.value, "🔹")
+        config = await self.panel.bot.db.config(guild_of(interaction).id)
+        updates: dict[str, Any] = {
+            "giveaway_banner_url": banner,
+            "giveaway_thumbnail_url": thumb,
+            "giveaway_header_emoji": header_emoji,
+            "giveaway_bullet_emoji": bullet_emoji,
+        }
+        if config.giveaway_template.customized:
+            updates["giveaway_template"] = replace(
+                config.giveaway_template,
+                banner_url=banner,
+                thumbnail_url=thumb,
+            )
+        await self.panel.update(interaction, "settings", updates)
 
 
 class SettingsModal(MoonModal):

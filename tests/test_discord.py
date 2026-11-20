@@ -18,11 +18,15 @@ from bot.cogs.antiscam import (
 )
 from bot.cogs.giveaway import (
     parse_duration,
+    parse_hex_color,
     pick_weighted_winners,
     render_giveaway_embed,
     render_giveaway_header,
+    validate_button_label,
     validate_emoji,
+    validate_hex_color,
     validate_image_url,
+    validate_optional_emoji,
 )
 from bot.cogs.help import discover_commands
 from bot.cogs.owner import render_activity_text, validate_stream_url
@@ -31,6 +35,7 @@ from bot.database.models import (
     Appeal,
     Case,
     GiveawayData,
+    GiveawayTemplateConfig,
     GuildConfig,
     LockdownSnapshot,
     UserEconomy,
@@ -39,13 +44,16 @@ from bot.main import Moonys
 from bot.services.lockdown import MASK, Lockdown, capture, changes
 from bot.ui.setup_v2 import PAGES, GiveawayThemeModal, SetupView
 from bot.ui.views import (
+    GiveawayEntrantsView,
     GiveawayJoinButton,
+    GiveawayListButton,
     HelpLanguageButton,
     HelpSelect,
     HelpView,
     IncidentButton,
     giveaway_view,
     incident_view,
+    parse_button_emoji,
 )
 from bot.utils.checks import (
     Handled,
@@ -143,7 +151,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_command_inventory_and_setup_payloads(self) -> None:
         self.assertEqual(len(self.bot.cogs), 10)
-        self.assertEqual(len(self.bot.tree.get_commands()), 27)
+        self.assertEqual(len(self.bot.tree.get_commands()), 28)
         self.assertIsNone(self.bot.help_command)
         self.assertIn("bot.cogs.help", self.bot.extensions)
         self.assertIn("bot.cogs.admin", self.bot.extensions)
@@ -158,6 +166,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.bot.get_command("say"))
         self.assertIsNotNone(self.bot.tree.get_command("lang"))
         for name in (
+            "gconfig",
             "gcreate",
             "gend",
             "greroll",
@@ -203,8 +212,10 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(incident_view(100, 10, 4321, "unlock", "logs").is_persistent())
         gview = giveaway_view(100, 8888, count=3)
         self.assertTrue(gview.is_persistent())
+        self.assertEqual(len(gview.children), 2)
         self.assertEqual(gview.children[0].item.label, "🎉 Tham gia (3)")
         self.assertEqual(gview.children[0].item.custom_id, "gw:join:8888")
+        self.assertEqual(gview.children[1].item.custom_id, "gw_list:8888")
 
     async def test_restrictions_prefix_and_slash(self) -> None:
         guild, channel = self.guild, self.guild.get_channel(201)
@@ -1960,3 +1971,332 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             ):
                 ended = await cog.finalize(guild, 77002, scheduled=False)
                 self.assertEqual(ended.winners, [55555])
+
+    async def test_gconfig_live_preview_modals_reset_and_entrants_list_pagination(
+        self,
+    ) -> None:
+        import re
+        import sys
+
+        gw_mod = sys.modules["bot.cogs.giveaway"]
+        guild = self.guild
+        cog = self.bot.get_cog("Giveaway")
+        help_cog = self.bot.get_cog("Help")
+        member_regular = guild.get_member(41)
+        member_admin = guild.get_member(42)
+        guild_owner = guild.get_member(99)
+        bot_owner = MagicMock(spec=discord.Member)
+        bot_owner.id = 777
+        bot_owner.guild = guild
+        bot_owner.guild_permissions = discord.Permissions.none()
+
+        # 1. Validators (hex color, custom Discord emoji, button label)
+        self.assertEqual(validate_hex_color("#c8b6ff"), "#C8B6FF")
+        self.assertEqual(validate_hex_color("c8b6ff"), "#C8B6FF")
+        self.assertEqual(parse_hex_color("#C8B6FF"), discord.Color(0xC8B6FF))
+        with self.assertRaises(Problem):
+            validate_hex_color("#GGGGGG")
+        self.assertEqual(
+            validate_optional_emoji("<:flower:123456789012345678>"),
+            "<:flower:123456789012345678>",
+        )
+        self.assertEqual(
+            validate_optional_emoji("<a:sparkle:987654321098765432>"),
+            "<a:sparkle:987654321098765432>",
+        )
+        self.assertEqual(validate_optional_emoji("🎁"), "🎁")
+        self.assertIsNone(validate_optional_emoji("   "))
+        for bad_emoji in ("plain_text", "<:🎉:notanint>"):
+            with self.assertRaises(Problem):
+                validate_optional_emoji(bad_emoji)
+        parsed_custom = parse_button_emoji("<:flower:123456789012345678>")
+        self.assertIsNotNone(parsed_custom)
+        self.assertTrue(parsed_custom.is_custom_emoji())
+        self.assertEqual(parsed_custom.id, 123456789012345678)
+        self.assertEqual(validate_button_label("  Join Now  "), "Join Now")
+        with self.assertRaises(Problem):
+            validate_button_label("   ")
+
+        # 2. 2-tier ownership lock on /gconfig (Owner Server + Owner BOT only)
+        def _make_ctx(author: discord.Member) -> MagicMock:
+            ctx = MagicMock(spec=commands.Context)
+            ctx.bot = self.bot
+            ctx.guild = guild
+            ctx.author = author
+            ctx.interaction = None
+            preview_msg = MagicMock()
+            preview_msg.edit = AsyncMock()
+            ctx.send = AsyncMock(return_value=preview_msg)
+            return ctx
+
+        for denied in (member_regular, member_admin):
+            with self.assertRaises(RankDenied) as err:
+                await cog.gconfig.callback(cog, _make_ctx(denied))
+            self.assertEqual(err.exception.rank, "Owner Server")
+
+        # Owner BOT bypasses guild ownership check
+        with patch.object(self.bot, "is_owner", AsyncMock(return_value=True)):
+            bot_owner_ctx = _make_ctx(bot_owner)
+            await cog.gconfig.callback(cog, bot_owner_ctx)
+            self.assertIsInstance(
+                bot_owner_ctx.send.await_args.kwargs["view"],
+                gw_mod.GiveawayConfigView,
+            )
+
+        # Guild Owner opens live preview dashboard
+        owner_ctx = _make_ctx(guild_owner)
+        await cog.gconfig.callback(cog, owner_ctx)
+        send_kwargs = owner_ctx.send.await_args.kwargs
+        self.assertTrue(send_kwargs["ephemeral"])
+        panel_view = send_kwargs["view"]
+        self.assertIsInstance(panel_view, gw_mod.GiveawayConfigView)
+        # Row 0 has 2 disabled preview buttons (Join & List)
+        row0 = [c for c in panel_view.children if c.row == 0]
+        self.assertEqual(len(row0), 2)
+        self.assertTrue(all(c.disabled for c in row0))
+
+        # Non-owner clicking panel button is rejected
+        def _action_btn(action: str) -> discord.ui.Button:
+            return next(
+                c for c in panel_view.children if getattr(c, "action", None) == action
+            )
+
+        def _make_inter(user: discord.Member) -> MagicMock:
+            inter = MagicMock(spec=discord.Interaction)
+            inter.client = self.bot
+            inter.guild = guild
+            inter.user = user
+            inter.message = panel_view.message
+            inter.response.is_done.return_value = False
+            inter.response.send_modal = AsyncMock()
+            inter.response.edit_message = AsyncMock()
+            inter.edit_original_response = AsyncMock()
+            return inter
+
+        with self.assertRaises(RankDenied):
+            await panel_view.interaction_check(_make_inter(member_admin))
+
+        # 3. Modal 1: Header & Titles
+        h_inter = _make_inter(guild_owner)
+        await _action_btn("header").callback(h_inter)
+        header_modal = h_inter.response.send_modal.await_args.args[0]
+        self.assertIsInstance(header_modal, gw_mod.GConfigHeaderModal)
+        header_modal.outside_active._value = "🌸 **Moonys Giveaway Live** 🌸"
+        header_modal.outside_ended._value = "🌙 **Moonys Giveaway Ended** 🌙"
+        header_modal.title_active._value = "✨ Giveaway started ✨"
+        header_modal.title_ended._value = "✨ Giveaway ended ✨"
+        header_modal.prize_template._value = "✶⋆.° {prize} ɞ ┼ .₊"
+        sub_h = _make_inter(guild_owner)
+        await header_modal.on_submit(sub_h)
+        h_edit = sub_h.response.edit_message.await_args.kwargs
+        self.assertEqual(h_edit["content"], "🌸 **Moonys Giveaway Live** 🌸")
+        self.assertEqual(h_edit["embed"].title, "✨ Giveaway started ✨")
+        self.assertIn("✶⋆.° Discord Nitro Boost ɞ ┼ .₊", h_edit["embed"].description)
+
+        # 4. Modal 2: Icons & Detail Lines
+        f_inter = _make_inter(guild_owner)
+        await _action_btn("fields").callback(f_inter)
+        fields_modal = f_inter.response.send_modal.await_args.args[0]
+        self.assertIsInstance(fields_modal, gw_mod.GConfigFieldsModal)
+        fields_modal.host_line._value = "💐 **Host:** {host}"
+        fields_modal.ends_line._value = "⏰ **Ends:** {time}"
+        fields_modal.entrants_line._value = "🎟️ **Entries:** **{count}**"
+        fields_modal.winners_line._value = "🏆 **Winner(s):** {winners}"
+        fields_modal.footer_template._value = "{winners_count} winners • Moonys Custom"
+        sub_f = _make_inter(guild_owner)
+        await fields_modal.on_submit(sub_f)
+        f_embed = sub_f.response.edit_message.await_args.kwargs["embed"]
+        self.assertIn("💐 **Host:** <@99>", f_embed.description)
+        self.assertIn("🎟️ **Entries:** **2**", f_embed.description)
+        self.assertEqual(f_embed.footer.text, "1 winners • Moonys Custom")
+
+        # 5. Modal 3: GIF Banner, Thumbnail, Hex Color & Footer Icon
+        m_inter = _make_inter(guild_owner)
+        await _action_btn("media").callback(m_inter)
+        media_modal = m_inter.response.send_modal.await_args.args[0]
+        self.assertIsInstance(media_modal, gw_mod.GConfigMediaModal)
+        media_modal.banner_url._value = "https://cdn.example.com/pastel.gif"
+        media_modal.thumbnail_url._value = "https://cdn.example.com/ribbon.png"
+        media_modal.embed_color._value = "#C8B6FF"
+        media_modal.ended_status_text._value = "`Finished`"
+        media_modal.footer_icon_url._value = "https://cdn.example.com/ficon.png"
+        sub_m = _make_inter(guild_owner)
+        await media_modal.on_submit(sub_m)
+        m_embed = sub_m.response.edit_message.await_args.kwargs["embed"]
+        self.assertEqual(m_embed.color, discord.Color(0xC8B6FF))
+        self.assertEqual(m_embed.image.url, "https://cdn.example.com/pastel.gif")
+        self.assertEqual(m_embed.thumbnail.url, "https://cdn.example.com/ribbon.png")
+        self.assertEqual(m_embed.footer.icon_url, "https://cdn.example.com/ficon.png")
+
+        # Invalid hex rejected cleanly
+        media_modal.embed_color._value = "not-a-color"
+        with self.assertRaises(Problem):
+            await media_modal.on_submit(_make_inter(guild_owner))
+
+        # 6. Modal 4: Custom Join & List Buttons + Requirements Line
+        b_inter = _make_inter(guild_owner)
+        await _action_btn("buttons").callback(b_inter)
+        btn_modal = b_inter.response.send_modal.await_args.args[0]
+        self.assertIsInstance(btn_modal, gw_mod.GConfigButtonsModal)
+        btn_modal.join_emoji._value = "<:flower:123456789012345678>"
+        btn_modal.join_label._value = "Tham Gia"
+        btn_modal.list_emoji._value = "<a:list:987654321098765432>"
+        btn_modal.list_label._value = "Danh Sách"
+        btn_modal.requirements_line._value = "🔒 **Req:** {req}"
+        sub_b = _make_inter(guild_owner)
+        await btn_modal.on_submit(sub_b)
+
+        cfg = await self.bot.db.config(guild.id)
+        self.assertTrue(cfg.giveaway_template.customized)
+        self.assertEqual(
+            cfg.giveaway_template.join_button_emoji, "<:flower:123456789012345678>"
+        )
+        self.assertEqual(cfg.giveaway_template.list_button_label, "Danh Sách")
+
+        # Row 0 preview buttons and real persistent giveaway_view reflect custom emojis & labels
+        new_row0 = [c for c in panel_view.children if c.row == 0]
+        self.assertEqual(new_row0[0].label, "Tham Gia (2)")
+        self.assertEqual(new_row0[0].emoji.id, 123456789012345678)
+        self.assertEqual(new_row0[1].label, "Danh Sách")
+        self.assertEqual(new_row0[1].emoji.id, 987654321098765432)
+
+        live_view = giveaway_view(
+            guild.id, 77050, count=5, lang="vi", template=cfg.giveaway_template
+        )
+        self.assertTrue(live_view.is_persistent())
+        self.assertEqual(live_view.children[0].item.label, "Tham Gia (5)")
+        self.assertEqual(live_view.children[0].item.emoji.id, 123456789012345678)
+        self.assertEqual(live_view.children[0].item.custom_id, "gw:join:77050")
+        self.assertEqual(live_view.children[1].item.label, "Danh Sách")
+        self.assertEqual(live_view.children[1].item.emoji.id, 987654321098765432)
+        self.assertEqual(live_view.children[1].item.custom_id, "gw_list:77050")
+
+        # 7. Toggle Active <-> Ended preview state
+        tog_inter = _make_inter(guild_owner)
+        await _action_btn("toggle_state").callback(tog_inter)
+        self.assertTrue(panel_view.preview_ended)
+        tog_kwargs = tog_inter.response.edit_message.await_args.kwargs
+        self.assertEqual(tog_kwargs["content"], "🌙 **Moonys Giveaway Ended** 🌙")
+        self.assertEqual(tog_kwargs["embed"].title, "✨ Giveaway ended ✨")
+        self.assertIn("`Finished`", tog_kwargs["embed"].description)
+        self.assertIn("🏆 **Winner(s):** <@99>", tog_kwargs["embed"].description)
+
+        # 8. Reset Defaults button restores default template
+        reset_inter = _make_inter(guild_owner)
+        await _action_btn("reset").callback(reset_inter)
+        reset_cfg = await self.bot.db.config(guild.id)
+        self.assertIsInstance(reset_cfg.giveaway_template, GiveawayTemplateConfig)
+        self.assertFalse(reset_cfg.giveaway_template.customized)
+        self.assertEqual(reset_cfg.giveaway_template.embed_color, "#6762D4")
+
+        # Timeout disables all controls
+        await panel_view.on_timeout()
+        self.assertTrue(all(c.disabled for c in panel_view.children))
+        panel_view.message.edit.assert_awaited()
+
+        # 9. Persistent [List] button DynamicItem + handle_list + pagination
+        match = re.fullmatch(
+            GiveawayListButton.__discord_ui_compiled_template__, "gw_list:77050"
+        )
+        self.assertIsNotNone(match)
+        rebuilt_list = await GiveawayListButton.from_custom_id(
+            SimpleNamespace(guild_id=guild.id), MagicMock(), match
+        )
+        self.assertEqual(rebuilt_list.giveaway, 77050)
+
+        def _make_list_inter(user: discord.Member) -> MagicMock:
+            inter = MagicMock(spec=discord.Interaction)
+            inter.client = self.bot
+            inter.guild = guild
+            inter.user = user
+            inter.response.is_done.return_value = False
+            inter.response.defer = AsyncMock()
+            inter.response.edit_message = AsyncMock()
+            sent_msg = MagicMock()
+            sent_msg.edit = AsyncMock()
+            inter.message = sent_msg
+            inter.followup.send = AsyncMock(return_value=sent_msg)
+            return inter
+
+        # Empty giveaway entrants
+        gw_list_data = GiveawayData(
+            guild_id=guild.id,
+            id=77050,
+            channel_id=201,
+            host_id=99,
+            prize="Nitro Classic",
+            winners_count=1,
+            ends_at=int(cog.clock()) + 3600,
+            created_at=int(cog.clock()),
+            entrants={},
+        )
+        await self.bot.db.save(gw_list_data)
+        empty_inter = _make_list_inter(member_regular)
+        empty_inter.response.is_done.return_value = True
+        await cog.handle_list(empty_inter, guild, 77050)
+        self.assertTrue(empty_inter.followup.send.await_args.kwargs["ephemeral"])
+        self.assertIn(
+            t("vi", "giveaway.list_modal.empty"),
+            empty_inter.followup.send.await_args.kwargs["embed"].description,
+        )
+
+        # Single-page weighted entrants (sorted by ticket weight desc)
+        gw_list_data.entrants = {"41": 3, "42": 1}
+        await self.bot.db.save(gw_list_data)
+        small_inter = _make_list_inter(member_regular)
+        await cog.handle_list(small_inter, guild, 77050)
+        small_kwargs = small_inter.followup.send.await_args.kwargs
+        self.assertTrue(small_kwargs["ephemeral"])
+        self.assertNotIn("view", small_kwargs)
+        desc = small_kwargs["embed"].description
+        self.assertIn("<@41>", desc)
+        self.assertIn("×3", desc)
+        self.assertIn("75.0%", desc)
+        self.assertLess(desc.index("<@41>"), desc.index("<@42>"))
+
+        # Multi-page entrants (18 > 15 per page) with GiveawayEntrantsView
+        gw_list_data.entrants = {str(1000 + i): 2 if i == 0 else 1 for i in range(18)}
+        await self.bot.db.save(gw_list_data)
+        paged_inter = _make_list_inter(member_regular)
+        await cog.handle_list(paged_inter, guild, 77050)
+        paged_kwargs = paged_inter.followup.send.await_args.kwargs
+        self.assertTrue(paged_kwargs["ephemeral"])
+        entrants_view = paged_kwargs["view"]
+        self.assertIsInstance(entrants_view, GiveawayEntrantsView)
+        self.assertEqual(len(entrants_view.pages), 2)
+        self.assertTrue(entrants_view.prev_button.disabled)
+        self.assertFalse(entrants_view.next_button.disabled)
+
+        # Another user cannot flip someone else's ephemeral list view
+        other_inter = _make_list_inter(member_admin)
+        with self.assertRaises(Problem):
+            await entrants_view.next_button.callback(other_inter)
+
+        # Next page -> Page 2/2, then Prev -> Page 1/2, then timeout
+        next_inter = _make_list_inter(member_regular)
+        await entrants_view.next_button.callback(next_inter)
+        self.assertEqual(entrants_view.index, 1)
+        self.assertFalse(entrants_view.prev_button.disabled)
+        self.assertTrue(entrants_view.next_button.disabled)
+        self.assertIn(
+            "**18.**",
+            next_inter.response.edit_message.await_args.kwargs["embed"].description,
+        )
+
+        prev_inter = _make_list_inter(member_regular)
+        await entrants_view.prev_button.callback(prev_inter)
+        self.assertEqual(entrants_view.index, 0)
+        self.assertTrue(entrants_view.prev_button.disabled)
+        self.assertFalse(entrants_view.next_button.disabled)
+
+        await entrants_view.on_timeout()
+        self.assertTrue(all(c.disabled for c in entrants_view.children))
+
+        # 10. /help shows /gconfig with [Owner Server] badge only to Owner Server & Owner BOT
+        self.assertNotIn("gconfig", await help_cog._visible_commands(member_regular))
+        self.assertNotIn("gconfig", await help_cog._visible_commands(member_admin))
+        owner_vis = await help_cog._visible_commands(guild_owner)
+        self.assertEqual(owner_vis["gconfig"].badge, "[Owner Server]")
+        with patch.object(self.bot, "is_owner", AsyncMock(return_value=True)):
+            bot_vis = await help_cog._visible_commands(bot_owner)
+            self.assertEqual(bot_vis["gconfig"].badge, "[Owner Server]")

@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Protocol, Self, cast
 
 import discord
 
+from bot.database.models import GiveawayTemplateConfig
 from bot.utils.checks import require_guild_owner, restriction
 from bot.utils.discord_io import Problem, api, attempt, failure, lang_of
 from bot.utils.embed_factory import EmbedFactory, Tone
@@ -185,8 +186,35 @@ def incident_view(
     return view
 
 
+def parse_button_emoji(raw: str | None) -> discord.PartialEmoji | None:
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return None
+    try:
+        parsed = discord.PartialEmoji.from_str(cleaned)
+    except (TypeError, ValueError):
+        return None
+    if parsed.is_custom_emoji():
+        return parsed
+    if (
+        parsed.name
+        and len(parsed.name) <= 16
+        and not any(ch.isspace() or ch in "<>:" for ch in parsed.name)
+        and not parsed.name.isascii()
+    ):
+        return parsed
+    return None
+
+
 class GiveawayHandler(Protocol):
     async def handle_join(
+        self,
+        interaction: discord.Interaction,
+        guild: discord.Guild,
+        giveaway_id: int,
+    ) -> None: ...
+
+    async def handle_list(
         self,
         interaction: discord.Interaction,
         guild: discord.Guild,
@@ -205,10 +233,19 @@ class GiveawayJoinButton(
         *,
         count: int = 0,
         lang: str = DEFAULT_LANGUAGE,
+        label: str | None = None,
+        emoji: str | None = None,
     ) -> None:
+        button_label = (
+            f"{label} ({count})"
+            if label is not None
+            else t(lang, "buttons.giveaway_join", count=count)
+        )
+        button_emoji = parse_button_emoji(emoji) if label is not None else None
         super().__init__(
             discord.ui.Button(
-                label=t(lang, "buttons.giveaway_join", count=count),
+                label=button_label[:80],
+                emoji=button_emoji,
                 style=discord.ButtonStyle.primary,
                 custom_id=f"gw:join:{giveaway}",
             )
@@ -249,6 +286,54 @@ class GiveawayJoinButton(
             await failure(interaction, exc)
 
 
+class GiveawayListButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"gw_list:(?P<msg_id>[0-9]+)",
+):
+    def __init__(
+        self,
+        guild: int,
+        giveaway: int,
+        *,
+        lang: str = DEFAULT_LANGUAGE,
+        label: str | None = None,
+        emoji: str | None = "📋",
+    ) -> None:
+        button_label = (label or t(lang, "buttons.giveaway_list"))[:80]
+        super().__init__(
+            discord.ui.Button(
+                label=button_label,
+                emoji=parse_button_emoji(emoji),
+                style=discord.ButtonStyle.secondary,
+                custom_id=f"gw_list:{giveaway}",
+            )
+        )
+        self.guild = guild
+        self.giveaway = giveaway
+
+    @classmethod
+    async def from_custom_id(
+        cls,
+        interaction: discord.Interaction,
+        item: discord.ui.Item,
+        match: re.Match[str],
+    ) -> Self:
+        return cls(interaction.guild_id or 0, int(match["msg_id"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        try:
+            bot = cast("Moonys", interaction.client)
+            guild = interaction.guild or bot.get_guild(self.guild)
+            cog = bot.get_cog("Giveaway")
+            if not guild or not cog:
+                raise Problem.from_key("buttons.giveaway_unavailable")
+            await cast(GiveawayHandler, cog).handle_list(
+                interaction, guild, self.giveaway
+            )
+        except Exception as exc:  # noqa: BLE001 - DynamicItem callbacks bypass View.on_error.
+            await failure(interaction, exc)
+
+
 def giveaway_view(
     guild: int,
     giveaway: int,
@@ -256,20 +341,128 @@ def giveaway_view(
     count: int = 0,
     ended: bool = False,
     lang: str = DEFAULT_LANGUAGE,
+    template: GiveawayTemplateConfig | None = None,
 ) -> discord.ui.View:
     view = discord.ui.View(timeout=None)
+    use_custom = template is not None and template.customized
     if ended:
+        ended_label = (
+            f"{template.join_button_label} ({count})"
+            if use_custom and template is not None
+            else t(lang, "buttons.giveaway_ended", count=count)
+        )
+        ended_emoji = (
+            parse_button_emoji(template.join_button_emoji)
+            if use_custom and template is not None
+            else None
+        )
         view.add_item(
             discord.ui.Button(
-                label=t(lang, "buttons.giveaway_ended", count=count),
+                label=ended_label[:80],
+                emoji=ended_emoji,
                 style=discord.ButtonStyle.secondary,
                 custom_id=f"gw:ended:{giveaway}",
                 disabled=True,
             )
         )
     else:
-        view.add_item(GiveawayJoinButton(guild, giveaway, count=count, lang=lang))
+        view.add_item(
+            GiveawayJoinButton(
+                guild,
+                giveaway,
+                count=count,
+                lang=lang,
+                label=template.join_button_label if use_custom and template else None,
+                emoji=template.join_button_emoji if use_custom and template else None,
+            )
+        )
+    view.add_item(
+        GiveawayListButton(
+            guild,
+            giveaway,
+            lang=lang,
+            label=template.list_button_label if use_custom and template else None,
+            emoji=template.list_button_emoji if use_custom and template else "📋",
+        )
+    )
     return view
+
+
+class GiveawayEntrantsView(discord.ui.View):
+    def __init__(
+        self,
+        owner: int,
+        pages: Sequence[discord.Embed],
+        *,
+        lang: str = DEFAULT_LANGUAGE,
+        timeout: float = 60.0,
+    ) -> None:
+        super().__init__(timeout=timeout)
+        self.owner = owner
+        self.pages = list(pages)
+        self.lang = lang
+        self.index = 0
+        self.message: discord.Message | None = None
+        self.prev_button: discord.ui.Button = discord.ui.Button(
+            label="◀", style=discord.ButtonStyle.secondary
+        )
+        self.indicator: discord.ui.Button = discord.ui.Button(
+            label=t(lang, "giveaway.list_modal.page", page=1, total=len(self.pages)),
+            style=discord.ButtonStyle.secondary,
+            disabled=True,
+        )
+        self.next_button: discord.ui.Button = discord.ui.Button(
+            label="▶", style=discord.ButtonStyle.secondary
+        )
+        self.prev_button.callback = self._prev  # type: ignore[method-assign]
+        self.next_button.callback = self._next  # type: ignore[method-assign]
+        self.add_item(self.prev_button)
+        self.add_item(self.indicator)
+        self.add_item(self.next_button)
+        self._sync()
+
+    def _sync(self) -> None:
+        self.prev_button.disabled = self.index <= 0
+        self.next_button.disabled = self.index >= len(self.pages) - 1
+        self.indicator.label = t(
+            self.lang,
+            "giveaway.list_modal.page",
+            page=self.index + 1,
+            total=len(self.pages),
+        )
+
+    async def _step(self, interaction: discord.Interaction, delta: int) -> None:
+        if interaction.user.id != self.owner:
+            raise Problem.from_key("giveaway.list_modal.owner_only")
+        if interaction.message is not None:
+            self.message = interaction.message
+        self.index = max(0, min(len(self.pages) - 1, self.index + delta))
+        self._sync()
+        await api(
+            "Turn entrants page",
+            interaction.response.edit_message(embed=self.pages[self.index], view=self),
+        )
+
+    async def _prev(self, interaction: discord.Interaction) -> None:
+        await self._step(interaction, -1)
+
+    async def _next(self, interaction: discord.Interaction) -> None:
+        await self._step(interaction, 1)
+
+    async def on_timeout(self) -> None:
+        for child in self.children:
+            if isinstance(child, discord.ui.Button):
+                child.disabled = True
+        if self.message is not None:
+            await attempt("Disable expired entrants list", self.message.edit(view=self))
+
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item,
+    ) -> None:
+        await failure(interaction, error)
 
 
 HelpOption = tuple[str, str, str]
