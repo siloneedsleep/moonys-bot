@@ -163,7 +163,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_command_inventory_and_setup_payloads(self) -> None:
         self.assertEqual(len(self.bot.cogs), 10)
-        self.assertEqual(len(self.bot.tree.get_commands()), 36)
+        self.assertEqual(len(self.bot.tree.get_commands()), 37)
         self.assertIsNone(self.bot.help_command)
         self.assertIn("bot.cogs.help", self.bot.extensions)
         self.assertIn("bot.cogs.admin", self.bot.extensions)
@@ -190,6 +190,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(wl_group, discord.app_commands.Group)
         self.assertEqual({c.name for c in wl_group.commands}, {"add", "remove", "list"})
         for name in (
+            "addrole",
             "backup",
             "restore",
             "gconfig",
@@ -3268,14 +3269,14 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         # 1. Default target guild is 1516046884609720350 and in-memory tree stays intact
         self.assertEqual(DEFAULT_TARGET_GUILD_ID, 1516046884609720350)
         self.assertEqual(self.bot.settings.target_guild_id, 1516046884609720350)
-        self.assertEqual(len(self.bot.tree.get_commands()), 36)
+        self.assertEqual(len(self.bot.tree.get_commands()), 37)
         self.assertEqual(
             len(
                 self.bot.tree.get_commands(
                     guild=discord.Object(id=DEFAULT_TARGET_GUILD_ID)
                 )
             ),
-            36,
+            37,
         )
 
         # 2. sync_target_guild copies global -> guild, syncs guild, clears global via HTTP without wiping self.tree
@@ -3293,13 +3294,13 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         ):
             target_id, synced = await self.bot.sync_target_guild()
             self.assertEqual(target_id, 1516046884609720350)
-            self.assertEqual(len(synced), 36)
+            self.assertEqual(len(synced), 37)
             mock_sync.assert_awaited_once_with(
                 guild=discord.Object(id=1516046884609720350)
             )
             mock_clear_global.assert_awaited_once_with(999888777, [])
             # In-memory global command tree MUST NOT be wiped
-            self.assertEqual(len(self.bot.tree.get_commands()), 36)
+            self.assertEqual(len(self.bot.tree.get_commands()), 37)
 
         # 3. /sync & !sync reject regular members and Guild Owners (Owner BOT only)
         def _make_ctx(author: discord.Member) -> MagicMock:
@@ -3334,9 +3335,9 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             mock_clear_global.assert_awaited_once_with(999888777, [])
             embed = ok_ctx.send.await_args.kwargs["embed"]
             self.assertIn("Đã đồng bộ lệnh Slash thành công", embed.title)
-            self.assertIn("36", embed.description)
+            self.assertIn("37", embed.description)
             self.assertIn("1516046884609720350", embed.description)
-            self.assertEqual(len(self.bot.tree.get_commands()), 36)
+            self.assertEqual(len(self.bot.tree.get_commands()), 37)
 
         # 5. /help displays sync under [Owner BOT] only for Owner BOT
         self.assertNotIn("sync", await help_cog._visible_commands(guild_owner))
@@ -3563,3 +3564,97 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             await help_cog.help_command.callback(help_cog, h_ctx, query)
             embed = h_ctx.send.await_args.kwargs["embed"]
             self.assertIn(expected, embed.title)
+
+    async def test_addrole_command_permissions_validation_and_audit_log(self) -> None:
+        guild = self.guild
+        channel = guild.get_channel(201)
+        admin_cog = self.bot.get_cog("Admin")
+        help_cog = self.bot.get_cog("Help")
+        guild_owner = guild.get_member(99)
+        member_target = guild.get_member(41)  # has role 102 (Ordinary)
+        role_staff = guild.get_role(101)
+        role_ordinary = guild.get_role(102)
+        role_bot_top = guild.get_role(109)
+        role_everyone = guild.default_role
+
+        non_owner_admin = MagicMock(spec=discord.Member)
+        non_owner_admin.id = 88
+        non_owner_admin.guild = guild
+        non_owner_admin.roles = [role_everyone]
+        non_owner_admin.guild_permissions = discord.Permissions(administrator=True)
+
+        def _make_ctx(author: discord.Member) -> MagicMock:
+            ctx = MagicMock(spec=commands.Context)
+            ctx.bot = self.bot
+            ctx.guild = guild
+            ctx.channel = channel
+            ctx.author = author
+            ctx.interaction = None
+            ctx.send = AsyncMock()
+            return ctx
+
+        # 1. Regular member & non-owner Admin rejected (Owner Server / Owner BOT only)
+        for denied in (member_target, non_owner_admin):
+            with self.assertRaises(RankDenied) as err:
+                await admin_cog.addrole.callback(
+                    admin_cog, _make_ctx(denied), member_target, role_staff
+                )
+            self.assertEqual(err.exception.rank, "Owner Server")
+
+        # 2. Validation rejects @everyone, managed role, and non-assignable role
+        with self.assertRaises(Problem):
+            await admin_cog.addrole.callback(
+                admin_cog, _make_ctx(guild_owner), member_target, role_everyone
+            )
+        managed_role = MagicMock(spec=discord.Role)
+        managed_role.is_default.return_value = False
+        managed_role.managed = True
+        with self.assertRaises(Problem):
+            await admin_cog.addrole.callback(
+                admin_cog, _make_ctx(guild_owner), member_target, managed_role
+            )
+        with self.assertRaises(Problem):
+            await admin_cog.addrole.callback(
+                admin_cog, _make_ctx(guild_owner), member_target, role_bot_top
+            )
+
+        # 3. Already-owned role returns clean Brand notice without calling add_roles
+        already_ctx = _make_ctx(guild_owner)
+        with (
+            patch.object(discord.Role, "is_assignable", return_value=True),
+            patch.object(discord.Member, "add_roles", AsyncMock()) as mock_add,
+        ):
+            await admin_cog.addrole.callback(
+                admin_cog, already_ctx, member_target, role_ordinary
+            )
+            mock_add.assert_not_awaited()
+            already_embed = already_ctx.send.await_args.kwargs["embed"]
+            self.assertIn("đã có role", already_embed.title.lower())
+
+        # 4. Owner Server grants role cleanly with reason & writes audit log channel
+        await self.bot.db.configure(guild.id, logs=201)
+        ok_ctx = _make_ctx(guild_owner)
+        with (
+            patch.object(discord.Role, "is_assignable", return_value=True),
+            patch.object(discord.Member, "add_roles", AsyncMock()) as mock_add,
+            patch.object(discord.TextChannel, "send", AsyncMock()) as mock_log_send,
+        ):
+            await admin_cog.addrole.callback(
+                admin_cog, ok_ctx, member_target, role_staff, reason="Thăng cấp Staff"
+            )
+            mock_add.assert_awaited_once()
+            self.assertEqual(mock_add.await_args.args[0], role_staff)
+            self.assertIn("Thăng cấp Staff", mock_add.await_args.kwargs["reason"])
+            mock_log_send.assert_awaited_once()
+            done_embed = ok_ctx.send.await_args.kwargs["embed"]
+            self.assertIn("Đã cấp role thành công", done_embed.title)
+            self.assertIn(role_staff.mention, done_embed.description)
+            self.assertIn("Thăng cấp Staff", done_embed.description)
+
+        # 5. /help displays addrole under [Owner Server] only for Owner Server / Owner BOT
+        self.assertNotIn("addrole", await help_cog._visible_commands(member_target))
+        self.assertNotIn("addrole", await help_cog._visible_commands(non_owner_admin))
+        self.assertEqual(
+            (await help_cog._visible_commands(guild_owner))["addrole"].badge,
+            "[Owner Server]",
+        )

@@ -16,7 +16,7 @@ from bot.utils.checks import (
     is_guild_owner,
     require_guild_owner,
 )
-from bot.utils.discord_io import Problem, acknowledge, api, respond
+from bot.utils.discord_io import Problem, acknowledge, api, log_event, respond
 from bot.utils.embed_factory import EmbedFactory, Tone
 from bot.utils.i18n import (
     SUPPORTED_LANGUAGES,
@@ -349,6 +349,92 @@ class Admin(MoonCog):
             interaction.edit_original_response(view=view),
         )
         view.message = sent
+
+    @hybrid(name="addrole")
+    @app_commands.default_permissions(administrator=True)
+    @is_guild_owner()
+    @app_commands.describe(
+        member="Thành viên cần cấp role",
+        role="Role muốn cấp cho thành viên",
+        reason="Lý do cấp role lưu trong Audit Log (tùy chọn)",
+    )
+    async def addrole(
+        self,
+        ctx: commands.Context[Any],
+        member: discord.Member,
+        role: discord.Role,
+        *,
+        reason: str | None = None,
+    ) -> None:
+        """Cấp một role cho thành viên trong server."""
+        guild = guild_of(ctx)
+        await require_guild_owner(self.bot, guild, ctx.author)
+        config = await self.bot.db.config(guild.id)
+        lang = config.language
+
+        if role.is_default():
+            raise Problem.from_key("addrole.err.everyone")
+        if role.managed:
+            raise Problem.from_key("addrole.err.managed")
+        if not role.is_assignable():
+            raise Problem.from_key("addrole.err.hierarchy", role=role.mention)
+
+        await acknowledge(ctx, private=True)
+        if role in member.roles:
+            await respond(
+                ctx,
+                t(lang, "addrole.already_title"),
+                t(
+                    lang,
+                    "addrole.already_body",
+                    member=member.mention,
+                    role=role.mention,
+                ),
+                Tone.BRAND,
+                private=True,
+                lang=lang,
+            )
+            return
+
+        clean_reason = (reason or "").strip()[:300]
+        audit_reason = (
+            f"Cấp bởi {ctx.author} ({ctx.author.id}): {clean_reason}"
+            if clean_reason
+            else f"Cấp bởi {ctx.author} ({ctx.author.id})"
+        )[:512]
+        await api(
+            "Cấp role cho thành viên",
+            member.add_roles(role, reason=audit_reason),
+        )
+
+        reason_line = (
+            t(lang, "addrole.reason_line", reason=clean_reason) if clean_reason else ""
+        )
+        body = t(
+            lang,
+            "addrole.done_body",
+            member=member.mention,
+            role=role.mention,
+            actor=ctx.author.mention,
+            reason_line=reason_line,
+        )
+        if config.logs:
+            await log_event(
+                guild,
+                config.logs,
+                t(lang, "addrole.done_title"),
+                body,
+                Tone.BRAND,
+                lang=lang,
+            )
+        await respond(
+            ctx,
+            t(lang, "addrole.done_title"),
+            body,
+            Tone.SUCCESS,
+            private=True,
+            lang=lang,
+        )
 
 
 async def setup(bot: Moonys) -> None:
