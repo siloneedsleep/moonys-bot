@@ -19,6 +19,7 @@ from bot.database.models import (
     GiveawayTemplateConfig,
     GuildConfig,
     UserEconomy,
+    built_in_giveaway_presets,
 )
 from bot.services.ledger import MAX_AMOUNT, charge
 from bot.ui.views import (
@@ -47,25 +48,18 @@ from bot.utils.discord_io import (
 )
 from bot.utils.embed_factory import EmbedFactory, Tone
 from bot.utils.i18n import DEFAULT_LANGUAGE, guild_lang, t
+from bot.utils.time_parser import parse_duration
 
 if TYPE_CHECKING:
     from bot.main import Moonys
 
 log = logging.getLogger(__name__)
-DURATION_TOKEN = re.compile(r"(\d+)\s*([smhdw])", re.IGNORECASE)
 CUSTOM_EMOJI_RE = re.compile(r"^<a?:[A-Za-z0-9_]{2,32}:[0-9]{15,25}>$")
 HEX_COLOR_RE = re.compile(r"^#?([0-9a-fA-F]{6})$")
-DURATION_UNITS = {
-    "s": 1,
-    "m": 60,
-    "h": 3600,
-    "d": 86400,
-    "w": 604800,
-}
-MIN_DURATION_SECONDS = 5
-MAX_DURATION_SECONDS = 365 * 86400
+PRESET_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,23}$")
 MAX_WINNERS = 50
 MAX_BONUS_MULTIPLIER = 20
+MAX_GIVEAWAY_PRESETS = 25
 ENTRANTS_PER_PAGE = 15
 
 
@@ -132,19 +126,11 @@ def validate_button_label(raw: str) -> str:
     return cleaned
 
 
-def parse_duration(raw: str) -> int:
-    text = raw.strip().lower()
-    if not text:
-        raise Problem.from_key("giveaway.err.duration_empty")
-    tokens = list(DURATION_TOKEN.finditer(text))
-    if not tokens or "".join(m.group(0) for m in tokens).replace(
-        " ", ""
-    ) != text.replace(" ", ""):
-        raise Problem.from_key("giveaway.err.duration_invalid")
-    total = sum(int(m.group(1)) * DURATION_UNITS[m.group(2).lower()] for m in tokens)
-    if not MIN_DURATION_SECONDS <= total <= MAX_DURATION_SECONDS:
-        raise Problem.from_key("giveaway.err.duration_range")
-    return total
+def validate_preset_name(raw: str) -> str:
+    cleaned = raw.strip().lower()
+    if not PRESET_NAME_RE.fullmatch(cleaned):
+        raise Problem.from_key("gconfig.err.preset_name")
+    return cleaned
 
 
 def parse_message_id(raw: str) -> int:
@@ -228,7 +214,7 @@ def default_giveaway_template(lang: str = DEFAULT_LANGUAGE) -> GiveawayTemplateC
     )
 
 
-def effective_template(
+def _legacy_default_template(
     config: GuildConfig | None, lang: str = DEFAULT_LANGUAGE
 ) -> GiveawayTemplateConfig:
     if config is not None and config.giveaway_template.customized:
@@ -252,6 +238,47 @@ def effective_template(
     if config.giveaway_thumbnail_url:
         base.thumbnail_url = config.giveaway_thumbnail_url
     return base
+
+
+def resolve_giveaway_preset(
+    config: GuildConfig | None,
+    lang: str = DEFAULT_LANGUAGE,
+    preset_name: str | None = None,
+    *,
+    strict: bool = False,
+) -> tuple[str, GiveawayTemplateConfig]:
+    if config is None:
+        return "default", _legacy_default_template(None, lang)
+    presets = config.giveaway_presets or built_in_giveaway_presets()
+    requested = (preset_name or "").strip().lower()
+    if requested:
+        chosen = presets.get(requested)
+        if chosen is None:
+            if strict:
+                raise Problem.from_key(
+                    "gconfig.err.preset_not_found", name=preset_name or requested
+                )
+            requested = config.active_giveaway_preset
+        else:
+            if requested == "default" and not chosen.customized:
+                return "default", _legacy_default_template(config, lang)
+            return requested, chosen
+    active = (config.active_giveaway_preset or "default").strip().lower()
+    if active in presets:
+        chosen = presets[active]
+        if active == "default" and not chosen.customized:
+            return "default", _legacy_default_template(config, lang)
+        return active, chosen
+    return "default", _legacy_default_template(config, lang)
+
+
+def effective_template(
+    config: GuildConfig | None,
+    lang: str = DEFAULT_LANGUAGE,
+    preset_name: str | None = None,
+) -> GiveawayTemplateConfig:
+    _, tpl = resolve_giveaway_preset(config, lang, preset_name, strict=False)
+    return tpl
 
 
 def _safe_sub(template: str, **values: Any) -> str:
@@ -587,6 +614,64 @@ class GConfigButtonsModal(MoonModal):
         )
 
 
+class GConfigSavePresetModal(MoonModal):
+    def __init__(self, panel: GiveawayConfigView, lang: str) -> None:
+        super().__init__(title=t(lang, "gconfig.modal.preset.title")[:45], timeout=300)
+        self.panel = panel
+        self.name_input: discord.ui.TextInput = discord.ui.TextInput(
+            placeholder=t(lang, "gconfig.modal.preset.placeholder"),
+            required=True,
+            max_length=24,
+        )
+        self.add_item(
+            discord.ui.Label(
+                text=t(lang, "gconfig.modal.preset.label")[:45],
+                component=self.name_input,
+            )
+        )
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        preset_name = validate_preset_name(self.name_input.value)
+        await self.panel.save_as_preset(interaction, preset_name)
+
+
+class _GConfigPresetSelect(discord.ui.Select):
+    def __init__(
+        self,
+        presets: dict[str, GiveawayTemplateConfig],
+        selected: str,
+        active: str,
+        lang: str,
+    ) -> None:
+        options: list[discord.SelectOption] = []
+        for name in list(presets.keys())[:25]:
+            badge = "⭐ " if name == active else ""
+            options.append(
+                discord.SelectOption(
+                    label=f"{badge}{name}"[:100],
+                    value=name,
+                    description=t(
+                        lang,
+                        "gconfig.preset.active_desc"
+                        if name == active
+                        else "gconfig.preset.option_desc",
+                    )[:100],
+                    default=name == selected,
+                )
+            )
+        super().__init__(
+            placeholder=t(lang, "gconfig.preset.placeholder")[:150],
+            min_values=1,
+            max_values=1,
+            options=options,
+            row=1,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        assert isinstance(self.view, GiveawayConfigView)
+        await self.view.switch_preset(interaction, self.values[0])
+
+
 class _GConfigButton(discord.ui.Button):
     def __init__(
         self,
@@ -595,8 +680,9 @@ class _GConfigButton(discord.ui.Button):
         *,
         style: discord.ButtonStyle,
         row: int,
+        disabled: bool = False,
     ) -> None:
-        super().__init__(label=label[:80], style=style, row=row)
+        super().__init__(label=label[:80], style=style, row=row, disabled=disabled)
         self.action = action
 
     async def callback(self, interaction: discord.Interaction) -> None:
@@ -612,6 +698,7 @@ class GiveawayConfigView(discord.ui.View):
         host_id: int,
         config: GuildConfig,
         *,
+        selected_preset: str | None = None,
         preview_ended: bool = False,
         timeout: float = 300.0,
     ) -> None:
@@ -622,9 +709,12 @@ class GiveawayConfigView(discord.ui.View):
         self.lang = config.language
         self.preview_ended = preview_ended
         self.message: discord.Message | None = None
-        self._build_items(effective_template(config, self.lang))
+        self.selected_preset, tpl = resolve_giveaway_preset(
+            config, self.lang, selected_preset
+        )
+        self._build_items(config, tpl)
 
-    def _build_items(self, tpl: GiveawayTemplateConfig) -> None:
+    def _build_items(self, config: GuildConfig, tpl: GiveawayTemplateConfig) -> None:
         self.clear_items()
         self.add_item(
             discord.ui.Button(
@@ -645,11 +735,19 @@ class GiveawayConfigView(discord.ui.View):
             )
         )
         self.add_item(
+            _GConfigPresetSelect(
+                config.giveaway_presets,
+                self.selected_preset,
+                config.active_giveaway_preset,
+                self.lang,
+            )
+        )
+        self.add_item(
             _GConfigButton(
                 "header",
                 t(self.lang, "gconfig.btn.header"),
                 style=discord.ButtonStyle.primary,
-                row=1,
+                row=2,
             )
         )
         self.add_item(
@@ -657,7 +755,7 @@ class GiveawayConfigView(discord.ui.View):
                 "fields",
                 t(self.lang, "gconfig.btn.fields"),
                 style=discord.ButtonStyle.primary,
-                row=1,
+                row=2,
             )
         )
         self.add_item(
@@ -665,7 +763,7 @@ class GiveawayConfigView(discord.ui.View):
                 "media",
                 t(self.lang, "gconfig.btn.media"),
                 style=discord.ButtonStyle.primary,
-                row=1,
+                row=2,
             )
         )
         self.add_item(
@@ -678,6 +776,23 @@ class GiveawayConfigView(discord.ui.View):
         )
         self.add_item(
             _GConfigButton(
+                "save_preset",
+                t(self.lang, "gconfig.btn.save_preset"),
+                style=discord.ButtonStyle.success,
+                row=3,
+            )
+        )
+        self.add_item(
+            _GConfigButton(
+                "delete_preset",
+                t(self.lang, "gconfig.btn.delete_preset"),
+                style=discord.ButtonStyle.danger,
+                row=3,
+                disabled=self.selected_preset == "default",
+            )
+        )
+        self.add_item(
+            _GConfigButton(
                 "toggle_state",
                 t(
                     self.lang,
@@ -686,7 +801,7 @@ class GiveawayConfigView(discord.ui.View):
                     else "gconfig.btn.preview_ended",
                 ),
                 style=discord.ButtonStyle.secondary,
-                row=2,
+                row=3,
             )
         )
         self.add_item(
@@ -694,7 +809,7 @@ class GiveawayConfigView(discord.ui.View):
                 "reset",
                 t(self.lang, "gconfig.btn.reset"),
                 style=discord.ButtonStyle.danger,
-                row=2,
+                row=3,
             )
         )
 
@@ -712,8 +827,9 @@ class GiveawayConfigView(discord.ui.View):
             entrants={str(self.host_id): 1, "1": 1},
             winners=[self.host_id] if self.preview_ended else [],
             status="ended" if self.preview_ended else "active",
+            template_name=self.selected_preset,
         )
-        tpl = effective_template(config, self.lang)
+        _, tpl = resolve_giveaway_preset(config, self.lang, self.selected_preset)
         header = render_giveaway_header(sample, config, self.lang, template=tpl)
         embed = render_giveaway_embed(
             sample, self.lang, guild=self.guild, config=config, template=tpl
@@ -724,6 +840,49 @@ class GiveawayConfigView(discord.ui.View):
         await require_event_manager(self.cog.bot, self.guild, interaction.user)
         return True
 
+    async def switch_preset(
+        self, interaction: discord.Interaction, preset_name: str
+    ) -> None:
+        await require_event_manager(self.cog.bot, self.guild, interaction.user)
+        if interaction.message is not None:
+            self.message = interaction.message
+        config = await self.cog.bot.db.config(self.guild.id)
+        if preset_name not in config.giveaway_presets:
+            raise Problem.from_key("gconfig.err.preset_not_found", name=preset_name)
+        self.selected_preset = preset_name
+        updated = await self.cog.bot.db.configure(
+            self.guild.id, active_giveaway_preset=preset_name
+        )
+        await self.refresh(interaction, updated)
+
+    async def save_as_preset(
+        self, interaction: discord.Interaction, preset_name: str
+    ) -> None:
+        await require_event_manager(self.cog.bot, self.guild, interaction.user)
+        if interaction.message is not None:
+            self.message = interaction.message
+        config = await self.cog.bot.db.config(self.guild.id)
+        self.lang = config.language
+        presets = dict(config.giveaway_presets)
+        if preset_name not in presets and len(presets) >= MAX_GIVEAWAY_PRESETS:
+            raise Problem.from_key(
+                "gconfig.err.preset_limit", limit=MAX_GIVEAWAY_PRESETS
+            )
+        _, current_tpl = resolve_giveaway_preset(
+            config, self.lang, self.selected_preset
+        )
+        saved_tpl = replace(current_tpl, customized=True)
+        presets[preset_name] = saved_tpl
+        self.selected_preset = preset_name
+        changes: dict[str, Any] = {
+            "giveaway_presets": presets,
+            "active_giveaway_preset": preset_name,
+        }
+        if preset_name == "default":
+            changes["giveaway_template"] = saved_tpl
+        updated = await self.cog.bot.db.configure(self.guild.id, **changes)
+        await self.refresh(interaction, updated)
+
     async def handle_action(
         self, interaction: discord.Interaction, action: str
     ) -> None:
@@ -732,7 +891,7 @@ class GiveawayConfigView(discord.ui.View):
             self.message = interaction.message
         config = await self.cog.bot.db.config(self.guild.id)
         self.lang = config.language
-        tpl = effective_template(config, self.lang)
+        _, tpl = resolve_giveaway_preset(config, self.lang, self.selected_preset)
 
         if action == "header":
             await api(
@@ -762,19 +921,46 @@ class GiveawayConfigView(discord.ui.View):
                     GConfigButtonsModal(self, tpl, self.lang)
                 ),
             )
+        elif action == "save_preset":
+            await api(
+                "Mở bảng lưu Template Giveaway mới",
+                interaction.response.send_modal(
+                    GConfigSavePresetModal(self, self.lang)
+                ),
+            )
+        elif action == "delete_preset":
+            if self.selected_preset == "default":
+                raise Problem.from_key("gconfig.err.delete_default")
+            presets = dict(config.giveaway_presets)
+            presets.pop(self.selected_preset, None)
+            self.selected_preset = "default"
+            updated = await self.cog.bot.db.configure(
+                self.guild.id,
+                giveaway_presets=presets,
+                active_giveaway_preset="default",
+            )
+            await self.refresh(interaction, updated)
         elif action == "toggle_state":
             self.preview_ended = not self.preview_ended
             await self.refresh(interaction, config)
         elif action == "reset":
-            reset_tpl = default_giveaway_template(self.lang)
-            updated = await self.cog.bot.db.configure(
-                self.guild.id,
-                giveaway_template=reset_tpl,
-                giveaway_banner_url=None,
-                giveaway_thumbnail_url=None,
-                giveaway_header_emoji="🎉",
-                giveaway_bullet_emoji="🔹",
-            )
+            presets = dict(config.giveaway_presets)
+            defaults = built_in_giveaway_presets()
+            if self.selected_preset in defaults and self.selected_preset != "default":
+                reset_tpl = defaults[self.selected_preset]
+            else:
+                reset_tpl = default_giveaway_template(self.lang)
+            presets[self.selected_preset] = reset_tpl
+            changes: dict[str, Any] = {"giveaway_presets": presets}
+            if self.selected_preset == "default":
+                changes.update(
+                    giveaway_template=reset_tpl,
+                    giveaway_banner_url=None,
+                    giveaway_thumbnail_url=None,
+                    giveaway_header_emoji="🎉",
+                    giveaway_bullet_emoji="🔹",
+                )
+            updated = await self.cog.bot.db.configure(self.guild.id, **changes)
             await self.refresh(interaction, updated)
 
     async def save_changes(
@@ -783,11 +969,19 @@ class GiveawayConfigView(discord.ui.View):
         await require_event_manager(self.cog.bot, self.guild, interaction.user)
         config = await self.cog.bot.db.config(self.guild.id)
         self.lang = config.language
-        current_tpl = effective_template(config, self.lang)
-        new_tpl = replace(current_tpl, customized=True, **updates)
-        updated = await self.cog.bot.db.configure(
-            self.guild.id, giveaway_template=new_tpl
+        _, current_tpl = resolve_giveaway_preset(
+            config, self.lang, self.selected_preset
         )
+        new_tpl = replace(current_tpl, customized=True, **updates)
+        presets = dict(config.giveaway_presets)
+        presets[self.selected_preset] = new_tpl
+        changes: dict[str, Any] = {
+            "giveaway_presets": presets,
+            "active_giveaway_preset": self.selected_preset,
+        }
+        if self.selected_preset == "default":
+            changes["giveaway_template"] = new_tpl
+        updated = await self.cog.bot.db.configure(self.guild.id, **changes)
         await self.refresh(interaction, updated)
 
     async def refresh(
@@ -796,8 +990,10 @@ class GiveawayConfigView(discord.ui.View):
         if interaction.message is not None:
             self.message = interaction.message
         self.lang = config.language
-        tpl = effective_template(config, self.lang)
-        self._build_items(tpl)
+        self.selected_preset, tpl = resolve_giveaway_preset(
+            config, self.lang, self.selected_preset
+        )
+        self._build_items(config, tpl)
         header, embed = self.build_preview(config)
         if interaction.response.is_done():
             await api(
@@ -1009,7 +1205,7 @@ class Giveaway(MoonCog):
     ) -> None:
         lang = config.language
         ended = giveaway.status != "active"
-        tpl = effective_template(config, lang)
+        tpl = effective_template(config, lang, giveaway.template_name or None)
         count = len(parse_entrants(giveaway.entrants))
         header = render_giveaway_header(giveaway, config, lang, template=tpl)
         embed = render_giveaway_embed(
@@ -1266,6 +1462,7 @@ class Giveaway(MoonCog):
         auto_coin_payout="Số MoonCoin tự động cộng cho mỗi người thắng",
         banner_url="URL ảnh/GIF banner chân trang ghi đè (tùy chọn)",
         thumbnail_url="URL ảnh thumbnail ghi đè (tùy chọn)",
+        template="Tên Template Giveaway đã lưu (bỏ trống sẽ dùng mẫu đang kích hoạt)",
     )
     async def gcreate(
         self,
@@ -1283,13 +1480,16 @@ class Giveaway(MoonCog):
         auto_coin_payout: int = 0,
         banner_url: str | None = None,
         thumbnail_url: str | None = None,
+        template: str | None = None,
     ) -> None:
         """Tạo giveaway lưu database tự động kết thúc và trả thưởng."""
         host = await self._require_manager(ctx)
         guild = guild_of(ctx)
         config = await self.bot.db.config(guild.id)
         lang = config.language
-        tpl = effective_template(config, lang)
+        chosen_template_name, tpl = resolve_giveaway_preset(
+            config, lang, template, strict=bool(template and template.strip())
+        )
 
         prize_text = prize.strip()
         if not 1 <= len(prize_text) <= 250:
@@ -1347,6 +1547,7 @@ class Giveaway(MoonCog):
             auto_coin_payout=auto_coin_payout,
             banner_url=valid_banner,
             thumbnail_url=valid_thumb,
+            template_name=chosen_template_name,
         )
         # Persist the giveaway before attaching the buttons so instant clicks always resolve in DB.
         header = render_giveaway_header(draft, config, lang, template=tpl)
@@ -1401,6 +1602,26 @@ class Giveaway(MoonCog):
             private=True,
             lang=lang,
         )
+
+    @gcreate.autocomplete("template")
+    async def gcreate_template_autocomplete(
+        self, interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        if interaction.guild is None:
+            return []
+        config = await self.bot.db.config(interaction.guild.id)
+        query = current.strip().lower()
+        choices: list[app_commands.Choice[str]] = []
+        for name in config.giveaway_presets:
+            if query and query not in name.lower():
+                continue
+            label = (
+                f"⭐ {name} (đang kích hoạt)"
+                if name == config.active_giveaway_preset
+                else name
+            )
+            choices.append(app_commands.Choice(name=label[:100], value=name))
+        return choices[:25]
 
     @hybrid()
     @is_event_manager()

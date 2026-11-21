@@ -33,6 +33,59 @@ _TEMPLATE_FIELDS = frozenset(f.name for f in fields(GiveawayTemplateConfig))
 _VALID_THUMBNAIL_MODES = frozenset({"user", "server", "none"})
 
 
+def built_in_giveaway_presets() -> dict[str, GiveawayTemplateConfig]:
+    return {
+        "default": GiveawayTemplateConfig(),
+        "nitro": GiveawayTemplateConfig(
+            outside_text_active="🚀 **NITRO BOOST GIVEAWAY** 🚀",
+            outside_text_ended="💎 **NITRO GIVEAWAY ĐÃ KẾT THÚC** 💎",
+            embed_color="#FF73FA",
+            title_active="💎 Quà tặng Nitro Boost 💎",
+            title_ended="💎 Nitro Giveaway đã kết thúc 💎",
+            prize_template="✨ **{prize}** ✨",
+            host_line="💜 **Tài trợ bởi:** {host}",
+            ends_line="⏳ **Kết thúc:** {time}",
+            entrants_line="🎟️ **Người tham gia:** {count}",
+            winners_line="🏆 **Người trúng Nitro:** {winners}",
+            requirements_line="📌 **Điều kiện:** {req}",
+            footer_template="💎 Nitro Boost • {winners_count} giải thưởng",
+            join_button_emoji="💎",
+            join_button_label="Nhận vé Nitro",
+            list_button_emoji="📋",
+            list_button_label="Danh sách",
+            customized=True,
+        ),
+        "mooncoin": GiveawayTemplateConfig(
+            outside_text_active="🪙 **SỰ KIỆN PHÁT MOONCOIN** 🪙",
+            outside_text_ended="🌕 **SỰ KIỆN MOONCOIN ĐÃ KẾT THÚC** 🌕",
+            embed_color="#F5C542",
+            title_active="🌕 Kho Báu MoonCoin 🌕",
+            title_ended="🌕 Sự kiện MoonCoin đã kết thúc 🌕",
+            prize_template="💰 **{prize}** 💰",
+            host_line="👑 **Tổ chức bởi:** {host}",
+            ends_line="⏰ **Kết thúc:** {time}",
+            entrants_line="🪙 **Người tham gia:** {count}",
+            winners_line="🎉 **Chủ nhân giải thưởng:** {winners}",
+            requirements_line="🔹 **Điều kiện:** {req}",
+            footer_template="🪙 MoonCoin Event • {winners_count} người thắng",
+            join_button_emoji="🪙",
+            join_button_label="Tham gia ngay",
+            list_button_emoji="📋",
+            list_button_label="Danh sách",
+            customized=True,
+        ),
+    }
+
+
+def _coerce_giveaway_template(raw: Any) -> GiveawayTemplateConfig:
+    if isinstance(raw, GiveawayTemplateConfig):
+        return raw
+    if isinstance(raw, dict):
+        cleaned = {k: v for k, v in raw.items() if k in _TEMPLATE_FIELDS}
+        return GiveawayTemplateConfig(**cleaned)
+    return GiveawayTemplateConfig()
+
+
 @dataclass(slots=True)
 class GreeterConfig:
     welcome_1_enabled: bool = False
@@ -155,6 +208,8 @@ class GuildConfig(Record):
     giveaway_template: GiveawayTemplateConfig = field(
         default_factory=GiveawayTemplateConfig
     )
+    giveaway_presets: dict[str, GiveawayTemplateConfig] = field(default_factory=dict)
+    active_giveaway_preset: str = "default"
     greeter: GreeterConfig = field(default_factory=GreeterConfig)
 
     def __post_init__(self) -> None:
@@ -176,13 +231,28 @@ class GuildConfig(Record):
         self.event_manager_user_ids = list(
             dict.fromkeys(int(uid) for uid in self.event_manager_user_ids)
         )
-        if isinstance(self.giveaway_template, dict):
-            cleaned = {
-                k: v for k, v in self.giveaway_template.items() if k in _TEMPLATE_FIELDS
-            }
-            self.giveaway_template = GiveawayTemplateConfig(**cleaned)
-        elif self.giveaway_template is None:
-            self.giveaway_template = GiveawayTemplateConfig()
+        self.giveaway_template = _coerce_giveaway_template(self.giveaway_template)
+        raw_presets = (
+            self.giveaway_presets if isinstance(self.giveaway_presets, dict) else {}
+        )
+        if not raw_presets:
+            presets = built_in_giveaway_presets()
+            if self.giveaway_template.customized:
+                presets["default"] = self.giveaway_template
+            self.giveaway_presets = presets
+        else:
+            coerced: dict[str, GiveawayTemplateConfig] = {}
+            for key, val in raw_presets.items():
+                name = str(key).strip().lower()
+                if name:
+                    coerced[name] = _coerce_giveaway_template(val)
+            if "default" not in coerced:
+                coerced["default"] = self.giveaway_template
+            self.giveaway_presets = coerced
+        active = str(self.active_giveaway_preset or "default").strip().lower()
+        self.active_giveaway_preset = (
+            active if active in self.giveaway_presets else "default"
+        )
         if isinstance(self.greeter, dict):
             cleaned_greeter = {
                 k: v for k, v in self.greeter.items() if k in _GREETER_FIELDS
@@ -280,6 +350,7 @@ class GiveawayData(Record):
     winners: list[int] = field(default_factory=list)
     status: str = "active"
     paid_out: bool = False
+    template_name: str = ""
 
     @property
     def rank(self) -> int:
@@ -322,3 +393,50 @@ class ServerBackupSnapshot(Record):
     roles: list[dict[str, Any]] = field(default_factory=list)
     categories: list[dict[str, Any]] = field(default_factory=list)
     channels: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class UserAFKData(Record):
+    bucket: ClassVar[str] = "afk"
+    user_id: int = 0
+    reason: str = "Đang bận việc cá nhân"
+    since_ts: int = 0
+    mentions: list[dict[str, Any]] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if self.id == 0 and self.user_id:
+            self.id = int(self.user_id)
+        elif self.user_id == 0 and self.id:
+            self.user_id = int(self.id)
+        self.reason = str(self.reason or "Đang bận việc cá nhân").strip()[:200]
+        self.since_ts = int(self.since_ts or 0)
+        if not isinstance(self.mentions, list):
+            self.mentions = []
+
+
+@dataclass(slots=True)
+class UserWarning:
+    warn_id: str
+    moderator_id: int
+    reason: str
+    created_at: int
+
+
+_WARNING_FIELDS = frozenset(f.name for f in fields(UserWarning))
+
+
+@dataclass(slots=True)
+class UserWarningsRecord(Record):
+    bucket: ClassVar[str] = "warnings"
+    warnings: list[UserWarning] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        coerced: list[UserWarning] = []
+        for entry in self.warnings or []:
+            if isinstance(entry, UserWarning):
+                coerced.append(entry)
+            elif isinstance(entry, dict):
+                cleaned = {k: v for k, v in entry.items() if k in _WARNING_FIELDS}
+                if len(cleaned) == len(_WARNING_FIELDS):
+                    coerced.append(UserWarning(**cleaned))
+        self.warnings = coerced

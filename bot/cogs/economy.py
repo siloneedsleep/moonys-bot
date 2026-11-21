@@ -9,9 +9,16 @@ from discord.ext import commands
 
 from bot.database.adapter import Transaction
 from bot.database.models import UserEconomy
-from bot.services.ledger import CATALOG, amount_ok
+from bot.services.ledger import CATALOG, MAX_ADMIN_AMOUNT, amount_ok
 from bot.ui.views import ChoiceView, Result
-from bot.utils.checks import MoonCog, guild_of, hybrid, member_of
+from bot.utils.checks import (
+    MoonCog,
+    guild_of,
+    hybrid,
+    is_guild_owner,
+    member_of,
+    require_guild_owner,
+)
 from bot.utils.discord_io import Problem, acknowledge, api, respond
 from bot.utils.embed_factory import Tone
 from bot.utils.i18n import guild_lang, t
@@ -233,6 +240,62 @@ class Economy(MoonCog):
             t(lang, "economy.leaderboard_rich"),
             await self.bot.ledger.ranking(guild.id, False),
             view=view,
+            lang=lang,
+        )
+
+    @hybrid(name="setbal")
+    @app_commands.default_permissions(administrator=True)
+    @is_guild_owner()
+    @app_commands.choices(
+        action=[
+            app_commands.Choice(name="Đặt số dư (Set)", value="set"),
+            app_commands.Choice(name="Cộng thêm (Add)", value="add"),
+            app_commands.Choice(name="Trừ bớt (Remove)", value="remove"),
+        ]
+    )
+    @app_commands.describe(
+        user="Thành viên cần điều chỉnh số dư MoonCoin",
+        action="Thao tác: Đặt số dư (set), Cộng thêm (add), hoặc Trừ bớt (remove)",
+        amount="Số MoonCoin áp dụng (0 - 100,000,000,000)",
+    )
+    async def setbal(
+        self,
+        ctx: commands.Context,
+        user: discord.Member,
+        action: Literal["set", "add", "remove"],
+        amount: app_commands.Range[int, 0, MAX_ADMIN_AMOUNT],
+    ) -> None:
+        """Đặt, cộng hoặc trừ số dư MoonCoin của thành viên."""
+        guild = guild_of(ctx)
+        await require_guild_owner(self.bot, guild, ctx.author)
+        if user.bot:
+            raise Problem.from_key("economy.err.human_member")
+        lang = await guild_lang(self.bot, guild.id)
+        norm_action = str(action).strip().lower()
+        if norm_action not in ("set", "add", "remove"):
+            raise Problem.from_key("economy.err.setbal_action")
+
+        previous, delta, new_balance = await self.bot.ledger.adjust_balance(
+            guild.id,
+            user.id,
+            norm_action,  # type: ignore[arg-type]
+            amount,
+        )
+        delta_text = f"+{delta:,}" if delta > 0 else f"{delta:,}"
+        await respond(
+            ctx,
+            t(lang, "economy.setbal_title"),
+            t(
+                lang,
+                "economy.setbal_body",
+                user=user.mention,
+                action=t(lang, f"economy.setbal_action.{norm_action}"),
+                previous=previous,
+                delta=delta_text,
+                new_balance=new_balance,
+                actor=ctx.author.mention,
+            ),
+            Tone.SUCCESS,
             lang=lang,
         )
 

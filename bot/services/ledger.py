@@ -25,6 +25,7 @@ CATALOG = {
     "color": Product(1500, "economy.item.color"),
 }
 MAX_AMOUNT = 1_000_000_000
+MAX_ADMIN_AMOUNT = 100_000_000_000
 JOB_KEYS = ("economy.job.0", "economy.job.1", "economy.job.2", "economy.job.3")
 
 
@@ -361,3 +362,32 @@ class Ledger:
             value = row["love_points"] if couples else row["balance"]
             lines.append(f"**{index}.** {who} • {value:,} {unit}")
         return "\n".join(lines) or t(lang, "economy.leaderboard_empty")
+
+    async def adjust_balance(
+        self,
+        guild: int,
+        user: int,
+        action: Literal["set", "add", "remove"],
+        amount: int,
+    ) -> tuple[int, int, int]:
+        if not 0 <= amount <= MAX_ADMIN_AMOUNT:
+            raise Problem.from_key(
+                "economy.err.admin_amount_range", max_amount=MAX_ADMIN_AMOUNT
+            )
+
+        async def update(tx: Transaction) -> tuple[int, int, int]:
+            wallet = await tx.get(UserEconomy, guild, user)
+            previous = wallet.balance
+            if action == "set":
+                new_balance = amount
+            elif action == "add":
+                new_balance = min(MAX_ADMIN_AMOUNT, previous + amount)
+            elif action == "remove":
+                new_balance = max(0, previous - amount)
+            else:
+                raise Problem.from_key("economy.err.setbal_action")
+            wallet.balance = new_balance
+            await tx.put(wallet)
+            return previous, new_balance - previous, new_balance
+
+        return await self.repo.run(update)

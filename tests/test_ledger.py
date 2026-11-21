@@ -359,3 +359,88 @@ class LedgerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(reloaded.greeter.goodbye_enabled)
         self.assertEqual(reloaded.greeter.goodbye_channel_id, 303)
         self.assertEqual(reloaded.greeter.goodbye_thumbnail_mode, "none")
+
+    async def test_afk_warnings_setbal_and_giveaway_presets_persistence_across_restart(
+        self,
+    ) -> None:
+        from bot.database.models import (
+            GiveawayTemplateConfig,
+            UserAFKData,
+            UserEconomy,
+            UserWarning,
+            UserWarningsRecord,
+        )
+
+        afk = UserAFKData(
+            guild_id=96,
+            id=401,
+            user_id=401,
+            reason="Đi học",
+            since_ts=1_750_000_000,
+            mentions=[
+                {
+                    "author_id": 402,
+                    "channel_id": 201,
+                    "jump_url": "https://discord.com/channels/96/201/1",
+                    "snippet": "nhớ làm bài",
+                    "ts": 1_750_000_050,
+                }
+            ],
+        )
+        await self.repo.save(afk)
+
+        warns = UserWarningsRecord(
+            guild_id=96,
+            id=402,
+            warnings=[
+                UserWarning(
+                    warn_id="W-ABC123",
+                    moderator_id=99,
+                    reason="Spam",
+                    created_at=1_750_000_100,
+                )
+            ],
+        )
+        await self.repo.save(warns)
+
+        prev, delta, new_bal = await self.ledger.adjust_balance(96, 403, "set", 2500)
+        self.assertEqual((prev, delta, new_bal), (0, 2500, 2500))
+        self.assertEqual(
+            await self.ledger.adjust_balance(96, 403, "add", 500), (2500, 500, 3000)
+        )
+        self.assertEqual(
+            await self.ledger.adjust_balance(96, 403, "remove", 9999), (3000, -3000, 0)
+        )
+        await self.ledger.adjust_balance(96, 403, "set", 777)
+
+        cfg = await self.repo.config(96)
+        presets = dict(cfg.giveaway_presets)
+        presets["tet"] = GiveawayTemplateConfig(
+            outside_text_active="🧧 **LÌ XÌ TẾT** 🧧",
+            embed_color="#E63946",
+            customized=True,
+        )
+        await self.repo.configure(
+            96, giveaway_presets=presets, active_giveaway_preset="tet"
+        )
+
+        await self.repo.close()
+        self.repo = await open_repository(self.settings)
+
+        reloaded_afk = await self.repo.find(UserAFKData, 96, 401)
+        self.assertIsNotNone(reloaded_afk)
+        self.assertEqual(reloaded_afk.reason, "Đi học")
+        self.assertEqual(reloaded_afk.mentions[0]["snippet"], "nhớ làm bài")
+
+        reloaded_warns = await self.repo.find(UserWarningsRecord, 96, 402)
+        self.assertIsNotNone(reloaded_warns)
+        self.assertEqual(len(reloaded_warns.warnings), 1)
+        self.assertEqual(reloaded_warns.warnings[0].warn_id, "W-ABC123")
+
+        reloaded_wallet = await self.repo.get(UserEconomy, 96, 403)
+        self.assertEqual(reloaded_wallet.balance, 777)
+
+        reloaded_cfg = await self.repo.config(96)
+        self.assertEqual(reloaded_cfg.active_giveaway_preset, "tet")
+        self.assertIn("tet", reloaded_cfg.giveaway_presets)
+        self.assertEqual(reloaded_cfg.giveaway_presets["tet"].embed_color, "#E63946")

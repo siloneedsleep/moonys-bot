@@ -163,14 +163,15 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_command_inventory_and_setup_payloads(self) -> None:
-        self.assertEqual(len(self.bot.cogs), 12)
-        self.assertEqual(len(self.bot.tree.get_commands()), 39)
+        self.assertEqual(len(self.bot.cogs), 13)
+        self.assertEqual(len(self.bot.tree.get_commands()), 50)
         self.assertIsNone(self.bot.help_command)
         self.assertIn("bot.cogs.help", self.bot.extensions)
         self.assertIn("bot.cogs.admin", self.bot.extensions)
         self.assertIn("bot.cogs.owner", self.bot.extensions)
         self.assertIn("bot.cogs.utility", self.bot.extensions)
         self.assertIn("bot.cogs.greeter", self.bot.extensions)
+        self.assertIn("bot.cogs.moderation", self.bot.extensions)
         panel = self.bot.tree.get_command("setup")
         self.assertIsNone(self.bot.get_command("setup"))
         self.assertEqual(
@@ -193,7 +194,10 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({c.name for c in wl_group.commands}, {"add", "remove", "list"})
         for name in (
             "addrole",
+            "afk",
             "backup",
+            "ban",
+            "clearwarns",
             "restore",
             "gconfig",
             "gcreate",
@@ -201,10 +205,19 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             "greroll",
             "glist",
             "help",
+            "kick",
             "language",
+            "mute",
+            "purge",
             "say",
             "serverinfo",
+            "setbal",
             "sync",
+            "unban",
+            "unmute",
+            "warn",
+            "warnings",
+            "welcome",
         ):
             self.assertIsNotNone(self.bot.get_command(name))
             self.assertIsNotNone(self.bot.tree.get_command(name))
@@ -1192,6 +1205,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
                 "overview",
                 "security",
                 "antiscam",
+                "moderation",
                 "giveaway",
                 "economy",
                 "marriage",
@@ -3412,14 +3426,14 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         # 1. Default target guild is 1516046884609720350 and in-memory tree stays intact
         self.assertEqual(DEFAULT_TARGET_GUILD_ID, 1516046884609720350)
         self.assertEqual(self.bot.settings.target_guild_id, 1516046884609720350)
-        self.assertEqual(len(self.bot.tree.get_commands()), 39)
+        self.assertEqual(len(self.bot.tree.get_commands()), 50)
         self.assertEqual(
             len(
                 self.bot.tree.get_commands(
                     guild=discord.Object(id=DEFAULT_TARGET_GUILD_ID)
                 )
             ),
-            39,
+            50,
         )
 
         # 2. sync_target_guild copies global -> guild, syncs guild, clears global via HTTP without wiping self.tree
@@ -3437,13 +3451,13 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         ):
             target_id, synced = await self.bot.sync_target_guild()
             self.assertEqual(target_id, 1516046884609720350)
-            self.assertEqual(len(synced), 39)
+            self.assertEqual(len(synced), 50)
             mock_sync.assert_awaited_once_with(
                 guild=discord.Object(id=1516046884609720350)
             )
             mock_clear_global.assert_awaited_once_with(999888777, [])
             # In-memory global command tree MUST NOT be wiped
-            self.assertEqual(len(self.bot.tree.get_commands()), 39)
+            self.assertEqual(len(self.bot.tree.get_commands()), 50)
 
         # 3. /sync & !sync reject regular members and Guild Owners (Owner BOT only)
         def _make_ctx(author: discord.Member) -> MagicMock:
@@ -3478,9 +3492,9 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             mock_clear_global.assert_awaited_once_with(999888777, [])
             embed = ok_ctx.send.await_args.kwargs["embed"]
             self.assertIn("Đã đồng bộ lệnh Slash thành công", embed.title)
-            self.assertIn("39", embed.description)
+            self.assertIn("50", embed.description)
             self.assertIn("1516046884609720350", embed.description)
-            self.assertEqual(len(self.bot.tree.get_commands()), 39)
+            self.assertEqual(len(self.bot.tree.get_commands()), 50)
 
         # 5. /help displays sync under [Owner BOT] only for Owner BOT
         self.assertNotIn("sync", await help_cog._visible_commands(guild_owner))
@@ -4261,3 +4275,385 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             ),
             discord.ui.Button,
         )
+
+    async def test_afk_setbal_giveaway_presets_and_moderation_suite(self) -> None:
+        import sys
+
+        from bot.database.models import UserAFKData, UserEconomy, UserWarningsRecord
+
+        guild = self.guild
+        channel = guild.get_channel(201)
+        utility_cog = self.bot.get_cog("Utility")
+        econ_cog = self.bot.get_cog("Economy")
+        gw_cog = self.bot.get_cog("Giveaway")
+        mod_cog = self.bot.get_cog("Moderation")
+        help_cog = self.bot.get_cog("Help")
+        gw_mod = sys.modules["bot.cogs.giveaway"]
+
+        guild_owner = guild.get_member(99)
+        member_a = guild.get_member(41)
+        member_b = guild.get_member(42)
+        bot_member = guild.get_member(500)
+
+        def _make_ctx(author: discord.Member, *, is_slash: bool = False) -> MagicMock:
+            ctx = MagicMock(spec=commands.Context)
+            ctx.bot = self.bot
+            ctx.guild = guild
+            ctx.channel = channel
+            ctx.author = author
+            ctx.message = MagicMock(spec=discord.Message)
+            ctx.message.delete = AsyncMock()
+            if is_slash:
+                inter = MagicMock(spec=discord.Interaction)
+                inter.client = self.bot
+                inter.guild = guild
+                inter.channel = channel
+                inter.user = author
+                inter.response.is_done.return_value = False
+                inter.response.defer = AsyncMock()
+                inter.response.send_message = AsyncMock()
+                inter.followup.send = AsyncMock()
+                ctx.interaction = inter
+            else:
+                ctx.interaction = None
+            ctx.send = AsyncMock(return_value=MagicMock(spec=discord.Message))
+            return ctx
+
+        # 1. AFK system: set, nickname prefix, mention reply + cooldown, and welcome-back cleanup
+        afk_ctx = _make_ctx(member_a)
+        with (
+            patch.object(
+                discord.Permissions,
+                "manage_nicknames",
+                new_callable=lambda: property(lambda _: True),
+            ),
+            patch.object(discord.Member, "edit", AsyncMock()) as mock_nick_edit,
+        ):
+            await utility_cog.afk.callback(utility_cog, afk_ctx, reason="Đi ăn tối")
+            mock_nick_edit.assert_awaited_once()
+            self.assertTrue(
+                mock_nick_edit.await_args.kwargs["nick"].startswith("[AFK] ")
+            )
+        afk_rec = await self.bot.db.find(UserAFKData, guild.id, member_a.id)
+        self.assertIsNotNone(afk_rec)
+        self.assertEqual(afk_rec.reason, "Đi ăn tối")
+
+        # Mentioning AFK member replies once and records mentions while respecting 10s cooldown
+        ping_msg1 = MagicMock(spec=discord.Message)
+        ping_msg1.author = member_b
+        ping_msg1.guild = guild
+        ping_msg1.channel = channel
+        ping_msg1.content = f"<@{member_a.id}> ơi đâu rồi"
+        ping_msg1.clean_content = "@user_41 ơi đâu rồi"
+        ping_msg1.jump_url = "https://discord.com/channels/100/201/9001"
+        ping_msg1.mentions = [member_a]
+        ping_msg1.reply = AsyncMock()
+        await utility_cog.on_message(ping_msg1)
+        ping_msg1.reply.assert_awaited_once()
+        self.assertIn(
+            "Đi ăn tối", ping_msg1.reply.await_args.kwargs["embed"].description
+        )
+
+        ping_msg2 = MagicMock(spec=discord.Message)
+        ping_msg2.author = member_b
+        ping_msg2.guild = guild
+        ping_msg2.channel = channel
+        ping_msg2.content = f"<@{member_a.id}> ping lần 2"
+        ping_msg2.clean_content = "@user_41 ping lần 2"
+        ping_msg2.jump_url = "https://discord.com/channels/100/201/9002"
+        ping_msg2.mentions = [member_a]
+        ping_msg2.reply = AsyncMock()
+        await utility_cog.on_message(ping_msg2)
+        ping_msg2.reply.assert_not_awaited()
+        afk_rec_after = await self.bot.db.find(UserAFKData, guild.id, member_a.id)
+        self.assertEqual(len(afk_rec_after.mentions), 2)
+
+        # Sending another mafk command does NOT accidentally clear AFK
+        self_afk_msg = MagicMock(spec=discord.Message)
+        self_afk_msg.author = member_a
+        self_afk_msg.guild = guild
+        self_afk_msg.channel = channel
+        self_afk_msg.content = "mafk ngủ tiếp"
+        self_afk_msg.clean_content = "mafk ngủ tiếp"
+        self_afk_msg.mentions = []
+        await utility_cog.on_message(self_afk_msg)
+        self.assertIsNotNone(await self.bot.db.find(UserAFKData, guild.id, member_a.id))
+
+        # Returning AFK user sends a normal message -> deletes AFK, strips nick, sends welcome back (delete_after=10)
+        back_msg = MagicMock(spec=discord.Message)
+        back_msg.author = member_a
+        back_msg.guild = guild
+        back_msg.channel = channel
+        back_msg.content = "mình về rồi"
+        back_msg.clean_content = "mình về rồi"
+        back_msg.mentions = []
+        with patch.object(discord.TextChannel, "send", AsyncMock()) as mock_back_send:
+            await utility_cog.on_message(back_msg)
+            mock_back_send.assert_awaited_once()
+            self.assertEqual(mock_back_send.await_args.kwargs["delete_after"], 10)
+            back_embed = mock_back_send.await_args.kwargs["embed"]
+            self.assertIn("Chào mừng quay trở lại", back_embed.title)
+            self.assertIn("ơi đâu rồi", back_embed.description)
+        self.assertIsNone(await self.bot.db.find(UserAFKData, guild.id, member_a.id))
+
+        # 2. /setbal locked to Owner Server / Owner BOT; supports set, add, remove (clamped at 0)
+        with self.assertRaises(RankDenied) as sb_err:
+            await econ_cog.setbal.callback(
+                econ_cog, _make_ctx(member_a), member_b, "set", 500
+            )
+        self.assertEqual(sb_err.exception.rank, "Owner Server")
+        with self.assertRaises(Problem):
+            await econ_cog.setbal.callback(
+                econ_cog, _make_ctx(guild_owner), bot_member, "set", 500
+            )
+
+        sb1 = _make_ctx(guild_owner)
+        await econ_cog.setbal.callback(econ_cog, sb1, member_b, "set", 1000)
+        self.assertEqual(
+            (await self.bot.db.get(UserEconomy, guild.id, member_b.id)).balance, 1000
+        )
+        sb2 = _make_ctx(guild_owner)
+        await econ_cog.setbal.callback(econ_cog, sb2, member_b, "add", 250)
+        self.assertEqual(
+            (await self.bot.db.get(UserEconomy, guild.id, member_b.id)).balance, 1250
+        )
+        sb3 = _make_ctx(guild_owner)
+        await econ_cog.setbal.callback(econ_cog, sb3, member_b, "remove", 5000)
+        self.assertEqual(
+            (await self.bot.db.get(UserEconomy, guild.id, member_b.id)).balance, 0
+        )
+        self.assertIn("-1,250", sb3.send.await_args.kwargs["embed"].description)
+
+        # 3. Giveaway multi-template presets: pre-seeded, switch, save custom, delete, autocomplete & /gcreate
+        init_cfg = await self.bot.db.config(guild.id)
+        self.assertTrue(
+            {"default", "nitro", "mooncoin"}.issubset(init_cfg.giveaway_presets)
+        )
+
+        gc_ctx = _make_ctx(guild_owner)
+        await gw_cog.gconfig.callback(gw_cog, gc_ctx)
+        gc_view = gc_ctx.send.await_args.kwargs["view"]
+        preset_select = next(
+            c for c in gc_view.children if isinstance(c, discord.ui.Select)
+        )
+
+        def _make_gc_inter(user: discord.Member) -> MagicMock:
+            inter = MagicMock(spec=discord.Interaction)
+            inter.client = self.bot
+            inter.guild = guild
+            inter.user = user
+            inter.message = gc_view.message
+            inter.response.is_done.return_value = False
+            inter.response.send_modal = AsyncMock()
+            inter.response.edit_message = AsyncMock()
+            inter.edit_original_response = AsyncMock()
+            return inter
+
+        # Switch to built-in "nitro" preset
+        preset_select._values = ["nitro"]
+        sw_inter = _make_gc_inter(guild_owner)
+        await preset_select.callback(sw_inter)
+        self.assertEqual(
+            (await self.bot.db.config(guild.id)).active_giveaway_preset, "nitro"
+        )
+        self.assertEqual(
+            sw_inter.response.edit_message.await_args.kwargs["embed"].color,
+            discord.Color(0xFF73FA),
+        )
+
+        # Save custom preset "vip" via modal
+        save_btn = next(
+            c for c in gc_view.children if getattr(c, "action", None) == "save_preset"
+        )
+        sp_inter = _make_gc_inter(guild_owner)
+        await save_btn.callback(sp_inter)
+        preset_modal = sp_inter.response.send_modal.await_args.args[0]
+        self.assertIsInstance(preset_modal, gw_mod.GConfigSavePresetModal)
+        preset_modal.name_input._value = "vip"
+        sp_sub = _make_gc_inter(guild_owner)
+        await preset_modal.on_submit(sp_sub)
+        self.assertIn("vip", (await self.bot.db.config(guild.id)).giveaway_presets)
+
+        # Autocomplete lists saved presets including vip & nitro
+        ac_inter = MagicMock(spec=discord.Interaction)
+        ac_inter.guild = guild
+        choices = await gw_cog.gcreate_template_autocomplete(ac_inter, "")
+        self.assertIn("vip", [c.value for c in choices])
+        self.assertIn("nitro", [c.value for c in choices])
+
+        # /gcreate with explicit template="nitro" renders Nitro preset and stores template_name
+        posted_gw = MagicMock()
+        posted_gw.id = 77999
+        posted_gw.edit = AsyncMock()
+        posted_gw.delete = AsyncMock()
+        posted_gw.add_reaction = AsyncMock()
+        with patch.object(
+            discord.TextChannel, "send", AsyncMock(return_value=posted_gw)
+        ) as mock_gw_send:
+            await gw_cog.gcreate.callback(
+                gw_cog,
+                _make_ctx(guild_owner),
+                "Nitro Classic",
+                "10m",
+                template="nitro",
+            )
+            self.assertEqual(
+                mock_gw_send.await_args.kwargs["embed"].color, discord.Color(0xFF73FA)
+            )
+            self.assertIn(
+                "NITRO BOOST GIVEAWAY", mock_gw_send.await_args.kwargs["content"]
+            )
+        saved_gw = await self.bot.db.find(GiveawayData, guild.id, 77999)
+        self.assertEqual(saved_gw.template_name, "nitro")
+
+        # Delete custom preset "vip" succeeds; deleting "default" is blocked
+        del_btn = next(
+            c for c in gc_view.children if getattr(c, "action", None) == "delete_preset"
+        )
+        await del_btn.callback(_make_gc_inter(guild_owner))
+        self.assertNotIn("vip", (await self.bot.db.config(guild.id)).giveaway_presets)
+        with self.assertRaises(Problem):
+            await gc_view.handle_action(_make_gc_inter(guild_owner), "delete_preset")
+
+        # 4. Moderation Suite: hierarchy guards, DM + Security Log, ban/unban/mute/unmute/kick/warn/warnings/clearwarns/purge
+        await self.bot.db.configure(guild.id, logs=201)
+
+        # Regular member without permissions is rejected
+        with self.assertRaises(Problem):
+            await mod_cog.ban.callback(mod_cog, _make_ctx(member_a), member_b)
+
+        # Moderator cannot punish guild owner, bot, self, or equal/higher role
+        mod_member = MagicMock(spec=discord.Member)
+        mod_member.id = 601
+        mod_member.mention = "<@601>"
+        mod_member.guild = guild
+        mod_member.top_role = guild.get_role(102)
+        mod_member.guild_permissions = discord.Permissions(
+            ban_members=True,
+            kick_members=True,
+            moderate_members=True,
+            manage_messages=True,
+        )
+        for blocked_target in (mod_member, bot_member, guild_owner, member_b):
+            with self.assertRaises(Problem):
+                await mod_cog.kick.callback(
+                    mod_cog, _make_ctx(mod_member), blocked_target
+                )
+
+        # Ban & Unban with DM before ban + Security Log
+        with (
+            patch.object(discord.Member, "send", AsyncMock()) as mock_dm,
+            patch.object(discord.Guild, "ban", AsyncMock()) as mock_ban,
+            patch.object(discord.TextChannel, "send", AsyncMock()) as mock_log,
+        ):
+            ban_ctx = _make_ctx(guild_owner)
+            await mod_cog.ban.callback(
+                mod_cog, ban_ctx, member_b, reason="Spam link", delete_days=3
+            )
+            mock_dm.assert_awaited_once()
+            mock_ban.assert_awaited_once()
+            self.assertEqual(
+                mock_ban.await_args.kwargs["delete_message_seconds"], 3 * 86400
+            )
+            mock_log.assert_awaited_once()
+
+        with (
+            patch.object(discord.Guild, "unban", AsyncMock()) as mock_unban,
+            patch.object(discord.TextChannel, "send", AsyncMock()),
+        ):
+            await mod_cog.unban.callback(
+                mod_cog,
+                _make_ctx(guild_owner),
+                str(member_b.id),
+                reason="Đã kháng nghị",
+            )
+            mock_unban.assert_awaited_once()
+
+        # Mute (>28d rejected), valid mute & unmute
+        with self.assertRaises(Problem):
+            await mod_cog.mute.callback(
+                mod_cog, _make_ctx(guild_owner), member_b, "30d", reason="Quá hạn"
+            )
+        with (
+            patch.object(discord.Member, "send", AsyncMock()),
+            patch.object(discord.Member, "timeout", AsyncMock()) as mock_timeout,
+            patch.object(discord.TextChannel, "send", AsyncMock()),
+        ):
+            await mod_cog.mute.callback(
+                mod_cog, _make_ctx(guild_owner), member_b, "15m", reason="Spam chat"
+            )
+            mock_timeout.assert_awaited_once()
+            self.assertEqual(mock_timeout.await_args.args[0], timedelta(minutes=15))
+
+        with (
+            patch.object(discord.Member, "is_timed_out", return_value=True),
+            patch.object(discord.Member, "timeout", AsyncMock()) as mock_unmute,
+            patch.object(discord.TextChannel, "send", AsyncMock()),
+        ):
+            await mod_cog.unmute.callback(
+                mod_cog, _make_ctx(guild_owner), member_b, reason="Hết phạt"
+            )
+            mock_unmute.assert_awaited_once()
+            self.assertIsNone(mock_unmute.await_args.args[0])
+
+        # Kick
+        with (
+            patch.object(discord.Member, "send", AsyncMock()),
+            patch.object(discord.Member, "kick", AsyncMock()) as mock_kick,
+            patch.object(discord.TextChannel, "send", AsyncMock()),
+        ):
+            await mod_cog.kick.callback(
+                mod_cog, _make_ctx(guild_owner), member_b, reason="Quấy rối"
+            )
+            mock_kick.assert_awaited_once()
+
+        # Warn -> Warnings -> Clearwarns persistence
+        with (
+            patch.object(discord.Member, "send", AsyncMock()),
+            patch.object(discord.TextChannel, "send", AsyncMock()),
+        ):
+            await mod_cog.warn.callback(
+                mod_cog,
+                _make_ctx(guild_owner),
+                member_b,
+                reason="Ngôn từ không phù hợp",
+            )
+        w_rec = await self.bot.db.find(UserWarningsRecord, guild.id, member_b.id)
+        self.assertIsNotNone(w_rec)
+        self.assertEqual(len(w_rec.warnings), 1)
+
+        warns_ctx = _make_ctx(guild_owner)
+        await mod_cog.warnings.callback(mod_cog, warns_ctx, member_b)
+        self.assertIn(
+            "Ngôn từ không phù hợp",
+            warns_ctx.send.await_args.kwargs["embed"].description,
+        )
+
+        with patch.object(discord.TextChannel, "send", AsyncMock()):
+            await mod_cog.clearwarns.callback(mod_cog, _make_ctx(guild_owner), member_b)
+        self.assertIsNone(
+            await self.bot.db.find(UserWarningsRecord, guild.id, member_b.id)
+        )
+
+        # Purge (filtered by user + range check)
+        with self.assertRaises(Problem):
+            await mod_cog.purge.callback(mod_cog, _make_ctx(guild_owner), 101)
+        with (
+            patch.object(
+                discord.TextChannel,
+                "purge",
+                AsyncMock(return_value=[object(), object(), object()]),
+            ) as mock_purge,
+            patch.object(discord.TextChannel, "send", AsyncMock()) as mock_ch_send,
+        ):
+            await mod_cog.purge.callback(mod_cog, _make_ctx(guild_owner), 5, member_b)
+            mock_purge.assert_awaited_once()
+            self.assertGreaterEqual(mock_ch_send.await_count, 1)
+
+        # 5. /help visibility & compact badges
+        owner_vis = await help_cog._visible_commands(guild_owner)
+        self.assertEqual(owner_vis["setbal"].badge, "[Owner Server]")
+        self.assertIn("afk", await help_cog._visible_commands(member_a))
+        self.assertNotIn("ban", await help_cog._visible_commands(member_a))
+        self.assertIn("ban", await help_cog._visible_commands(mod_member))
+        self.assertIn("purge", await help_cog._visible_commands(mod_member))

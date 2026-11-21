@@ -111,6 +111,13 @@ CORE_CATEGORIES: tuple[CategorySpec, ...] = (
         passive_key="help.cat.antiscam.passive",
     ),
     CategorySpec(
+        key="moderation",
+        label_key="help.cat.moderation.label",
+        desc_key="help.cat.moderation.desc",
+        cogs=("Moderation",),
+        tone=Tone.DANGER,
+    ),
+    CategorySpec(
         key="giveaway",
         label_key="help.cat.giveaway.label",
         desc_key="help.cat.giveaway.desc",
@@ -395,9 +402,13 @@ async def can_view_command(
     if info.rank == "EVENT_MANAGER":
         return await check_event_manager(bot, member.guild, member)
     if info.rank == "ADMIN":
-        return (
-            await check_bot_owner(bot, member) or member.guild_permissions.administrator
-        )
+        if await check_guild_owner(bot, member.guild, member):
+            return True
+        if member.guild_permissions.administrator:
+            return True
+        if info.default_permissions is not None and info.default_permissions.value != 0:
+            return member.guild_permissions.is_superset(info.default_permissions)
+        return False
     return True
 
 

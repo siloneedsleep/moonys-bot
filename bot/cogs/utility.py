@@ -1,21 +1,227 @@
 from __future__ import annotations
 
+import time
+from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 import discord
+from discord import app_commands
 from discord.ext import commands
 
-from bot.database.models import LockdownSnapshot
-from bot.utils.checks import MoonCog, guild_of, hybrid
-from bot.utils.discord_io import api
+from bot.database.models import LockdownSnapshot, UserAFKData
+from bot.utils.checks import MoonCog, guild_of, hybrid, member_of
+from bot.utils.discord_io import api, respond
 from bot.utils.embed_factory import EmbedFactory, Tone
 from bot.utils.i18n import guild_lang, t
 
 if TYPE_CHECKING:
     from bot.main import Moonys
 
+AFK_PREFIX = "[AFK] "
+AFK_MENTION_COOLDOWN = 10.0
+AFK_MAX_MENTIONS = 10
+AFK_DEFAULT_REASON = "Đang bận việc cá nhân"
+
+
+def _can_edit_nickname(member: discord.Member) -> bool:
+    guild = member.guild
+    me = guild.me
+    if me is None or not me.guild_permissions.manage_nicknames:
+        return False
+    if member.id == guild.owner_id or member.id == me.id:
+        return False
+    return member.top_role < me.top_role
+
+
+async def _try_set_afk_nick(member: discord.Member, *, enable: bool) -> None:
+    if not _can_edit_nickname(member):
+        return
+    current = member.display_name
+    if enable:
+        if current.startswith(AFK_PREFIX):
+            return
+        updated = f"{AFK_PREFIX}{current}"
+        if len(updated) > 32:
+            return
+        target_nick: str | None = updated
+    else:
+        if not current.startswith(AFK_PREFIX):
+            return
+        stripped = current[len(AFK_PREFIX) :].strip()
+        target_nick = stripped if stripped and stripped != member.name else None
+    try:
+        await member.edit(nick=target_nick, reason="Moonys BOT • Trạng thái AFK")
+    except (discord.Forbidden, discord.HTTPException):
+        pass
+
 
 class Utility(MoonCog):
+    def __init__(self, bot: Moonys) -> None:
+        super().__init__(bot)
+        self._afk_reply_cooldown: dict[tuple[int, int], float] = {}
+
+    async def _is_afk_invocation(self, message: discord.Message) -> bool:
+        prefixes = await self.bot.get_prefix(message)
+        prefix_list = (prefixes,) if isinstance(prefixes, str) else tuple(prefixes)
+        for prefix in prefix_list:
+            if not prefix or not message.content.startswith(prefix):
+                continue
+            remainder = message.content[len(prefix) :].lstrip().lower()
+            if remainder == "afk" or remainder.startswith("afk "):
+                return True
+        return False
+
+    @hybrid(name="afk")
+    @app_commands.describe(
+        reason="Lý do AFK (bỏ trống sẽ mặc định 'Đang bận việc cá nhân')"
+    )
+    async def afk(
+        self,
+        ctx: commands.Context[Any],
+        *,
+        reason: str = AFK_DEFAULT_REASON,
+    ) -> None:
+        """Đặt trạng thái AFK, tự gắn [AFK] ở biệt danh và ghi lại các lượt tag khi vắng mặt."""
+        guild = guild_of(ctx)
+        member = member_of(ctx)
+        lang = await guild_lang(self.bot, guild.id)
+        clean_reason = reason.strip()[:200] or t(lang, "afk.default_reason")
+        now_ts = int(time.time())
+        record = UserAFKData(
+            guild_id=guild.id,
+            id=member.id,
+            user_id=member.id,
+            reason=clean_reason,
+            since_ts=now_ts,
+            mentions=[],
+        )
+        await self.bot.db.save(record)
+        await _try_set_afk_nick(member, enable=True)
+        await respond(
+            ctx,
+            t(lang, "afk.set_title"),
+            t(
+                lang,
+                "afk.set_body",
+                user=member.mention,
+                reason=clean_reason,
+                since=now_ts,
+            ),
+            Tone.BRAND,
+            lang=lang,
+        )
+
+    @commands.Cog.listener()
+    async def on_message(self, message: discord.Message) -> None:
+        if message.author.bot or message.guild is None:
+            return
+        guild = message.guild
+        lang = await guild_lang(self.bot, guild.id)
+
+        if not await self._is_afk_invocation(message):
+            own_afk = await self.bot.db.find(UserAFKData, guild.id, message.author.id)
+            if own_afk is not None:
+                await self.bot.db.delete(own_afk)
+                if isinstance(message.author, discord.Member):
+                    await _try_set_afk_nick(message.author, enable=False)
+                mention_lines: list[str] = []
+                for item in own_afk.mentions[-5:]:
+                    author_id = item.get("author_id", 0)
+                    channel_id = item.get("channel_id", 0)
+                    jump_url = str(item.get("jump_url", ""))
+                    snippet = str(item.get("snippet", "")).strip() or "…"
+                    ts = int(item.get("ts", 0))
+                    link = (
+                        f"[<#{channel_id}>]({jump_url})"
+                        if jump_url
+                        else f"<#{channel_id}>"
+                    )
+                    mention_lines.append(
+                        f"• <@{author_id}> tại {link} (<t:{ts}:R>): {snippet}"
+                    )
+                mentions_block = (
+                    t(
+                        lang,
+                        "afk.back_mentions",
+                        count=len(own_afk.mentions),
+                        items="\n".join(mention_lines),
+                    )
+                    if mention_lines
+                    else t(lang, "afk.back_no_mentions")
+                )
+                embed = EmbedFactory.build(
+                    t(lang, "afk.back_title"),
+                    t(
+                        lang,
+                        "afk.back_body",
+                        user=message.author.mention,
+                        since=own_afk.since_ts,
+                        mentions=mentions_block,
+                    ),
+                    Tone.SUCCESS,
+                    lang=lang,
+                )
+                try:
+                    await message.channel.send(
+                        embed=embed,
+                        delete_after=10,
+                        allowed_mentions=discord.AllowedMentions(users=True),
+                    )
+                except (discord.Forbidden, discord.HTTPException):
+                    pass
+
+        seen: set[int] = set()
+        now_mono = monotonic()
+        now_ts = int(time.time())
+        for target in message.mentions:
+            if target.bot or target.id == message.author.id or target.id in seen:
+                continue
+            seen.add(target.id)
+            target_afk = await self.bot.db.find(UserAFKData, guild.id, target.id)
+            if target_afk is None:
+                continue
+
+            snippet = (message.clean_content or "").replace("\n", " ").strip()[:80]
+            target_afk.mentions.append(
+                {
+                    "author_id": message.author.id,
+                    "channel_id": message.channel.id,
+                    "jump_url": message.jump_url,
+                    "snippet": snippet or "(đính kèm / trống)",
+                    "ts": now_ts,
+                }
+            )
+            if len(target_afk.mentions) > AFK_MAX_MENTIONS:
+                target_afk.mentions = target_afk.mentions[-AFK_MAX_MENTIONS:]
+            await self.bot.db.save(target_afk)
+
+            cooldown_key = (guild.id, target.id)
+            last_sent = self._afk_reply_cooldown.get(cooldown_key, 0.0)
+            if now_mono - last_sent < AFK_MENTION_COOLDOWN:
+                continue
+            self._afk_reply_cooldown[cooldown_key] = now_mono
+
+            notice = EmbedFactory.build(
+                t(lang, "afk.mention_title", name=target.display_name),
+                t(
+                    lang,
+                    "afk.mention_body",
+                    name=target.display_name,
+                    reason=target_afk.reason,
+                    since=target_afk.since_ts,
+                ),
+                Tone.WARN,
+                lang=lang,
+            )
+            try:
+                await message.reply(
+                    embed=notice,
+                    mention_author=False,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+            except (discord.Forbidden, discord.HTTPException):
+                pass
+
     @hybrid(name="serverinfo", aliases=["si", "sv", "server", "svinfo"])
     async def serverinfo(self, ctx: commands.Context[Any]) -> None:
         """Xem thông tin chi tiết về máy chủ hiện tại."""

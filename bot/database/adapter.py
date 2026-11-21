@@ -16,7 +16,13 @@ from pymongo import DESCENDING
 from pymongo.errors import ServerSelectionTimeoutError
 
 from bot.config import Settings
-from bot.database.models import BotPresenceConfig, GreeterConfig, GuildConfig, Record
+from bot.database.models import (
+    BotPresenceConfig,
+    GiveawayTemplateConfig,
+    GreeterConfig,
+    GuildConfig,
+    Record,
+)
 from bot.utils.i18n import normalize_lang
 
 R = TypeVar("R", bound=Record)
@@ -108,6 +114,18 @@ class Repository(ABC):
                     value = list(dict.fromkeys(int(uid) for uid in value))
                 elif name == "greeter" and isinstance(value, dict):
                     value = GreeterConfig(**value)
+                elif name == "giveaway_presets" and isinstance(value, dict):
+                    value = {
+                        str(k).strip().lower(): (
+                            v
+                            if isinstance(v, GiveawayTemplateConfig)
+                            else GiveawayTemplateConfig(**v)
+                        )
+                        for k, v in value.items()
+                        if str(k).strip()
+                    }
+                elif name == "active_giveaway_preset":
+                    value = str(value or "default").strip().lower()
                 setattr(config, name, value)
             await tx.put(config)
             return config
