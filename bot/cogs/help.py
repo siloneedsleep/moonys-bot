@@ -142,7 +142,7 @@ CORE_CATEGORIES: tuple[CategorySpec, ...] = (
         key="admin",
         label_key="help.cat.admin.label",
         desc_key="help.cat.admin.desc",
-        cogs=("Setup", "Admin", "Owner"),
+        cogs=("Setup", "Admin", "Owner", "Greeter"),
         tone=Tone.WARN,
         admin_only=True,
     ),

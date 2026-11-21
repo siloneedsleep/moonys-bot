@@ -9,6 +9,7 @@ from bot.cogs.antiscam import Antiscam
 from bot.cogs.giveaway import validate_emoji, validate_image_url
 from bot.cogs.quarantine import configure_room, validate_role
 from bot.database.models import GuildConfig, LockdownSnapshot
+from bot.ui.greeter_v2 import GreeterPanelView
 from bot.ui.views import MoonModal
 from bot.utils.checks import guild_of, require_guild_owner
 from bot.utils.discord_io import Problem, api, failure
@@ -130,6 +131,14 @@ class SetupButton(discord.ui.Button):
             await api(
                 "Mở cài đặt giao diện Giveaway",
                 interaction.response.send_modal(GiveawayThemeModal(self.view, config)),
+            )
+        elif self.action == "welcome_panel":
+            guild = guild_of(interaction)
+            config = await self.view.bot.db.config(guild.id)
+            panel = GreeterPanelView(self.view.bot, guild, interaction.user.id, config)
+            await api(
+                "Mở bảng cấu hình Chào mừng & Tạm biệt",
+                interaction.response.send_message(view=panel, ephemeral=True),
             )
         elif self.action == "refresh":
             await self.view.refresh(interaction)
@@ -291,6 +300,11 @@ class SetupView(discord.ui.LayoutView):
                     "giveaway_theme",
                     t(lang, "setup.btn.giveaway_theme"),
                     style=discord.ButtonStyle.secondary,
+                ),
+                SetupButton(
+                    "welcome_panel",
+                    t(lang, "setup.btn.welcome_panel"),
+                    style=discord.ButtonStyle.primary,
                 ),
             )
         )

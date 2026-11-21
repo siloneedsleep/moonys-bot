@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import unittest
 from collections.abc import AsyncIterator
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
@@ -162,13 +163,14 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_command_inventory_and_setup_payloads(self) -> None:
-        self.assertEqual(len(self.bot.cogs), 11)
-        self.assertEqual(len(self.bot.tree.get_commands()), 38)
+        self.assertEqual(len(self.bot.cogs), 12)
+        self.assertEqual(len(self.bot.tree.get_commands()), 39)
         self.assertIsNone(self.bot.help_command)
         self.assertIn("bot.cogs.help", self.bot.extensions)
         self.assertIn("bot.cogs.admin", self.bot.extensions)
         self.assertIn("bot.cogs.owner", self.bot.extensions)
         self.assertIn("bot.cogs.utility", self.bot.extensions)
+        self.assertIn("bot.cogs.greeter", self.bot.extensions)
         panel = self.bot.tree.get_command("setup")
         self.assertIsNone(self.bot.get_command("setup"))
         self.assertEqual(
@@ -3410,14 +3412,14 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         # 1. Default target guild is 1516046884609720350 and in-memory tree stays intact
         self.assertEqual(DEFAULT_TARGET_GUILD_ID, 1516046884609720350)
         self.assertEqual(self.bot.settings.target_guild_id, 1516046884609720350)
-        self.assertEqual(len(self.bot.tree.get_commands()), 38)
+        self.assertEqual(len(self.bot.tree.get_commands()), 39)
         self.assertEqual(
             len(
                 self.bot.tree.get_commands(
                     guild=discord.Object(id=DEFAULT_TARGET_GUILD_ID)
                 )
             ),
-            38,
+            39,
         )
 
         # 2. sync_target_guild copies global -> guild, syncs guild, clears global via HTTP without wiping self.tree
@@ -3435,13 +3437,13 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         ):
             target_id, synced = await self.bot.sync_target_guild()
             self.assertEqual(target_id, 1516046884609720350)
-            self.assertEqual(len(synced), 38)
+            self.assertEqual(len(synced), 39)
             mock_sync.assert_awaited_once_with(
                 guild=discord.Object(id=1516046884609720350)
             )
             mock_clear_global.assert_awaited_once_with(999888777, [])
             # In-memory global command tree MUST NOT be wiped
-            self.assertEqual(len(self.bot.tree.get_commands()), 38)
+            self.assertEqual(len(self.bot.tree.get_commands()), 39)
 
         # 3. /sync & !sync reject regular members and Guild Owners (Owner BOT only)
         def _make_ctx(author: discord.Member) -> MagicMock:
@@ -3476,9 +3478,9 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             mock_clear_global.assert_awaited_once_with(999888777, [])
             embed = ok_ctx.send.await_args.kwargs["embed"]
             self.assertIn("Đã đồng bộ lệnh Slash thành công", embed.title)
-            self.assertIn("38", embed.description)
+            self.assertIn("39", embed.description)
             self.assertIn("1516046884609720350", embed.description)
-            self.assertEqual(len(self.bot.tree.get_commands()), 38)
+            self.assertEqual(len(self.bot.tree.get_commands()), 39)
 
         # 5. /help displays sync under [Owner BOT] only for Owner BOT
         self.assertNotIn("sync", await help_cog._visible_commands(guild_owner))
@@ -3926,4 +3928,333 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             (await help_cog._visible_commands(guild_owner))["addrole"].badge,
             "[Owner Server]",
+        )
+
+    async def test_dual_channel_greeter_v2_templates_events_and_setup_shortcut(
+        self,
+    ) -> None:
+        from bot.database.models import GreeterConfig
+        from bot.ui.greeter_v2 import (
+            GreeterActionButton,
+            GreeterChannelSelect,
+            GreeterContentModal,
+            GreeterFooterModal,
+            GreeterPanelView,
+            GreeterRoleSelect,
+            GreeterTabSelect,
+        )
+        from bot.utils.greeter_helper import (
+            build_greeter_payload,
+            parse_color_and_thumbnail,
+            render_greeter_text,
+        )
+
+        guild = self.guild
+        for cid, cname in ((202, "sanh-chinh"), (203, "goodbye")):
+            guild._add_channel(
+                discord.TextChannel(
+                    state=self.bot._connection,
+                    guild=guild,
+                    data={
+                        "id": str(cid),
+                        "type": 0,
+                        "name": cname,
+                        "position": cid - 200,
+                        "permission_overwrites": [],
+                    },
+                )
+            )
+        greeter_cog = self.bot.get_cog("Greeter")
+        help_cog = self.bot.get_cog("Help")
+        guild_owner = guild.get_member(99)
+        member_target = guild.get_member(42)
+        non_owner_admin = guild.get_member(41)
+        bot_member = guild.get_member(500)
+        role_ordinary = guild.get_role(102)
+        role_staff = guild.get_role(103)
+
+        # 1. Template engine safely formats all 8 placeholders without double-substitution
+        sample = MagicMock(spec=discord.Member)
+        sample.id = 42
+        sample.display_name = "Mây {server}"
+        sample.__str__.return_value = "may_moonys"
+        sample.guild = guild
+        sample.created_at = datetime(2024, 1, 1, tzinfo=UTC)
+        sample.joined_at = None
+        rendered = render_greeter_text(
+            "{user}|{username}|{tag}|{user_id}|{server}|{member_count}|{created_relative}|{joined_relative}",
+            sample,
+            guild,
+        )
+        self.assertIn("<@42>", rendered)
+        self.assertIn("Mây {server}", rendered)
+        self.assertIn("may_moonys", rendered)
+        self.assertIn(guild.name, rendered)
+        self.assertIn(f"<t:{int(sample.created_at.timestamp())}:R>", rendered)
+        self.assertIn("Không rõ", rendered)
+
+        sample.joined_at = datetime(2025, 5, 10, tzinfo=UTC)
+        self.assertIn(
+            f"<t:{int(sample.joined_at.timestamp())}:R>",
+            render_greeter_text("{joined_relative}", sample, guild),
+        )
+
+        # Color + thumbnail parser handles combined & single values and rejects garbage
+        self.assertEqual(
+            parse_color_and_thumbnail("#FF8FA3 | server", "#C8B6FF", "user"),
+            ("#FF8FA3", "server"),
+        )
+        self.assertEqual(
+            parse_color_and_thumbnail("none", "#C8B6FF", "user"),
+            ("#C8B6FF", "none"),
+        )
+        with self.assertRaises(Problem):
+            parse_color_and_thumbnail("#ZZZZZZ | invalid", "#C8B6FF", "user")
+
+        # 2. /welcome strictly locked to Owner Server / Owner BOT & has alias greeter
+        welcome_cmd = self.bot.get_command("welcome")
+        self.assertIsNotNone(welcome_cmd)
+        self.assertIn("greeter", welcome_cmd.aliases)
+
+        def _make_interaction(user: discord.Member) -> MagicMock:
+            inter = MagicMock(spec=discord.Interaction)
+            inter.client = self.bot
+            inter.guild = guild
+            inter.channel = guild.get_channel(201)
+            inter.user = user
+            inter.message = MagicMock(spec=discord.Message)
+            inter.message.edit = AsyncMock()
+            inter.response.is_done.return_value = False
+            inter.response.defer = AsyncMock()
+            inter.response.send_message = AsyncMock()
+            inter.response.send_modal = AsyncMock()
+            inter.edit_original_response = AsyncMock(return_value=inter.message)
+            inter.followup.send = AsyncMock()
+            return inter
+
+        def _make_ctx(author: discord.Member, *, with_inter: bool = False) -> MagicMock:
+            ctx = MagicMock(spec=commands.Context)
+            ctx.bot = self.bot
+            ctx.guild = guild
+            ctx.author = author
+            ctx.interaction = _make_interaction(author) if with_inter else None
+            ctx.send = AsyncMock(return_value=MagicMock(spec=discord.Message))
+            return ctx
+
+        for denied in (member_target, non_owner_admin):
+            with self.assertRaises(RankDenied) as err:
+                await greeter_cog.welcome_panel.callback(greeter_cog, _make_ctx(denied))
+            self.assertEqual(err.exception.rank, "Owner Server")
+
+        # 3. Owner opens /welcome (slash) -> Components V2 LayoutView + Container
+        slash_ctx = _make_ctx(guild_owner, with_inter=True)
+        await greeter_cog.welcome_panel.callback(greeter_cog, slash_ctx)
+        panel = slash_ctx.interaction.edit_original_response.await_args.kwargs["view"]
+        self.assertIsInstance(panel, GreeterPanelView)
+        self.assertEqual(panel.tab, "welcome_1")
+        self.assertIsInstance(panel.children[0], discord.ui.Container)
+
+        # Select channel 201 for Welcome 1 -> auto-enables Welcome 1
+        ch_inter = _make_interaction(guild_owner)
+        await panel.set_channel(ch_inter, "welcome_1", 201)
+        panel = ch_inter.edit_original_response.await_args.kwargs["view"]
+        cfg = await self.bot.db.config(guild.id)
+        self.assertTrue(cfg.greeter.welcome_1_enabled)
+        self.assertEqual(cfg.greeter.welcome_1_channel_id, 201)
+
+        # Edit Welcome 1 content, Banner GIF, color & thumbnail via Modal (<= 5 items)
+        edit_inter = _make_interaction(guild_owner)
+        await panel.handle_action(edit_inter, "edit")
+        modal = edit_inter.response.send_modal.await_args.args[0]
+        self.assertIsInstance(modal, GreeterContentModal)
+        self.assertLessEqual(len(modal.children), 5)
+        modal.outside_input._value = "Chào {user} vào **{server}**!"
+        modal.title_input._value = "✨ CHÀO MỪNG {username} ✨"
+        modal.desc_input._value = "Thành viên thứ #{member_count}"
+        modal.banner_input._value = "https://cdn.example.com/welcome.gif"
+        modal.color_thumb_input._value = "#9B5DE5 | server"
+        sub_inter = _make_interaction(guild_owner)
+        await modal.on_submit(sub_inter)
+        panel = sub_inter.edit_original_response.await_args.kwargs["view"]
+
+        # Edit Welcome 1 footer via Footer Modal
+        f_inter = _make_interaction(guild_owner)
+        await panel.handle_action(f_inter, "footer")
+        f_modal = f_inter.response.send_modal.await_args.args[0]
+        self.assertIsInstance(f_modal, GreeterFooterModal)
+        f_modal.footer_input._value = "{server} • Welcome #{member_count}"
+        f_sub = _make_interaction(guild_owner)
+        await f_modal.on_submit(f_sub)
+        panel = f_sub.edit_original_response.await_args.kwargs["view"]
+
+        # Switch to Tab 2 (Welcome 2) -> pick channel 202, keep plain-text default
+        tab_sel = next(
+            c for c in panel.walk_children() if isinstance(c, GreeterTabSelect)
+        )
+        tab_sel._values = ["welcome_2"]
+        t2_inter = _make_interaction(guild_owner)
+        await tab_sel.callback(t2_inter)
+        panel = t2_inter.edit_original_response.await_args.kwargs["view"]
+        self.assertEqual(panel.tab, "welcome_2")
+        self.assertIsNotNone(
+            next(
+                (
+                    c
+                    for c in panel.walk_children()
+                    if isinstance(c, GreeterChannelSelect)
+                ),
+                None,
+            )
+        )
+        ch2_inter = _make_interaction(guild_owner)
+        await panel.set_channel(ch2_inter, "welcome_2", 202)
+        panel = ch2_inter.edit_original_response.await_args.kwargs["view"]
+
+        # Toggle Welcome 2 mode Embed -> Plain Text -> verify toggle works
+        mode_inter = _make_interaction(guild_owner)
+        await panel.handle_action(mode_inter, "mode")
+        panel = mode_inter.edit_original_response.await_args.kwargs["view"]
+        self.assertTrue(
+            (await self.bot.db.config(guild.id)).greeter.welcome_2_use_embed
+        )
+        mode_inter2 = _make_interaction(guild_owner)
+        await panel.handle_action(mode_inter2, "mode")
+        panel = mode_inter2.edit_original_response.await_args.kwargs["view"]
+        self.assertFalse(
+            (await self.bot.db.config(guild.id)).greeter.welcome_2_use_embed
+        )
+
+        # Switch to Tab 3 (Goodbye) -> pick channel 203 & click Test button
+        tab_sel3 = next(
+            c for c in panel.walk_children() if isinstance(c, GreeterTabSelect)
+        )
+        tab_sel3._values = ["goodbye"]
+        t3_inter = _make_interaction(guild_owner)
+        await tab_sel3.callback(t3_inter)
+        panel = t3_inter.edit_original_response.await_args.kwargs["view"]
+        ch3_inter = _make_interaction(guild_owner)
+        await panel.set_channel(ch3_inter, "goodbye", 203)
+        panel = ch3_inter.edit_original_response.await_args.kwargs["view"]
+
+        fake_sent = SimpleNamespace(
+            id=777001, jump_url="https://discord.com/channels/100/203/777001"
+        )
+        with patch.object(
+            discord.TextChannel, "send", AsyncMock(return_value=fake_sent)
+        ) as mock_test_send:
+            test_inter = _make_interaction(guild_owner)
+            await panel.handle_action(test_inter, "test")
+            mock_test_send.assert_awaited_once()
+            self.assertIn("embed", mock_test_send.await_args.kwargs)
+            test_reply = test_inter.response.send_message.await_args.kwargs["embed"]
+            self.assertIn("Test thành công", test_reply.title)
+
+        # Switch to Tab 4 (Auto-Role) -> RoleSelect assigns roles cleanly
+        tab_sel4 = next(
+            c for c in panel.walk_children() if isinstance(c, GreeterTabSelect)
+        )
+        tab_sel4._values = ["autorole"]
+        t4_inter = _make_interaction(guild_owner)
+        await tab_sel4.callback(t4_inter)
+        panel = t4_inter.edit_original_response.await_args.kwargs["view"]
+        self.assertIsNotNone(
+            next(
+                (c for c in panel.walk_children() if isinstance(c, GreeterRoleSelect)),
+                None,
+            )
+        )
+        with patch.object(discord.Role, "is_assignable", return_value=True):
+            ar_inter = _make_interaction(guild_owner)
+            await panel.set_auto_roles(ar_inter, [role_ordinary, role_staff])
+            panel = ar_inter.edit_original_response.await_args.kwargs["view"]
+
+        # Verify DB persistence survives fresh cache reload
+        self.bot.db._config.clear()
+        reloaded = await self.bot.db.config(guild.id)
+        self.assertIsInstance(reloaded.greeter, GreeterConfig)
+        self.assertEqual(reloaded.greeter.welcome_1_channel_id, 201)
+        self.assertEqual(reloaded.greeter.welcome_1_color, "#9B5DE5")
+        self.assertEqual(reloaded.greeter.welcome_1_thumbnail_mode, "server")
+        self.assertEqual(
+            reloaded.greeter.welcome_1_banner_url, "https://cdn.example.com/welcome.gif"
+        )
+        self.assertEqual(reloaded.greeter.welcome_2_channel_id, 202)
+        self.assertFalse(reloaded.greeter.welcome_2_use_embed)
+        self.assertEqual(reloaded.greeter.goodbye_channel_id, 203)
+        self.assertEqual(reloaded.greeter.auto_role_ids, [102, 103])
+
+        # 4. Event listeners: on_member_join (dual welcome + auto-role) & on_member_remove (goodbye); bots skipped
+        sent_by_channel: list[tuple[int, dict[str, Any]]] = []
+
+        async def _capture_send(
+            self_ch: discord.TextChannel, *args: Any, **kwargs: Any
+        ) -> SimpleNamespace:
+            sent_by_channel.append((self_ch.id, kwargs))
+            return SimpleNamespace(
+                id=1, jump_url="https://discord.com/channels/100/1/1"
+            )
+
+        with (
+            patch.object(discord.Role, "is_assignable", return_value=True),
+            patch.object(discord.Member, "add_roles", AsyncMock()) as mock_auto_roles,
+            patch.object(discord.TextChannel, "send", _capture_send),
+        ):
+            # Bot join & leave must be ignored completely
+            await greeter_cog.on_member_join(bot_member)
+            await greeter_cog.on_member_remove(bot_member)
+            mock_auto_roles.assert_not_awaited()
+            self.assertEqual(sent_by_channel, [])
+
+            # Human join triggers auto-roles (only missing role_staff) + Welcome 1 (Embed) + Welcome 2 (Plain Text)
+            await greeter_cog.on_member_join(member_target)
+            mock_auto_roles.assert_awaited_once()
+            self.assertEqual(mock_auto_roles.await_args.args, (role_staff,))
+            self.assertEqual([ch_id for ch_id, _ in sent_by_channel], [201, 202])
+            w1_kwargs = sent_by_channel[0][1]
+            w2_kwargs = sent_by_channel[1][1]
+            self.assertIn("embed", w1_kwargs)
+            self.assertEqual(
+                w1_kwargs["embed"].image.url, "https://cdn.example.com/welcome.gif"
+            )
+            self.assertTrue(w1_kwargs["allowed_mentions"].users)
+            self.assertNotIn("embed", w2_kwargs)
+            self.assertIn(f"<@{member_target.id}>", w2_kwargs["content"])
+
+            # Human leave triggers Goodbye Embed in channel 203
+            sent_by_channel.clear()
+            await greeter_cog.on_member_remove(member_target)
+            self.assertEqual([ch_id for ch_id, _ in sent_by_channel], [203])
+            self.assertIn("embed", sent_by_channel[0][1])
+            self.assertIn(
+                member_target.display_name, sent_by_channel[0][1]["embed"].description
+            )
+
+        # 5. /setup shortcut button opens GreeterPanelView & /help lists /welcome under [Owner Server]
+        setup_view = SetupView(self.bot, guild_owner.id, reloaded, 0)
+        welcome_shortcut = next(
+            c
+            for c in setup_view.walk_children()
+            if getattr(c, "action", None) == "welcome_panel"
+        )
+        sc_inter = _make_interaction(guild_owner)
+        await welcome_shortcut.callback(sc_inter)
+        opened_panel = sc_inter.response.send_message.await_args.kwargs["view"]
+        self.assertIsInstance(opened_panel, GreeterPanelView)
+        self.assertTrue(sc_inter.response.send_message.await_args.kwargs["ephemeral"])
+
+        self.assertNotIn("welcome", await help_cog._visible_commands(member_target))
+        self.assertNotIn("welcome", await help_cog._visible_commands(non_owner_admin))
+        owner_visible = await help_cog._visible_commands(guild_owner)
+        self.assertEqual(owner_visible["welcome"].badge, "[Owner Server]")
+        self.assertIn("greeter", owner_visible["welcome"].aliases)
+        self.assertIsNotNone(
+            build_greeter_payload(reloaded.greeter, "welcome_1", member_target, guild)[
+                1
+            ]
+        )
+        self.assertIsInstance(
+            GreeterActionButton(
+                "toggle", "Test", emoji="🔘", style=discord.ButtonStyle.primary
+            ),
+            discord.ui.Button,
         )

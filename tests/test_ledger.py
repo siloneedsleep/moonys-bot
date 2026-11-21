@@ -319,3 +319,43 @@ class LedgerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(loaded_snap.guild_name, "Fortress")
         self.assertEqual(loaded_snap.roles[0]["name"], "VIP")
         self.assertEqual(loaded_snap.channels[0]["category_name"], "General")
+
+    async def test_greeter_config_persistence_across_restart(self) -> None:
+        from bot.database.models import GreeterConfig
+
+        greeter = GreeterConfig(
+            welcome_1_enabled=True,
+            welcome_1_channel_id=301,
+            welcome_1_use_embed=True,
+            welcome_1_banner_url="https://cdn.example.com/w1.gif",
+            welcome_1_thumbnail_mode="server",
+            welcome_1_footer="{server} • Xin chào!",
+            welcome_2_enabled=True,
+            welcome_2_channel_id=302,
+            welcome_2_use_embed=False,
+            auto_role_ids=[501, 502, 501],
+            goodbye_enabled=True,
+            goodbye_channel_id=303,
+            goodbye_color="#FF8FA3",
+            goodbye_thumbnail_mode="none",
+        )
+        await self.repo.configure(95, greeter=greeter)
+        await self.repo.close()
+        self.repo = await open_repository(self.settings)
+
+        reloaded = await self.repo.config(95)
+        self.assertIsInstance(reloaded.greeter, GreeterConfig)
+        self.assertTrue(reloaded.greeter.welcome_1_enabled)
+        self.assertEqual(reloaded.greeter.welcome_1_channel_id, 301)
+        self.assertEqual(
+            reloaded.greeter.welcome_1_banner_url, "https://cdn.example.com/w1.gif"
+        )
+        self.assertEqual(reloaded.greeter.welcome_1_thumbnail_mode, "server")
+        self.assertEqual(reloaded.greeter.welcome_1_footer, "{server} • Xin chào!")
+        self.assertTrue(reloaded.greeter.welcome_2_enabled)
+        self.assertEqual(reloaded.greeter.welcome_2_channel_id, 302)
+        self.assertFalse(reloaded.greeter.welcome_2_use_embed)
+        self.assertEqual(reloaded.greeter.auto_role_ids, [501, 502])
+        self.assertTrue(reloaded.greeter.goodbye_enabled)
+        self.assertEqual(reloaded.greeter.goodbye_channel_id, 303)
+        self.assertEqual(reloaded.greeter.goodbye_thumbnail_mode, "none")

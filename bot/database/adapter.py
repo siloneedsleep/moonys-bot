@@ -16,7 +16,7 @@ from pymongo import DESCENDING
 from pymongo.errors import ServerSelectionTimeoutError
 
 from bot.config import Settings
-from bot.database.models import BotPresenceConfig, GuildConfig, Record
+from bot.database.models import BotPresenceConfig, GreeterConfig, GuildConfig, Record
 from bot.utils.i18n import normalize_lang
 
 R = TypeVar("R", bound=Record)
@@ -106,6 +106,8 @@ class Repository(ABC):
                     "event_manager_user_ids",
                 ):
                     value = list(dict.fromkeys(int(uid) for uid in value))
+                elif name == "greeter" and isinstance(value, dict):
+                    value = GreeterConfig(**value)
                 setattr(config, name, value)
             await tx.put(config)
             return config

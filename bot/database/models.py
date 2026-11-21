@@ -30,6 +30,86 @@ class GiveawayTemplateConfig:
 
 
 _TEMPLATE_FIELDS = frozenset(f.name for f in fields(GiveawayTemplateConfig))
+_VALID_THUMBNAIL_MODES = frozenset({"user", "server", "none"})
+
+
+@dataclass(slots=True)
+class GreeterConfig:
+    welcome_1_enabled: bool = False
+    welcome_1_channel_id: int | None = None
+    welcome_1_use_embed: bool = True
+    welcome_1_outside_text: str = "Chào mừng {user} đã đến với **{server}**! 🎉"
+    welcome_1_title: str = "✨ CHÀO MỪNG THÀNH VIÊN MỚI ✨"
+    welcome_1_description: str = (
+        "Xin chào {user}, chào mừng bạn đến với **{server}**!\n"
+        "• Bạn là thành viên thứ **#{member_count}** của cộng đồng.\n"
+        "• Đừng quên đọc kỹ nội quy và nhận role trước khi trò chuyện nhé!"
+    )
+    welcome_1_color: str = "#C8B6FF"
+    welcome_1_banner_url: str | None = None
+    welcome_1_thumbnail_mode: str = "user"
+    welcome_1_footer: str = "{server} • Chúc bạn có những phút giây vui vẻ!"
+
+    welcome_2_enabled: bool = False
+    welcome_2_channel_id: int | None = None
+    welcome_2_use_embed: bool = False
+    welcome_2_outside_text: str = (
+        "👋 Mọi người ra chào đón thành viên mới {user} nào! "
+        "(Thành viên thứ **#{member_count}**)"
+    )
+    welcome_2_title: str = "👋 THÀNH VIÊN MỚI GIA NHẬP"
+    welcome_2_description: str = "Chào {user}, mọi người cùng làm quen với bạn mới nhé!"
+    welcome_2_color: str = "#C8B6FF"
+    welcome_2_banner_url: str | None = None
+    welcome_2_thumbnail_mode: str = "user"
+
+    auto_role_ids: list[int] = field(default_factory=list)
+
+    goodbye_enabled: bool = False
+    goodbye_channel_id: int | None = None
+    goodbye_use_embed: bool = True
+    goodbye_outside_text: str = "👋 **{username}** vừa rời khỏi **{server}**."
+    goodbye_title: str = "🍂 TẠM BIỆT THÀNH VIÊN"
+    goodbye_description: str = (
+        "**{username}** (`{user_id}`) đã rời khỏi **{server}**.\n"
+        "• Thời gian gắn bó: {joined_relative}\n"
+        "• Thành viên hiện tại: **{member_count}**"
+    )
+    goodbye_color: str = "#FF8FA3"
+    goodbye_banner_url: str | None = None
+    goodbye_thumbnail_mode: str = "user"
+
+    def __post_init__(self) -> None:
+        self.auto_role_ids = list(dict.fromkeys(int(rid) for rid in self.auto_role_ids))
+        for field_name in (
+            "welcome_1_channel_id",
+            "welcome_2_channel_id",
+            "goodbye_channel_id",
+        ):
+            raw_id = getattr(self, field_name)
+            setattr(self, field_name, int(raw_id) if raw_id else None)
+        for field_name in (
+            "welcome_1_thumbnail_mode",
+            "welcome_2_thumbnail_mode",
+            "goodbye_thumbnail_mode",
+        ):
+            raw_mode = str(getattr(self, field_name) or "user").strip().lower()
+            setattr(
+                self,
+                field_name,
+                raw_mode if raw_mode in _VALID_THUMBNAIL_MODES else "user",
+            )
+        for field_name in (
+            "welcome_1_banner_url",
+            "welcome_2_banner_url",
+            "goodbye_banner_url",
+        ):
+            raw_url = getattr(self, field_name)
+            cleaned = str(raw_url).strip() if raw_url else ""
+            setattr(self, field_name, cleaned or None)
+
+
+_GREETER_FIELDS = frozenset(f.name for f in fields(GreeterConfig))
 
 
 @dataclass(slots=True)
@@ -75,6 +155,7 @@ class GuildConfig(Record):
     giveaway_template: GiveawayTemplateConfig = field(
         default_factory=GiveawayTemplateConfig
     )
+    greeter: GreeterConfig = field(default_factory=GreeterConfig)
 
     def __post_init__(self) -> None:
         self.language = normalize_lang(self.language)
@@ -102,6 +183,13 @@ class GuildConfig(Record):
             self.giveaway_template = GiveawayTemplateConfig(**cleaned)
         elif self.giveaway_template is None:
             self.giveaway_template = GiveawayTemplateConfig()
+        if isinstance(self.greeter, dict):
+            cleaned_greeter = {
+                k: v for k, v in self.greeter.items() if k in _GREETER_FIELDS
+            }
+            self.greeter = GreeterConfig(**cleaned_greeter)
+        elif self.greeter is None:
+            self.greeter = GreeterConfig()
 
 
 @dataclass(slots=True)
