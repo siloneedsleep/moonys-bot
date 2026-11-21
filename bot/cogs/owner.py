@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from time import monotonic
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import discord
 from discord import app_commands
@@ -25,8 +25,10 @@ from bot.ui.presence_v2 import (
     render_presence_preview,
     validate_stream_url,
 )
-from bot.utils.checks import MoonCog, is_bot_owner, require_bot_owner
-from bot.utils.discord_io import api, lang_of
+from bot.utils.checks import MoonCog, hybrid, is_bot_owner, require_bot_owner
+from bot.utils.discord_io import acknowledge, api, lang_of, respond
+from bot.utils.embed_factory import Tone
+from bot.utils.i18n import t
 
 if TYPE_CHECKING:
     from bot.main import Moonys
@@ -169,6 +171,36 @@ class Owner(MoonCog):
             interaction.edit_original_response(view=view),
         )
         view.message = sent
+
+    @hybrid(name="sync")
+    @app_commands.default_permissions(administrator=True)
+    @is_bot_owner()
+    async def sync(self, ctx: commands.Context[Any]) -> None:
+        """Đồng bộ toàn bộ lệnh Slash về server đích và dọn lệnh Global cũ."""
+        await require_bot_owner(self.bot, ctx.author)
+        lang = await lang_of(ctx)
+        await acknowledge(ctx, private=True)
+        target_guild_id, synced = await api(
+            "Đồng bộ lệnh Slash về server đích", self.bot.sync_target_guild()
+        )
+        global_note = t(
+            lang,
+            "sync.global_cleared" if self.bot.application_id else "sync.global_skipped",
+        )
+        await respond(
+            ctx,
+            t(lang, "sync.done_title"),
+            t(
+                lang,
+                "sync.done_body",
+                count=len(synced),
+                guild_id=target_guild_id,
+                global_note=global_note,
+            ),
+            Tone.SUCCESS,
+            private=True,
+            lang=lang,
+        )
 
 
 async def setup(bot: Moonys) -> None:

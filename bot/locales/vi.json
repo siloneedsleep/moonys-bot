@@ -689,6 +689,12 @@
   "help.cmd.home": "Xem thông tin hoặc nâng cấp bậc nhà chung của cặp đôi.",
   "help.cmd.divorce": "Xem mức chia tài sản và xác nhận ly hôn.",
   "help.cmd.presence": "Mở bảng điều khiển Trạng thái, Bong bóng Note & Stream của Moonys BOT.",
+  "help.cmd.sync": "Đồng bộ toàn bộ lệnh Slash về server đích và dọn lệnh Global cũ.",
+
+  "sync.done_title": "✅ Đã đồng bộ lệnh Slash thành công",
+  "sync.done_body": "Đã đồng bộ **{count}** lệnh Slash cho server đích `{guild_id}`.\n{global_note}",
+  "sync.global_cleared": "• **Lệnh Global cũ:** Đã dọn sạch qua Discord HTTP (bảo toàn cây lệnh trong bộ nhớ).",
+  "sync.global_skipped": "• **Lệnh Global cũ:** Chưa có `application_id` để dọn Global.",
 
   "presence.status.online": "🟢 Trực tuyến",
   "presence.status.idle": "🌙 Chờ (Idle)",

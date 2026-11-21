@@ -30,7 +30,7 @@ from bot.cogs.giveaway import (
 )
 from bot.cogs.help import discover_commands
 from bot.cogs.owner import render_activity_text, validate_stream_url
-from bot.config import Settings
+from bot.config import DEFAULT_TARGET_GUILD_ID, Settings
 from bot.database.models import (
     Appeal,
     Case,
@@ -104,9 +104,11 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.bot = Moonys(Settings("offline", "!", "", "test", Path(":memory:"), None))
         await self.bot.__aenter__()
         self.addAsyncCleanup(self.bot.__aexit__, None, None, None)
-        with patch.object(self.bot.tree, "sync", AsyncMock()) as sync:
+        with patch.object(self.bot.tree, "sync", AsyncMock(return_value=[])) as sync:
             await self.bot.setup_hook()
-            sync.assert_awaited_once_with(guild=None)
+            sync.assert_awaited_once_with(
+                guild=discord.Object(id=DEFAULT_TARGET_GUILD_ID)
+            )
         self.bot._connection.user = discord.ClientUser(
             state=self.bot._connection, data=user_data(500)
         )
@@ -161,7 +163,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_command_inventory_and_setup_payloads(self) -> None:
         self.assertEqual(len(self.bot.cogs), 10)
-        self.assertEqual(len(self.bot.tree.get_commands()), 32)
+        self.assertEqual(len(self.bot.tree.get_commands()), 33)
         self.assertIsNone(self.bot.help_command)
         self.assertIn("bot.cogs.help", self.bot.extensions)
         self.assertIn("bot.cogs.admin", self.bot.extensions)
@@ -198,6 +200,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             "glist",
             "help",
             "language",
+            "sync",
         ):
             self.assertIsNotNone(self.bot.get_command(name))
             self.assertIsNotNone(self.bot.tree.get_command(name))
@@ -3239,4 +3242,99 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             (await help_cog._visible_commands(guild_owner))["embed"].badge,
             "[Owner Server]",
+        )
+
+    async def test_guild_locked_slash_sync_and_owner_sync_command(self) -> None:
+        guild = self.guild
+        owner_cog = self.bot.get_cog("Owner")
+        help_cog = self.bot.get_cog("Help")
+        guild_owner = guild.get_member(99)
+        member_regular = guild.get_member(41)
+
+        self.bot.settings = Settings(
+            "offline", "!", "", "test", Path(":memory:"), None, owner_id=777
+        )
+        bot_owner = MagicMock(spec=discord.Member)
+        bot_owner.id = 777
+        bot_owner.guild = guild
+        bot_owner.guild_permissions = discord.Permissions.none()
+
+        # 1. Default target guild is 1516046884609720350 and in-memory tree stays intact
+        self.assertEqual(DEFAULT_TARGET_GUILD_ID, 1516046884609720350)
+        self.assertEqual(self.bot.settings.target_guild_id, 1516046884609720350)
+        self.assertEqual(len(self.bot.tree.get_commands()), 33)
+        self.assertEqual(
+            len(
+                self.bot.tree.get_commands(
+                    guild=discord.Object(id=DEFAULT_TARGET_GUILD_ID)
+                )
+            ),
+            33,
+        )
+
+        # 2. sync_target_guild copies global -> guild, syncs guild, clears global via HTTP without wiping self.tree
+        fake_synced = [
+            SimpleNamespace(name=c.name) for c in self.bot.tree.get_commands()
+        ]
+        with (
+            patch.object(Moonys, "application_id", property(lambda _: 999888777)),
+            patch.object(
+                self.bot.tree, "sync", AsyncMock(return_value=fake_synced)
+            ) as mock_sync,
+            patch.object(
+                self.bot.http, "bulk_upsert_global_commands", AsyncMock(return_value=[])
+            ) as mock_clear_global,
+        ):
+            target_id, synced = await self.bot.sync_target_guild()
+            self.assertEqual(target_id, 1516046884609720350)
+            self.assertEqual(len(synced), 33)
+            mock_sync.assert_awaited_once_with(
+                guild=discord.Object(id=1516046884609720350)
+            )
+            mock_clear_global.assert_awaited_once_with(999888777, [])
+            # In-memory global command tree MUST NOT be wiped
+            self.assertEqual(len(self.bot.tree.get_commands()), 33)
+
+        # 3. /sync & !sync reject regular members and Guild Owners (Owner BOT only)
+        def _make_ctx(author: discord.Member) -> MagicMock:
+            ctx = MagicMock(spec=commands.Context)
+            ctx.bot = self.bot
+            ctx.guild = guild
+            ctx.author = author
+            ctx.interaction = None
+            ctx.send = AsyncMock()
+            return ctx
+
+        for denied in (member_regular, guild_owner):
+            with self.assertRaises(RankDenied) as err:
+                await owner_cog.sync.callback(owner_cog, _make_ctx(denied))
+            self.assertEqual(err.exception.rank, "Owner BOT")
+
+        # 4. Owner BOT runs /sync -> syncs guild 1516046884609720350, clears global via HTTP, replies with Vietnamese Embed
+        with (
+            patch.object(Moonys, "application_id", property(lambda _: 999888777)),
+            patch.object(
+                self.bot.tree, "sync", AsyncMock(return_value=fake_synced)
+            ) as mock_sync,
+            patch.object(
+                self.bot.http, "bulk_upsert_global_commands", AsyncMock(return_value=[])
+            ) as mock_clear_global,
+        ):
+            ok_ctx = _make_ctx(bot_owner)
+            await owner_cog.sync.callback(owner_cog, ok_ctx)
+            mock_sync.assert_awaited_once_with(
+                guild=discord.Object(id=1516046884609720350)
+            )
+            mock_clear_global.assert_awaited_once_with(999888777, [])
+            embed = ok_ctx.send.await_args.kwargs["embed"]
+            self.assertIn("Đã đồng bộ lệnh Slash thành công", embed.title)
+            self.assertIn("33", embed.description)
+            self.assertIn("1516046884609720350", embed.description)
+            self.assertEqual(len(self.bot.tree.get_commands()), 33)
+
+        # 5. /help displays sync under [Owner BOT] only for Owner BOT
+        self.assertNotIn("sync", await help_cog._visible_commands(guild_owner))
+        self.assertEqual(
+            (await help_cog._visible_commands(bot_owner))["sync"].badge,
+            "[Owner BOT]",
         )

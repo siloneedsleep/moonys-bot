@@ -10,7 +10,7 @@ from discord import app_commands
 from discord.ext import commands
 
 import bot.cogs
-from bot.config import Settings
+from bot.config import DEFAULT_TARGET_GUILD_ID, Settings
 from bot.database.adapter import Repository, open_repository
 from bot.services.ledger import Ledger
 from bot.ui.views import (
@@ -62,6 +62,16 @@ class Moonys(commands.Bot):
         self.locks = Locks()
         self.add_check(command_guard)
 
+    async def sync_target_guild(self) -> tuple[int, list[app_commands.AppCommand]]:
+        target_guild_id = int(self.settings.dev_guild_id or DEFAULT_TARGET_GUILD_ID)
+        target_guild = discord.Object(id=target_guild_id)
+        self.tree.copy_global_to(guild=target_guild)
+        synced = await self.tree.sync(guild=target_guild)
+        # Clear stale Discord-side global commands via HTTP without mutating self.tree in memory.
+        if self.application_id:
+            await self.http.bulk_upsert_global_commands(self.application_id, [])
+        return target_guild_id, synced
+
     async def setup_hook(self) -> None:
         self.db = await open_repository(self.settings)
         self.ledger = Ledger(self.db)
@@ -71,12 +81,7 @@ class Moonys(commands.Bot):
         self.add_dynamic_items(
             IncidentButton, GiveawayJoinButton, GiveawayListButton, RulesAgreeButton
         )
-        test_guild = (
-            discord.Object(self.settings.dev_guild) if self.settings.dev_guild else None
-        )
-        if test_guild:
-            self.tree.copy_global_to(guild=test_guild)
-        await self.tree.sync(guild=test_guild)
+        await self.sync_target_guild()
 
     async def on_ready(self) -> None:
         owner_cog = self.get_cog("Owner")

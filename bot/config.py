@@ -4,6 +4,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+DEFAULT_TARGET_GUILD_ID = 1516046884609720350
+
 
 @dataclass(frozen=True, slots=True)
 class Settings:
@@ -14,6 +16,14 @@ class Settings:
     sqlite_path: Path
     dev_guild: int | None
     owner_id: int | None = None
+
+    @property
+    def dev_guild_id(self) -> int | None:
+        return self.dev_guild
+
+    @property
+    def target_guild_id(self) -> int:
+        return int(self.dev_guild or DEFAULT_TARGET_GUILD_ID)
 
     @classmethod
     def load(cls) -> "Settings":

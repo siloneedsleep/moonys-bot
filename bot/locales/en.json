@@ -689,6 +689,12 @@
   "help.cmd.home": "View or upgrade your shared home.",
   "help.cmd.divorce": "Review the settlement and confirm dissolution of your marriage.",
   "help.cmd.presence": "Open the interactive Moonys BOT Status, Custom Note & Stream control panel.",
+  "help.cmd.sync": "Sync all Slash commands to the target guild and clear stale Global commands.",
+
+  "sync.done_title": "✅ Slash Commands Synced",
+  "sync.done_body": "Synced **{count}** Slash command(s) exclusively to target guild `{guild_id}`.\n{global_note}",
+  "sync.global_cleared": "• **Stale Global commands:** Cleared via Discord HTTP (in-memory command tree preserved).",
+  "sync.global_skipped": "• **Stale Global commands:** Skipped (`application_id` unavailable).",
 
   "presence.status.online": "🟢 Online",
   "presence.status.idle": "🌙 Idle",
