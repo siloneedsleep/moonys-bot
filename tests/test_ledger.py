@@ -21,6 +21,7 @@ from bot.database.models import (
     GiveawayData,
     GiveawayTemplateConfig,
     GuildConfig,
+    ServerBackupSnapshot,
     UserEconomy,
 )
 from bot.services.ledger import Ledger
@@ -255,3 +256,62 @@ class LedgerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(coerced.giveaway_template, GiveawayTemplateConfig)
         self.assertEqual(coerced.giveaway_template.embed_color, "#ABCDEF")
         self.assertTrue(coerced.giveaway_template.customized)
+
+    async def test_zero_trust_config_and_server_backup_persistence(self) -> None:
+        await self.repo.configure(
+            91,
+            whitelisted_user_ids=[111, 222, 111],
+            trusted_bot_ids=[333, 333],
+            anti_nuke_punishment="ban",
+        )
+        snap = ServerBackupSnapshot(
+            guild_id=91,
+            id=0,
+            created_at=1_800_000_123,
+            guild_name="Fortress",
+            roles=[
+                {
+                    "id": 10,
+                    "name": "VIP",
+                    "color": 0xFF00AA,
+                    "permissions": 0,
+                    "hoist": True,
+                    "mentionable": False,
+                    "position": 1,
+                }
+            ],
+            categories=[{"id": 20, "name": "General", "position": 0, "overwrites": []}],
+            channels=[
+                {
+                    "id": 30,
+                    "name": "lobby",
+                    "type": "text",
+                    "topic": "Welcome",
+                    "position": 0,
+                    "category_name": "General",
+                    "nsfw": False,
+                    "slowmode_delay": 5,
+                    "bitrate": None,
+                    "user_limit": None,
+                    "overwrites": [],
+                }
+            ],
+        )
+        await self.repo.save(snap)
+        await self.repo.close()
+        self.repo = await open_repository(self.settings)
+
+        cfg = await self.repo.config(91)
+        self.assertEqual(cfg.whitelisted_user_ids, [111, 222])
+        self.assertEqual(cfg.trusted_bot_ids, [333])
+        self.assertEqual(cfg.anti_nuke_punishment, "ban")
+        self.assertEqual(
+            GuildConfig(92, anti_nuke_punishment="invalid").anti_nuke_punishment,
+            "strip",
+        )  # type: ignore[arg-type]
+
+        loaded_snap = await self.repo.find(ServerBackupSnapshot, 91, 0)
+        self.assertIsNotNone(loaded_snap)
+        self.assertEqual(loaded_snap.guild_name, "Fortress")
+        self.assertEqual(loaded_snap.roles[0]["name"], "VIP")
+        self.assertEqual(loaded_snap.channels[0]["category_name"], "General")

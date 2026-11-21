@@ -6,6 +6,9 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from bot.cogs.giveaway import validate_image_url
+from bot.ui.embed_builder_v2 import EmbedBuilderView
+from bot.ui.views import rules_view
 from bot.utils.checks import (
     MoonCog,
     guild_of,
@@ -159,9 +162,10 @@ class Admin(MoonCog):
 
         if use_embed:
             embed_title = title.strip()[:256] if title and title.strip() else ""
-            send_kwargs["embed"] = EmbedFactory.build(
-                embed_title, content, Tone.BRAND, lang=lang
-            )
+            embed = EmbedFactory.build(embed_title, content, Tone.BRAND, lang=lang)
+            if guild.icon:
+                embed.set_thumbnail(url=guild.icon.url)
+            send_kwargs["embed"] = embed
         else:
             send_kwargs["content"] = content
 
@@ -176,6 +180,175 @@ class Admin(MoonCog):
             private=True,
             lang=lang,
         )
+
+    @app_commands.command(
+        name="rules",
+        description="Đăng bảng Nội quy cộng đồng Moonys kèm avatar server và nút xác minh.",
+    )
+    @app_commands.guild_only()
+    @app_commands.default_permissions(administrator=True)
+    @is_guild_owner()
+    @app_commands.describe(
+        channel="Kênh đăng bảng Nội quy (mặc định là kênh hiện tại)",
+        banner_url="URL ảnh banner lớn ở chân Embed (tùy chọn)",
+        verify_role="Role tự động cấp khi thành viên bấm đồng ý Nội quy (tùy chọn)",
+    )
+    async def rules(
+        self,
+        interaction: discord.Interaction,
+        channel: discord.TextChannel | None = None,
+        banner_url: str | None = None,
+        verify_role: discord.Role | None = None,
+    ) -> None:
+        guild = guild_of(interaction)
+        await require_guild_owner(self.bot, guild, interaction.user)
+        lang = await guild_lang(self.bot, guild.id)
+
+        target_channel = channel or interaction.channel
+        if not isinstance(target_channel, (discord.TextChannel, discord.Thread)):
+            raise Problem.from_key("say.err.channel_type")
+
+        valid_banner = validate_image_url(banner_url)
+        if verify_role is not None and (
+            verify_role.is_default()
+            or verify_role.managed
+            or not verify_role.is_assignable()
+        ):
+            raise Problem.from_key("rules.err.invalid_role")
+
+        await acknowledge(interaction, private=True)
+
+        embed = EmbedFactory.build(
+            t(lang, "rules.embed.title"),
+            t(lang, "rules.embed.description"),
+            Tone.BRAND,
+            lang=lang,
+        )
+        bot_avatar = (
+            self.bot.user.display_avatar.url if self.bot.user is not None else None
+        )
+        thumb_url = guild.icon.url if guild.icon else bot_avatar
+        if thumb_url:
+            embed.set_thumbnail(url=thumb_url)
+        embed.set_author(name=t(lang, "rules.embed.author", guild=guild.name.upper()))
+        if valid_banner:
+            embed.set_image(url=valid_banner)
+        embed.set_footer(
+            text=t(lang, "rules.embed.footer", guild=guild.name),
+            icon_url=bot_avatar,
+        )
+
+        send_kwargs: dict[str, Any] = {"embed": embed}
+        if verify_role is not None:
+            send_kwargs["view"] = rules_view(verify_role.id, lang=lang)
+
+        sent = await api("Đăng bảng Nội quy", target_channel.send(**send_kwargs))
+        role_note = (
+            t(lang, "rules.sent_role_note", role=verify_role.mention)
+            if verify_role is not None
+            else ""
+        )
+        await respond(
+            interaction,
+            t(lang, "rules.sent_title"),
+            t(
+                lang,
+                "rules.sent_body",
+                channel=target_channel.mention,
+                url=sent.jump_url,
+                role_note=role_note,
+            ),
+            Tone.SUCCESS,
+            private=True,
+            lang=lang,
+        )
+
+    async def handle_rules_agree(
+        self,
+        interaction: discord.Interaction,
+        guild: discord.Guild,
+        role_id: int,
+    ) -> None:
+        await acknowledge(interaction, private=True)
+        lang = await guild_lang(self.bot, guild.id)
+        member = (
+            interaction.user
+            if isinstance(interaction.user, discord.Member)
+            else await api(
+                "Tải thông tin thành viên", guild.fetch_member(interaction.user.id)
+            )
+        )
+        role = guild.get_role(role_id)
+        if (
+            role is None
+            or role.is_default()
+            or role.managed
+            or not role.is_assignable()
+        ):
+            raise Problem.from_key("rules.err.role_unavailable")
+
+        if role in member.roles:
+            await respond(
+                interaction,
+                t(lang, "rules.already_verified_title"),
+                t(lang, "rules.already_verified_body", role=role.mention),
+                Tone.BRAND,
+                private=True,
+                lang=lang,
+            )
+            return
+
+        await api(
+            "Cấp role xác minh Nội quy",
+            member.add_roles(role, reason="Thành viên đồng ý Nội quy cộng đồng"),
+        )
+        await respond(
+            interaction,
+            t(lang, "rules.verified_title"),
+            t(lang, "rules.verified_body", role=role.mention),
+            Tone.SUCCESS,
+            private=True,
+            lang=lang,
+        )
+
+    @app_commands.command(
+        name="embed",
+        description="Mở trình thiết kế Embed tương tác Components V2 kèm xem trước trực tiếp.",
+    )
+    @app_commands.guild_only()
+    @app_commands.default_permissions(administrator=True)
+    @is_guild_owner()
+    @app_commands.describe(
+        channel="Kênh đích để đăng Embed sau khi hoàn tất (mặc định là kênh hiện tại)"
+    )
+    async def embed_builder(
+        self,
+        interaction: discord.Interaction,
+        channel: discord.TextChannel | None = None,
+    ) -> None:
+        guild = guild_of(interaction)
+        await require_guild_owner(self.bot, guild, interaction.user)
+        lang = await guild_lang(self.bot, guild.id)
+        target_channel = channel or interaction.channel
+        if not isinstance(target_channel, (discord.TextChannel, discord.Thread)):
+            raise Problem.from_key("say.err.channel_type")
+
+        await api(
+            "Mở trình thiết kế Embed",
+            interaction.response.defer(ephemeral=True, thinking=True),
+        )
+        view = EmbedBuilderView(
+            self.bot,
+            guild,
+            interaction.user.id,
+            target_channel,
+            lang=lang,
+        )
+        sent = await api(
+            "Hiển thị trình thiết kế Embed",
+            interaction.edit_original_response(view=view),
+        )
+        view.message = sent
 
 
 async def setup(bot: Moonys) -> None:

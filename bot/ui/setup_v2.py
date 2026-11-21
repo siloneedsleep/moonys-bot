@@ -337,13 +337,29 @@ class SetupView(discord.ui.LayoutView):
                         join_limit=config.join_limit,
                         join_window=config.join_window,
                         age_days=config.age_days,
-                        nuke_limit=config.nuke_limit,
+                        punishment=t(
+                            lang, f"setup.punishment.{config.anti_nuke_punishment}"
+                        ),
+                        wl_users=len(config.whitelisted_user_ids),
+                        wl_bots=len(config.trusted_bot_ids),
                     )
                 )
             )
+            punish_label = t(
+                lang,
+                "setup.btn.punish_ban"
+                if config.anti_nuke_punishment == "strip"
+                else "setup.btn.punish_strip",
+            )
+            punish_style = (
+                discord.ButtonStyle.danger
+                if config.anti_nuke_punishment == "strip"
+                else discord.ButtonStyle.secondary
+            )
             box.add_item(
                 discord.ui.ActionRow(
-                    SetupButton("settings", t(lang, "setup.btn.edit_settings"))
+                    SetupButton("settings", t(lang, "setup.btn.edit_settings")),
+                    SetupButton("punishment", punish_label, style=punish_style),
                 )
             )
         self.add_item(box)
@@ -409,6 +425,13 @@ class SetupView(discord.ui.LayoutView):
                 await self.bot.db.configure(
                     guild.id,
                     mode="WHITELIST" if config.mode == "BLACKLIST" else "BLACKLIST",
+                )
+            elif name == "punishment":
+                await self.bot.db.configure(
+                    guild.id,
+                    anti_nuke_punishment=(
+                        "ban" if config.anti_nuke_punishment == "strip" else "strip"
+                    ),
                 )
             elif name == "settings":
                 await self.bot.db.configure(guild.id, **value)

@@ -161,7 +161,7 @@ OPTION_TYPE_LABELS: dict[discord.AppCommandOptionType, str] = {
 
 
 def _localized_description(info: CommandInfo, lang: str) -> str:
-    key = f"help.cmd.{info.name}"
+    key = f"help.cmd.{info.name.replace(' ', '_')}"
     if (
         key in load_locale(lang)
         or key in load_locale(DEFAULT_LANGUAGE)
@@ -311,11 +311,14 @@ def discover_commands(bot: Moonys) -> dict[str, CommandInfo]:
     prefix_map: dict[str, commands.Command[Any, Any, Any]] = {
         cmd.name: cmd for cmd in bot.commands if not cmd.hidden
     }
-    app_map: dict[str, app_commands.Command[Any, Any, Any]] = {
-        cmd.name: cmd
-        for cmd in bot.tree.get_commands()
-        if isinstance(cmd, app_commands.Command)
-    }
+    app_map: dict[str, app_commands.Command[Any, Any, Any]] = {}
+    for cmd in bot.tree.get_commands():
+        if isinstance(cmd, app_commands.Command):
+            app_map[cmd.name] = cmd
+        elif isinstance(cmd, app_commands.Group):
+            for sub in cmd.commands:
+                if isinstance(sub, app_commands.Command):
+                    app_map[f"{cmd.name} {sub.name}"] = sub
 
     discovered: dict[str, CommandInfo] = {}
     for name in sorted(set(prefix_map) | set(app_map)):
@@ -327,8 +330,10 @@ def discover_commands(bot: Moonys) -> dict[str, CommandInfo]:
         cog_name = ""
         if prefix_cmd is not None and prefix_cmd.cog_name:
             cog_name = prefix_cmd.cog_name
-        elif app_cmd is not None and app_cmd.binding is not None:
-            cog_name = getattr(app_cmd.binding, "qualified_name", "")
+        elif app_cmd is not None:
+            binding = app_cmd.binding or getattr(app_cmd.parent, "binding", None)
+            if binding is not None:
+                cog_name = getattr(binding, "qualified_name", "")
 
         raw_desc = (
             (app_cmd.description if app_cmd and app_cmd.description else "")

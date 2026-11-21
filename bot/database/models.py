@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field, fields
-from typing import ClassVar, Literal
+from typing import Any, ClassVar, Literal
 
 from bot.utils.i18n import DEFAULT_LANGUAGE, normalize_lang
 
@@ -54,12 +54,15 @@ class GuildConfig(Record):
     quarantine_role: int = 0
     staff_roles: list[int] = field(default_factory=list)
     trusted_roles: list[int] = field(default_factory=list)
+    whitelisted_user_ids: list[int] = field(default_factory=list)
+    trusted_bot_ids: list[int] = field(default_factory=list)
+    anti_nuke_punishment: Literal["strip", "ban"] = "strip"
     channels: list[int] = field(default_factory=list)
     mode: Literal["BLACKLIST", "WHITELIST"] = "BLACKLIST"
     economy: bool = True
     marriage: bool = True
-    join_limit: int = 8
-    join_window: int = 15
+    join_limit: int = 5
+    join_window: int = 10
     age_days: int = 7
     nuke_limit: int = 3
     language: str = DEFAULT_LANGUAGE
@@ -73,6 +76,17 @@ class GuildConfig(Record):
 
     def __post_init__(self) -> None:
         self.language = normalize_lang(self.language)
+        self.anti_nuke_punishment = (
+            "ban"
+            if str(self.anti_nuke_punishment).strip().lower() == "ban"
+            else "strip"
+        )
+        self.whitelisted_user_ids = list(
+            dict.fromkeys(int(uid) for uid in self.whitelisted_user_ids)
+        )
+        self.trusted_bot_ids = list(
+            dict.fromkeys(int(uid) for uid in self.trusted_bot_ids)
+        )
         if isinstance(self.giveaway_template, dict):
             cleaned = {
                 k: v for k, v in self.giveaway_template.items() if k in _TEMPLATE_FIELDS
@@ -187,3 +201,13 @@ class BotPresenceConfig(Record):
     rotate_enabled: bool = False
     rotate_list: list[str] = field(default_factory=list)
     rotate_interval: int = 30
+
+
+@dataclass(slots=True)
+class ServerBackupSnapshot(Record):
+    bucket: ClassVar[str] = "backup"
+    created_at: int = 0
+    guild_name: str = ""
+    roles: list[dict[str, Any]] = field(default_factory=list)
+    categories: list[dict[str, Any]] = field(default_factory=list)
+    channels: list[dict[str, Any]] = field(default_factory=list)

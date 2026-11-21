@@ -388,6 +388,63 @@ def giveaway_view(
     return view
 
 
+class RulesHandler(Protocol):
+    async def handle_rules_agree(
+        self,
+        interaction: discord.Interaction,
+        guild: discord.Guild,
+        role_id: int,
+    ) -> None: ...
+
+
+class RulesAgreeButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"rules:agree:(?P<role_id>[0-9]+)",
+):
+    def __init__(
+        self,
+        role_id: int,
+        *,
+        lang: str = DEFAULT_LANGUAGE,
+    ) -> None:
+        super().__init__(
+            discord.ui.Button(
+                label=t(lang, "rules.btn.agree")[:80],
+                style=discord.ButtonStyle.success,
+                custom_id=f"rules:agree:{role_id}",
+            )
+        )
+        self.role_id = role_id
+
+    @classmethod
+    async def from_custom_id(
+        cls,
+        interaction: discord.Interaction,
+        item: discord.ui.Item,
+        match: re.Match[str],
+    ) -> Self:
+        return cls(int(match["role_id"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        try:
+            bot = cast("Moonys", interaction.client)
+            guild = interaction.guild
+            cog = bot.get_cog("Admin")
+            if not guild or not cog:
+                raise Problem.from_key("buttons.server_unavailable")
+            await cast(RulesHandler, cog).handle_rules_agree(
+                interaction, guild, self.role_id
+            )
+        except Exception as exc:  # noqa: BLE001 - DynamicItem callbacks bypass View.on_error.
+            await failure(interaction, exc)
+
+
+def rules_view(role_id: int, *, lang: str = DEFAULT_LANGUAGE) -> discord.ui.View:
+    view = discord.ui.View(timeout=None)
+    view.add_item(RulesAgreeButton(role_id, lang=lang))
+    return view
+
+
 class GiveawayEntrantsView(discord.ui.View):
     def __init__(
         self,

@@ -13,7 +13,12 @@ import bot.cogs
 from bot.config import Settings
 from bot.database.adapter import Repository, open_repository
 from bot.services.ledger import Ledger
-from bot.ui.views import GiveawayJoinButton, GiveawayListButton, IncidentButton
+from bot.ui.views import (
+    GiveawayJoinButton,
+    GiveawayListButton,
+    IncidentButton,
+    RulesAgreeButton,
+)
 from bot.utils.checks import Handled, command_guard
 from bot.utils.discord_io import Problem, failure
 from bot.utils.security_helpers import Locks
@@ -63,7 +68,9 @@ class Moonys(commands.Bot):
         for module in pkgutil.iter_modules(bot.cogs.__path__, "bot.cogs."):
             if not module.ispkg:
                 await self.load_extension(module.name)
-        self.add_dynamic_items(IncidentButton, GiveawayJoinButton, GiveawayListButton)
+        self.add_dynamic_items(
+            IncidentButton, GiveawayJoinButton, GiveawayListButton, RulesAgreeButton
+        )
         test_guild = (
             discord.Object(self.settings.dev_guild) if self.settings.dev_guild else None
         )

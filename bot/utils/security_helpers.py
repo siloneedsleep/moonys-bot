@@ -17,6 +17,15 @@ from bot.utils.i18n import DEFAULT_LANGUAGE, t
 PREFIX_TRIM = re.compile(r"[\d_.-]+$")
 BATCH_CREATION_WINDOW = 600.0
 BATCH_MIN_CLUSTER = 3
+DANGEROUS_PERMISSIONS: tuple[str, ...] = (
+    "administrator",
+    "manage_guild",
+    "manage_channels",
+    "manage_roles",
+    "manage_webhooks",
+    "ban_members",
+    "kick_members",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,6 +35,11 @@ class JoinRecord:
     username: str
     created_ts: float
     default_avatar: bool
+    account_age_days: int = 0
+
+    @property
+    def has_avatar(self) -> bool:
+        return not self.default_avatar
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,12 +191,17 @@ class JoinTracker:
         dq = self._records.setdefault(guild_id, deque(maxlen=self._max_entries))
         while dq and dq[0].joined_at < ts - retention:
             dq.popleft()
+        age_days = max(
+            0,
+            int((discord.utils.utcnow() - member.created_at).total_seconds() // 86400),
+        )
         entry = JoinRecord(
             joined_at=ts,
             member_id=member.id,
             username=member.name.lower(),
             created_ts=member.created_at.timestamp(),
             default_avatar=member.avatar is None,
+            account_age_days=age_days,
         )
         dq.append(entry)
         burst_cutoff = ts - burst_window
@@ -203,6 +222,24 @@ class JoinTracker:
             slow_count,
             detect_batch_signatures(recent_batch, entry, lang=lang),
         )
+
+    def recent_joins(
+        self,
+        guild_id: int,
+        window_seconds: float = 120.0,
+        *,
+        now: float | None = None,
+    ) -> list[JoinRecord]:
+        dq = self._records.get(guild_id)
+        if not dq:
+            return []
+        ts = monotonic() if now is None else now
+        cutoff = ts - window_seconds
+        unique: dict[int, JoinRecord] = {}
+        for rec in dq:
+            if rec.joined_at >= cutoff:
+                unique[rec.member_id] = rec
+        return list(unique.values())
 
 
 def assess_member_threat(

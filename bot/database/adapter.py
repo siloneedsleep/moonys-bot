@@ -97,6 +97,10 @@ class Repository(ABC):
             for name, value in changes.items():
                 if name == "language":
                     value = normalize_lang(value)
+                elif name == "anti_nuke_punishment":
+                    value = "ban" if str(value).strip().lower() == "ban" else "strip"
+                elif name in ("whitelisted_user_ids", "trusted_bot_ids"):
+                    value = list(dict.fromkeys(int(uid) for uid in value))
                 setattr(config, name, value)
             await tx.put(config)
             return config

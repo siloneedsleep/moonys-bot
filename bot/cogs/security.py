@@ -2,16 +2,24 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
+from collections import deque
 from datetime import timedelta
 from time import monotonic
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import discord
 from discord import app_commands
-from discord.ext import commands
+from discord.ext import commands, tasks
 
 from bot.cogs.quarantine import Quarantine
-from bot.database.models import Case, GuildConfig, LockdownSnapshot
+from bot.database.models import (
+    Case,
+    GuildConfig,
+    LockdownSnapshot,
+    ServerBackupSnapshot,
+)
+from bot.services.backup import capture_server_backup, restore_server_backup
 from bot.services.lockdown import Channel, Lockdown
 from bot.ui.views import IncidentButton, incident_view
 from bot.utils.checks import (
@@ -26,8 +34,9 @@ from bot.utils.checks import (
 )
 from bot.utils.discord_io import Problem, acknowledge, api, attempt, log_event, respond
 from bot.utils.embed_factory import EmbedFactory, Tone
-from bot.utils.i18n import guild_lang, t
+from bot.utils.i18n import DEFAULT_LANGUAGE, guild_lang, t
 from bot.utils.security_helpers import (
+    DANGEROUS_PERMISSIONS,
     JoinTracker,
     Velocity,
     assess_member_threat,
@@ -41,14 +50,18 @@ if TYPE_CHECKING:
     from bot.main import Moonys
 
 log = logging.getLogger(__name__)
-WEBHOOK_ACTIONS = (
-    discord.AuditLogAction.webhook_create,
-    discord.AuditLogAction.webhook_update,
-    discord.AuditLogAction.webhook_delete,
-)
+USER_MENTION_RE = re.compile(r"<@!?(\d+)>")
 AUTOBAN_SCORE = 90
 QUARANTINE_SCORE = 65
 FLAG_SCORE = 25
+MASS_MOD_LIMIT = 2
+MASS_MOD_WINDOW = 30
+WAVE_PURGE_WINDOW = 60.0
+FLOOD_WINDOW = 10.0
+FLOOD_MESSAGE_THRESHOLD = 3
+FLOOD_UNIQUE_MENTIONS = 5
+AUDIT_RECENT_SECONDS = 30.0
+AUDIT_RETRY_DELAYS: tuple[float, ...] = (0.0, 0.4, 1.0)
 
 
 def _webhook_matches_channel(entry: discord.AuditLogEntry, channel_id: int) -> bool:
@@ -66,14 +79,619 @@ def _webhook_matches_channel(entry: discord.AuditLogEntry, channel_id: int) -> b
     return getattr(target, "channel_id", None) is None
 
 
+def _is_recent_audit(entry: discord.AuditLogEntry) -> bool:
+    created_at = getattr(entry, "created_at", None)
+    if created_at is None:
+        return True
+    try:
+        age = (discord.utils.utcnow() - created_at).total_seconds()
+    except TypeError:
+        return True
+    return age <= AUDIT_RECENT_SECONDS
+
+
+def _is_mass_mention_message(message: discord.Message) -> bool:
+    content = message.content or ""
+    if (
+        getattr(message, "mention_everyone", False)
+        or "@everyone" in content
+        or "@here" in content
+    ):
+        return True
+    unique_ids: set[int] = {u.id for u in getattr(message, "mentions", ())}
+    for match in USER_MENTION_RE.findall(content):
+        unique_ids.add(int(match))
+    return len(unique_ids) >= FLOOD_UNIQUE_MENTIONS
+
+
+class RestoreConfirmView(discord.ui.View):
+    def __init__(
+        self,
+        cog: Security,
+        guild: discord.Guild,
+        owner_id: int,
+        snapshot: ServerBackupSnapshot,
+        *,
+        lang: str = DEFAULT_LANGUAGE,
+        timeout: float = 60.0,
+    ) -> None:
+        super().__init__(timeout=timeout)
+        self.cog = cog
+        self.guild = guild
+        self.owner_id = owner_id
+        self.snapshot = snapshot
+        self.lang = lang
+        self.message: discord.Message | None = None
+        self.done = False
+        self.lock = asyncio.Lock()
+
+        self.confirm_button: discord.ui.Button = discord.ui.Button(
+            label=t(lang, "backup.btn.confirm"),
+            style=discord.ButtonStyle.danger,
+        )
+        self.cancel_button: discord.ui.Button = discord.ui.Button(
+            label=t(lang, "backup.btn.cancel"),
+            style=discord.ButtonStyle.secondary,
+        )
+        self.confirm_button.callback = self._confirm  # type: ignore[method-assign]
+        self.cancel_button.callback = self._cancel  # type: ignore[method-assign]
+        self.add_item(self.confirm_button)
+        self.add_item(self.cancel_button)
+
+    def _disable_all(self) -> None:
+        for child in self.children:
+            if isinstance(child, discord.ui.Button):
+                child.disabled = True
+
+    async def _authorize(self, interaction: discord.Interaction) -> None:
+        await require_guild_owner(self.cog.bot, self.guild, interaction.user)
+        if interaction.user.id != self.owner_id:
+            raise Problem.from_key("backup.owner_only")
+
+    async def _confirm(self, interaction: discord.Interaction) -> None:
+        await self._authorize(interaction)
+        async with self.lock:
+            if self.done:
+                raise Problem.from_key("buttons.choice_recorded")
+            self.done = True
+            self._disable_all()
+            self.stop()
+            await api(
+                "Cập nhật tiến trình khôi phục",
+                interaction.response.edit_message(
+                    embed=EmbedFactory.build(
+                        t(self.lang, "backup.restore_running_title"),
+                        t(self.lang, "backup.restore_running_body"),
+                        Tone.WARN,
+                        lang=self.lang,
+                    ),
+                    view=self,
+                ),
+            )
+            summary = await restore_server_backup(self.guild, self.snapshot)
+            error_block = (
+                t(
+                    self.lang,
+                    "backup.restore_errors",
+                    count=len(summary.errors),
+                    details="\n".join(f"• {err}" for err in summary.errors[:8]),
+                )
+                if summary.errors
+                else ""
+            )
+            embed = EmbedFactory.build(
+                t(self.lang, "backup.restore_done_title"),
+                t(
+                    self.lang,
+                    "backup.restore_done_body",
+                    ts=self.snapshot.created_at,
+                    roles=summary.roles_created,
+                    categories=summary.categories_created,
+                    channels=summary.channels_created,
+                    skipped=summary.skipped,
+                    error_block=error_block,
+                ),
+                Tone.WARN if summary.errors else Tone.SUCCESS,
+                lang=self.lang,
+            )
+            await api(
+                "Gửi kết quả khôi phục server",
+                interaction.edit_original_response(embed=embed, view=None),
+            )
+
+    async def _cancel(self, interaction: discord.Interaction) -> None:
+        await self._authorize(interaction)
+        async with self.lock:
+            if self.done:
+                raise Problem.from_key("buttons.choice_recorded")
+            self.done = True
+            self._disable_all()
+            self.stop()
+            await api(
+                "Hủy khôi phục server",
+                interaction.response.edit_message(
+                    embed=EmbedFactory.build(
+                        t(self.lang, "backup.restore_cancelled_title"),
+                        t(self.lang, "backup.restore_cancelled_body"),
+                        Tone.BRAND,
+                        lang=self.lang,
+                    ),
+                    view=None,
+                ),
+            )
+
+    async def on_timeout(self) -> None:
+        self._disable_all()
+        if self.message is not None and not self.done:
+            await attempt(
+                "Khóa nút xác nhận khôi phục hết hạn", self.message.edit(view=self)
+            )
+
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item,
+    ) -> None:
+        from bot.utils.discord_io import failure
+
+        await failure(interaction, error)
+
+
 class Security(MoonCog):
+    whitelist = app_commands.Group(
+        name="whitelist",
+        description="Quản lý danh sách miễn trừ Anti-Nuke & Bot tin cậy.",
+        guild_only=True,
+        default_permissions=discord.Permissions(administrator=True),
+    )
+
     def __init__(self, bot: Moonys) -> None:
         super().__init__(bot)
         self.lockdown = Lockdown(bot)
         self.joins = JoinTracker()
-        self.actions = Velocity()
+        self.mass_mod = Velocity()
         self.seen: dict[int, float] = {}
         self._auto_panic_at: dict[int, float] = {}
+        self._purged_recently: dict[tuple[int, int], float] = {}
+        self._reverting_roles: set[tuple[int, int]] = set()
+        self._flood_history: dict[
+            tuple[int, str, int], deque[tuple[float, discord.Message]]
+        ] = {}
+        self._flood_cleanup_at = 0.0
+
+    async def cog_load(self) -> None:
+        if not self.auto_backup_loop.is_running():
+            self.auto_backup_loop.start()
+
+    async def cog_unload(self) -> None:
+        if self.auto_backup_loop.is_running():
+            self.auto_backup_loop.cancel()
+
+    @tasks.loop(hours=6)
+    async def auto_backup_loop(self) -> None:
+        for guild in list(self.bot.guilds):
+            try:
+                await self.save_guild_backup(guild, automatic=True)
+            except Exception:
+                log.exception("Auto-backup failed for guild %s", guild.id)
+
+    @auto_backup_loop.before_loop
+    async def _before_auto_backup_loop(self) -> None:
+        await self.bot.wait_until_ready()
+
+    async def save_guild_backup(
+        self, guild: discord.Guild, *, automatic: bool = False
+    ) -> ServerBackupSnapshot | None:
+        if automatic and await self.bot.db.find(LockdownSnapshot, guild.id):
+            return None
+        snapshot = capture_server_backup(guild)
+        await self.bot.db.save(snapshot)
+        return snapshot
+
+    async def is_nuke_exempt(
+        self,
+        guild: discord.Guild,
+        actor: discord.abc.User | int,
+        config: GuildConfig,
+    ) -> bool:
+        uid = actor if isinstance(actor, int) else actor.id
+        bot_ids = {guild.me.id} if guild.me else set()
+        if self.bot.user is not None:
+            bot_ids.add(self.bot.user.id)
+        if (
+            uid == guild.owner_id
+            or uid in bot_ids
+            or uid in config.whitelisted_user_ids
+        ):
+            return True
+        if self.bot.settings.owner_id is not None and uid == self.bot.settings.owner_id:
+            return True
+        user_obj = (
+            actor
+            if not isinstance(actor, int)
+            else (guild.get_member(uid) or discord.Object(id=uid))
+        )
+        return await check_bot_owner(self.bot, user_obj)  # type: ignore[arg-type]
+
+    async def _is_bot_inviter_immune(
+        self, guild: discord.Guild, inviter: discord.abc.User | int
+    ) -> bool:
+        uid = inviter if isinstance(inviter, int) else inviter.id
+        bot_ids = {guild.me.id} if guild.me else set()
+        if self.bot.user is not None:
+            bot_ids.add(self.bot.user.id)
+        if uid == guild.owner_id or uid in bot_ids:
+            return True
+        if self.bot.settings.owner_id is not None and uid == self.bot.settings.owner_id:
+            return True
+        user_obj = (
+            inviter
+            if not isinstance(inviter, int)
+            else (guild.get_member(uid) or discord.Object(id=uid))
+        )
+        return await check_bot_owner(self.bot, user_obj)  # type: ignore[arg-type]
+
+    def _mark_seen(self, entry_id: int) -> bool:
+        now = monotonic()
+        self.seen = {k: v for k, v in self.seen.items() if v > now - 120}
+        if entry_id in self.seen:
+            return False
+        self.seen[entry_id] = now
+        return True
+
+    async def _punish_actor(
+        self,
+        guild: discord.Guild,
+        actor: discord.Member,
+        config: GuildConfig,
+        reason: str,
+        *,
+        force_ban: bool = False,
+    ) -> str:
+        lang = config.language
+        if force_ban or config.anti_nuke_punishment == "ban":
+            try:
+                check_target(actor)
+                await api(
+                    "Ban đối tượng Anti-Nuke",
+                    guild.ban(actor, delete_message_seconds=0, reason=reason[:512]),
+                )
+                return t(lang, "botguard.antinuke_banned")
+            except Problem as exc:
+                return exc.render(lang)
+
+        try:
+            check_target(actor)
+            await replace_roles(actor, [], reason)
+            return t(lang, "botguard.antinuke_stripped")
+        except Problem as exc:
+            try:
+                await api(
+                    "Ban dự phòng Anti-Nuke",
+                    guild.ban(actor, delete_message_seconds=0, reason=reason[:512]),
+                )
+                return t(lang, "botguard.antinuke_fallback_banned")
+            except Problem:
+                return exc.render(lang)
+
+    async def _notify_owner_and_log(
+        self,
+        guild: discord.Guild,
+        config: GuildConfig,
+        title: str,
+        body: str,
+        *,
+        tone: Tone = Tone.DANGER,
+    ) -> None:
+        lang = config.language
+        await log_event(guild, config.logs, title, body, tone, lang=lang)
+        owner: discord.Member | None = None
+        try:
+            owner = await resolve_member(guild, guild.owner_id)
+        except Problem:
+            owner = None
+        embed = EmbedFactory.build(title, body, tone, lang=lang)
+        if owner is not None:
+            if await attempt("Cảnh báo chủ server", owner.send(embed=embed)):
+                return
+            channel = guild.get_channel(config.alerts)
+            if isinstance(channel, discord.TextChannel):
+                await attempt(
+                    "Cảnh báo chủ server trong kênh",
+                    channel.send(
+                        owner.mention,
+                        embed=embed,
+                        allowed_mentions=discord.AllowedMentions(users=[owner]),
+                    ),
+                )
+                return
+        if config.alerts and config.alerts != config.logs:
+            await log_event(guild, config.alerts, title, body, tone, lang=lang)
+
+    async def _find_audit_entry(
+        self,
+        guild: discord.Guild,
+        action: discord.AuditLogAction,
+        target_id: int,
+    ) -> discord.AuditLogEntry | None:
+        after = discord.utils.utcnow() - timedelta(seconds=AUDIT_RECENT_SECONDS)
+
+        async def match() -> discord.AuditLogEntry | None:
+            async for entry in guild.audit_logs(
+                limit=5, action=action, after=after, oldest_first=False
+            ):
+                if (
+                    entry.id not in self.seen
+                    and _is_recent_audit(entry)
+                    and getattr(entry.target, "id", None) == target_id
+                ):
+                    return entry
+            return None
+
+        for delay in AUDIT_RETRY_DELAYS:
+            if delay > 0:
+                await asyncio.sleep(delay)
+            entry = await api("Đọc nhật ký kiểm duyệt", match())
+            if entry is not None:
+                return entry
+        return None
+
+    async def _delete_webhook_object(
+        self,
+        channel: discord.abc.GuildChannel | discord.Thread,
+        webhook_id: int,
+        entry_target: Any = None,
+    ) -> bool:
+        if (
+            entry_target is not None
+            and callable(getattr(entry_target, "delete", None))
+            and await attempt(
+                "Xóa Webhook trái phép",
+                entry_target.delete(reason="Moonys Anti-Nuke: Webhook trái phép"),
+            )
+        ):
+            return True
+        host = channel.parent if isinstance(channel, discord.Thread) else channel
+        if isinstance(
+            host, (discord.TextChannel, discord.ForumChannel, discord.VoiceChannel)
+        ):
+            try:
+                hooks = await api("Đọc danh sách Webhook", host.webhooks())
+            except Problem:
+                return False
+            for hook in hooks:
+                if hook.id == webhook_id:
+                    return await attempt(
+                        "Xóa Webhook trái phép",
+                        hook.delete(reason="Moonys Anti-Nuke: Webhook trái phép"),
+                    )
+        return False
+
+    @whitelist.command(
+        name="add",
+        description="Thêm người dùng hoặc bot tin cậy vào danh sách miễn trừ Anti-Nuke.",
+    )
+    @app_commands.describe(target="Thành viên hoặc Bot cần thêm vào danh sách tin cậy")
+    @is_guild_owner()
+    async def whitelist_add(
+        self, interaction: discord.Interaction, target: discord.User
+    ) -> None:
+        guild = guild_of(interaction)
+        await require_guild_owner(self.bot, guild, interaction.user)
+        config = await self.bot.db.config(guild.id)
+        lang = config.language
+        if target.bot:
+            if target.id in config.trusted_bot_ids:
+                await respond(
+                    interaction,
+                    t(lang, "whitelist.added_title"),
+                    t(lang, "whitelist.already_bot", target=target.mention),
+                    Tone.WARN,
+                    private=True,
+                    lang=lang,
+                )
+                return
+            await self.bot.db.configure(
+                guild.id, trusted_bot_ids=[*config.trusted_bot_ids, target.id]
+            )
+            body = t(
+                lang,
+                "whitelist.added_bot",
+                target=target.mention,
+                target_id=target.id,
+            )
+        else:
+            if target.id in config.whitelisted_user_ids:
+                await respond(
+                    interaction,
+                    t(lang, "whitelist.added_title"),
+                    t(lang, "whitelist.already_user", target=target.mention),
+                    Tone.WARN,
+                    private=True,
+                    lang=lang,
+                )
+                return
+            await self.bot.db.configure(
+                guild.id,
+                whitelisted_user_ids=[*config.whitelisted_user_ids, target.id],
+            )
+            body = t(
+                lang,
+                "whitelist.added_user",
+                target=target.mention,
+                target_id=target.id,
+            )
+        await respond(
+            interaction,
+            t(lang, "whitelist.added_title"),
+            body,
+            Tone.SUCCESS,
+            private=True,
+            lang=lang,
+        )
+
+    @whitelist.command(
+        name="remove",
+        description="Gỡ người dùng hoặc bot khỏi danh sách miễn trừ Anti-Nuke.",
+    )
+    @app_commands.describe(target="Thành viên hoặc Bot cần gỡ khỏi danh sách tin cậy")
+    @is_guild_owner()
+    async def whitelist_remove(
+        self, interaction: discord.Interaction, target: discord.User
+    ) -> None:
+        guild = guild_of(interaction)
+        await require_guild_owner(self.bot, guild, interaction.user)
+        config = await self.bot.db.config(guild.id)
+        lang = config.language
+        in_users = target.id in config.whitelisted_user_ids
+        in_bots = target.id in config.trusted_bot_ids
+        if not in_users and not in_bots:
+            await respond(
+                interaction,
+                t(lang, "whitelist.removed_title"),
+                t(lang, "whitelist.not_found", target=target.mention),
+                Tone.WARN,
+                private=True,
+                lang=lang,
+            )
+            return
+        updates: dict[str, Any] = {}
+        if in_users:
+            updates["whitelisted_user_ids"] = [
+                uid for uid in config.whitelisted_user_ids if uid != target.id
+            ]
+        if in_bots:
+            updates["trusted_bot_ids"] = [
+                bid for bid in config.trusted_bot_ids if bid != target.id
+            ]
+        await self.bot.db.configure(guild.id, **updates)
+        await respond(
+            interaction,
+            t(lang, "whitelist.removed_title"),
+            t(
+                lang,
+                "whitelist.removed_body",
+                target=target.mention,
+                target_id=target.id,
+            ),
+            Tone.SUCCESS,
+            private=True,
+            lang=lang,
+        )
+
+    @whitelist.command(
+        name="list",
+        description="Xem danh sách miễn trừ Anti-Nuke và bot tin cậy của server.",
+    )
+    @is_guild_owner()
+    async def whitelist_list(self, interaction: discord.Interaction) -> None:
+        guild = guild_of(interaction)
+        await require_guild_owner(self.bot, guild, interaction.user)
+        config = await self.bot.db.config(guild.id)
+        lang = config.language
+        users_text = "\n".join(
+            f"• <@{uid}> (`{uid}`)" for uid in config.whitelisted_user_ids
+        ) or t(lang, "whitelist.empty")
+        bots_text = "\n".join(
+            f"• <@{bid}> (`{bid}`)" for bid in config.trusted_bot_ids
+        ) or t(lang, "whitelist.empty")
+        bot_owner_line = (
+            t(
+                lang,
+                "whitelist.bot_owner_line",
+                owner_bot_id=self.bot.settings.owner_id,
+            )
+            if self.bot.settings.owner_id
+            else ""
+        )
+        bot_id = (
+            self.bot.user.id
+            if self.bot.user is not None
+            else (guild.me.id if guild.me else 0)
+        )
+        await respond(
+            interaction,
+            t(lang, "whitelist.list_title"),
+            t(
+                lang,
+                "whitelist.list_body",
+                owner_id=guild.owner_id or 0,
+                bot_id=bot_id,
+                bot_owner_line=bot_owner_line,
+                punishment=t(lang, f"setup.punishment.{config.anti_nuke_punishment}"),
+                user_count=len(config.whitelisted_user_ids),
+                users=users_text,
+                bot_count=len(config.trusted_bot_ids),
+                bots=bots_text,
+            ),
+            Tone.BRAND,
+            private=True,
+            lang=lang,
+        )
+
+    @hybrid()
+    @app_commands.default_permissions(administrator=True)
+    @is_guild_owner()
+    async def backup(self, ctx: commands.Context) -> None:
+        """Lưu bản sao lưu cấu trúc role, danh mục và kênh hiện tại của server."""
+        guild = guild_of(ctx)
+        await require_guild_owner(self.bot, guild, ctx.author)
+        lang = await guild_lang(self.bot, guild.id)
+        await acknowledge(ctx, True)
+        snapshot = await self.save_guild_backup(guild, automatic=False)
+        assert snapshot is not None
+        in_panic = await self.bot.db.find(LockdownSnapshot, guild.id) is not None
+        panic_note = t(lang, "backup.panic_note") if in_panic else ""
+        await respond(
+            ctx,
+            t(lang, "backup.saved_title"),
+            t(
+                lang,
+                "backup.saved_body",
+                guild=guild.name,
+                ts=snapshot.created_at,
+                roles=len(snapshot.roles),
+                categories=len(snapshot.categories),
+                channels=len(snapshot.channels),
+                panic_note=panic_note,
+            ),
+            Tone.SUCCESS,
+            private=True,
+            lang=lang,
+        )
+
+    @hybrid()
+    @app_commands.default_permissions(administrator=True)
+    @is_guild_owner()
+    async def restore(self, ctx: commands.Context) -> None:
+        """Khôi phục role, danh mục và kênh bị thiếu từ bản sao lưu gần nhất."""
+        guild = guild_of(ctx)
+        await require_guild_owner(self.bot, guild, ctx.author)
+        lang = await guild_lang(self.bot, guild.id)
+        snapshot = await self.bot.db.find(ServerBackupSnapshot, guild.id, 0)
+        if snapshot is None:
+            raise Problem.from_key("backup.err.none")
+        view = RestoreConfirmView(self, guild, ctx.author.id, snapshot, lang=lang)
+        embed = EmbedFactory.build(
+            t(lang, "backup.restore_confirm_title"),
+            t(
+                lang,
+                "backup.restore_confirm_body",
+                guild=snapshot.guild_name or guild.name,
+                ts=snapshot.created_at,
+                roles=len(snapshot.roles),
+                categories=len(snapshot.categories),
+                channels=len(snapshot.channels),
+            ),
+            Tone.WARN,
+            lang=lang,
+        )
+        sent = await api(
+            "Gửi xác nhận khôi phục server",
+            ctx.send(embed=embed, view=view, ephemeral=True),
+        )
+        view.message = sent
 
     async def panic_change(
         self,
@@ -264,18 +882,183 @@ class Security(MoonCog):
                 except Problem as exc:
                     log.warning("Panic recovery in %s: %s", guild.id, exc)
 
+    async def _guard_bot_addition(
+        self, member: discord.Member, config: GuildConfig
+    ) -> None:
+        guild = member.guild
+        if (
+            guild.me and member.id == guild.me.id
+        ) or member.id in config.trusted_bot_ids:
+            return
+        lang = config.language
+        entry = await self._find_audit_entry(
+            guild, discord.AuditLogAction.bot_add, member.id
+        )
+        if entry is not None:
+            self._mark_seen(entry.id)
+            if entry.user_id is not None and await self._is_bot_inviter_immune(
+                guild, entry.user_id
+            ):
+                return
+
+        bot_banned = False
+        try:
+            check_target(member)
+            bot_banned = await attempt(
+                "Ban bot chưa tin cậy",
+                guild.ban(
+                    member,
+                    delete_message_seconds=0,
+                    reason="Moonys Anti-Nuke: Bot không có trong danh sách tin cậy",
+                ),
+            )
+        except Problem:
+            bot_banned = False
+        bot_status = t(
+            lang, "botguard.bot_banned" if bot_banned else "botguard.bot_ban_failed"
+        )
+
+        inviter_text = t(lang, "botguard.inviter_unknown")
+        inviter_status = t(lang, "botguard.inviter_unknown")
+        if entry is not None and entry.user_id is not None:
+            try:
+                inviter = await resolve_member(guild, entry.user_id)
+                inviter_text = f"{inviter.mention} (`{inviter.id}`)"
+                inviter_status = await self._punish_actor(
+                    guild,
+                    inviter,
+                    config,
+                    f"Moonys Anti-Nuke: thêm bot trái phép {member.id}",
+                )
+            except Problem as exc:
+                inviter_text = f"<@{entry.user_id}> (`{entry.user_id}`)"
+                inviter_status = exc.render(lang)
+
+        await self._notify_owner_and_log(
+            guild,
+            config,
+            t(lang, "botguard.bot_guard_title"),
+            t(
+                lang,
+                "botguard.bot_guard_body",
+                bot_mention=member.mention,
+                bot_id=member.id,
+                inviter=inviter_text,
+                bot_status=bot_status,
+                inviter_status=inviter_status,
+            ),
+        )
+
+    async def _retroactive_wave_purge(
+        self,
+        guild: discord.Guild,
+        config: GuildConfig,
+        spike_summary: str,
+        *,
+        now: float | None = None,
+    ) -> tuple[int, int, int]:
+        ts = monotonic() if now is None else now
+        self._purged_recently = {
+            k: v for k, v in self._purged_recently.items() if ts - v < 120.0
+        }
+        recent = self.joins.recent_joins(guild.id, WAVE_PURGE_WINDOW, now=ts)
+        banned = 0
+        quarantined = 0
+        skipped = 0
+        lang = config.language
+
+        for rec in recent:
+            cache_key = (guild.id, rec.member_id)
+            if cache_key in self._purged_recently:
+                continue
+            member = guild.get_member(rec.member_id)
+            if member is not None:
+                if (
+                    member.bot
+                    or staff(member, config)
+                    or await self.is_nuke_exempt(guild, member, config)
+                ):
+                    skipped += 1
+                    continue
+            elif await self.is_nuke_exempt(guild, rec.member_id, config):
+                skipped += 1
+                continue
+
+            self._purged_recently[cache_key] = ts
+            if (
+                rec.account_age_days > 30
+                and rec.has_avatar
+                and member is not None
+                and config.room
+                and config.quarantine_role
+            ):
+                try:
+                    await self.bot.cog(Quarantine).open_case(
+                        member,
+                        f"Anti-Raid truy hồi: {spike_summary}"[:900],
+                    )
+                    quarantined += 1
+                    continue
+                except Problem:
+                    pass
+
+            if member is not None:
+                try:
+                    check_target(member)
+                except Problem:
+                    skipped += 1
+                    continue
+            target: discord.abc.Snowflake = (
+                member if member is not None else discord.Object(id=rec.member_id)
+            )
+            ok = await attempt(
+                "Ban truy hồi đợt Raid",
+                guild.ban(
+                    target,
+                    delete_message_seconds=86400,
+                    reason=f"Moonys Anti-Raid quét truy hồi: {spike_summary}"[:512],
+                ),
+            )
+            if ok:
+                banned += 1
+            else:
+                skipped += 1
+
+        if banned or quarantined:
+            title = t(lang, "botguard.wave_purge_title")
+            body = t(
+                lang,
+                "botguard.wave_purge_body",
+                banned=banned,
+                quarantined=quarantined,
+                skipped=skipped,
+            )
+            await log_event(guild, config.logs, title, body, Tone.DANGER, lang=lang)
+            if config.alerts and config.alerts != config.logs:
+                await log_event(
+                    guild, config.alerts, title, body, Tone.DANGER, lang=lang
+                )
+        return banned, quarantined, skipped
+
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member) -> None:
         guild = member.guild
         config = await self.bot.db.config(guild.id)
         lang = config.language
+
+        if member.bot:
+            await self._guard_bot_addition(member, config)
+            return
+
         burst_window = config.join_window
-        slow_window = config.join_window * 10
+        slow_window = max(config.join_window * 10, 120)
+        now = monotonic()
         burst_count, slow_count, batch = self.joins.record(
             guild.id,
             member,
             burst_window=burst_window,
             slow_window=slow_window,
+            now=now,
             lang=lang,
         )
 
@@ -294,34 +1077,19 @@ class Security(MoonCog):
             spike_reasons.extend(batch.signals)
 
         if spike_reasons:
-            now = monotonic()
+            spike_summary = "; ".join(spike_reasons)
             if now - self._auto_panic_at.get(guild.id, -1e9) >= burst_window:
                 self._auto_panic_at[guild.id] = now
                 await self.panic_change(
                     guild,
                     True,
-                    t(lang, "panic.auto_reason", reasons="; ".join(spike_reasons)),
+                    t(lang, "panic.auto_reason", reasons=spike_summary),
                     discord.utils.time_snowflake(discord.utils.utcnow()),
                     automatic=True,
                 )
-
-        if member.bot:
-            if not member.public_flags.verified_bot:
-                await log_event(
-                    guild,
-                    config.logs,
-                    t(lang, "botguard.unverified_bot_title"),
-                    t(
-                        lang,
-                        "botguard.unverified_bot_body",
-                        member=member.mention,
-                        member_id=member.id,
-                    ),
-                    Tone.WARN,
-                    lang=lang,
-                )
-                await self.audit(guild, discord.AuditLogAction.bot_add, member.id)
-            return
+            await self._retroactive_wave_purge(guild, config, spike_summary, now=now)
+            if (guild.id, member.id) in self._purged_recently:
+                return
 
         assessment = assess_member_threat(
             member,
@@ -410,132 +1178,449 @@ class Security(MoonCog):
 
     @commands.Cog.listener()
     async def on_guild_channel_delete(self, channel: discord.abc.GuildChannel) -> None:
-        await self.audit(
-            channel.guild, discord.AuditLogAction.channel_delete, channel.id
+        guild = channel.guild
+        entry = await self._find_audit_entry(
+            guild, discord.AuditLogAction.channel_delete, channel.id
+        )
+        if entry is None or not self._mark_seen(entry.id) or entry.user_id is None:
+            return
+        config = await self.bot.db.config(guild.id)
+        if await self.is_nuke_exempt(guild, entry.user_id, config):
+            return
+        actor = await resolve_member(guild, entry.user_id)
+        lang = config.language
+        outcome = await self._punish_actor(
+            guild,
+            actor,
+            config,
+            f"Moonys Anti-Nuke: xóa kênh #{channel.name} ({channel.id})",
+        )
+        await self._notify_owner_and_log(
+            guild,
+            config,
+            t(lang, "botguard.antinuke_title"),
+            t(
+                lang,
+                "botguard.antinuke_instant_channel",
+                actor=actor.mention,
+                actor_id=actor.id,
+                target_name=channel.name,
+                target_id=channel.id,
+                audit_id=entry.id,
+                outcome=outcome,
+            ),
         )
 
     @commands.Cog.listener()
     async def on_guild_role_delete(self, role: discord.Role) -> None:
-        await self.audit(role.guild, discord.AuditLogAction.role_delete, role.id)
+        guild = role.guild
+        entry = await self._find_audit_entry(
+            guild, discord.AuditLogAction.role_delete, role.id
+        )
+        if entry is None or not self._mark_seen(entry.id) or entry.user_id is None:
+            return
+        config = await self.bot.db.config(guild.id)
+        if await self.is_nuke_exempt(guild, entry.user_id, config):
+            return
+        actor = await resolve_member(guild, entry.user_id)
+        lang = config.language
+        outcome = await self._punish_actor(
+            guild,
+            actor,
+            config,
+            f"Moonys Anti-Nuke: xóa role @{role.name} ({role.id})",
+        )
+        await self._notify_owner_and_log(
+            guild,
+            config,
+            t(lang, "botguard.antinuke_title"),
+            t(
+                lang,
+                "botguard.antinuke_instant_role",
+                actor=actor.mention,
+                actor_id=actor.id,
+                target_name=role.name,
+                target_id=role.id,
+                audit_id=entry.id,
+                outcome=outcome,
+            ),
+        )
 
     @commands.Cog.listener()
-    async def on_member_ban(self, guild: discord.Guild, user: discord.User) -> None:
-        await self.audit(guild, discord.AuditLogAction.ban, user.id)
+    async def on_guild_role_update(
+        self, before: discord.Role, after: discord.Role
+    ) -> None:
+        guild = after.guild
+        key = (guild.id, after.id)
+        if key in self._reverting_roles:
+            return
+        granted = [
+            perm
+            for perm in DANGEROUS_PERMISSIONS
+            if getattr(after.permissions, perm, False)
+            and not getattr(before.permissions, perm, False)
+        ]
+        if not granted:
+            return
+        entry = await self._find_audit_entry(
+            guild, discord.AuditLogAction.role_update, after.id
+        )
+        if entry is None or not self._mark_seen(entry.id) or entry.user_id is None:
+            return
+        config = await self.bot.db.config(guild.id)
+        if await self.is_nuke_exempt(guild, entry.user_id, config):
+            return
+        actor = await resolve_member(guild, entry.user_id)
+        lang = config.language
+        self._reverting_roles.add(key)
+        try:
+            reverted = await attempt(
+                "Hoàn tác quyền role bị leo thang",
+                after.edit(
+                    permissions=before.permissions,
+                    reason="Moonys Anti-Nuke: chặn cấp quyền nguy hiểm",
+                ),
+            )
+        finally:
+            self._reverting_roles.discard(key)
+        outcome = await self._punish_actor(
+            guild,
+            actor,
+            config,
+            f"Moonys Anti-Nuke: cấp quyền nguy hiểm ({', '.join(granted)}) cho {after.name}",
+        )
+        await self._notify_owner_and_log(
+            guild,
+            config,
+            t(lang, "botguard.role_escalation_title"),
+            t(
+                lang,
+                "botguard.role_escalation_body",
+                actor=actor.mention,
+                actor_id=actor.id,
+                perms=", ".join(granted),
+                role=after.mention,
+                role_id=after.id,
+                audit_id=entry.id,
+                revert_status=t(
+                    lang,
+                    "botguard.role_reverted"
+                    if reverted
+                    else "botguard.role_revert_failed",
+                ),
+                outcome=outcome,
+            ),
+        )
 
     @commands.Cog.listener()
     async def on_webhooks_update(self, channel: discord.abc.GuildChannel) -> None:
-        await self.audit_webhook(channel.guild, channel.id)
-
-    async def audit_webhook(self, guild: discord.Guild, channel_id: int) -> None:
+        guild = channel.guild
         async with self.bot.locks.for_key(("audit_webhook", guild.id)):
-            after = discord.utils.utcnow() - timedelta(seconds=20)
+            after = discord.utils.utcnow() - timedelta(seconds=AUDIT_RECENT_SECONDS)
 
             async def matches() -> list[discord.AuditLogEntry]:
                 found: list[discord.AuditLogEntry] = []
                 async for entry in guild.audit_logs(
-                    limit=25, after=after, oldest_first=False
+                    limit=5,
+                    action=discord.AuditLogAction.webhook_create,
+                    after=after,
+                    oldest_first=False,
                 ):
                     if (
-                        entry.action in WEBHOOK_ACTIONS
-                        and entry.id not in self.seen
-                        and _webhook_matches_channel(entry, channel_id)
+                        entry.id not in self.seen
+                        and _is_recent_audit(entry)
+                        and _webhook_matches_channel(entry, channel.id)
                     ):
                         found.append(entry)
                 return found
 
-            for delay in (0, 0.8, 2):
-                await asyncio.sleep(delay)
-                entries = await api("Đọc nhật ký webhook", matches())
+            entries: list[discord.AuditLogEntry] = []
+            for delay in AUDIT_RETRY_DELAYS:
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                entries = await api("Đọc nhật ký tạo Webhook", matches())
                 if entries:
-                    for entry in reversed(entries):
-                        await self._enforce_audit_entry(
-                            guild, entry, entry.action, channel_id
-                        )
-                    return
-            log.warning(
-                "Could not attribute webhook update on channel %s in guild %s",
-                channel_id,
-                guild.id,
-            )
+                    break
+            if not entries:
+                return
 
-    async def audit(
-        self, guild: discord.Guild, action: discord.AuditLogAction, target: int
+            config = await self.bot.db.config(guild.id)
+            lang = config.language
+            for entry in reversed(entries):
+                if not self._mark_seen(entry.id) or entry.user_id is None:
+                    continue
+                if await self.is_nuke_exempt(guild, entry.user_id, config):
+                    continue
+                actor = await resolve_member(guild, entry.user_id)
+                webhook_id = int(getattr(entry.target, "id", 0) or 0)
+                deleted = await self._delete_webhook_object(
+                    channel, webhook_id, entry.target
+                )
+                outcome = await self._punish_actor(
+                    guild,
+                    actor,
+                    config,
+                    f"Moonys Anti-Nuke: tạo Webhook trái phép tại #{channel.name}",
+                )
+                await self._notify_owner_and_log(
+                    guild,
+                    config,
+                    t(lang, "botguard.antinuke_webhook_title"),
+                    t(
+                        lang,
+                        "botguard.antinuke_webhook_body",
+                        actor=actor.mention,
+                        actor_id=actor.id,
+                        channel_id=channel.id,
+                        webhook_id=webhook_id,
+                        audit_id=entry.id,
+                        webhook_status=t(
+                            lang,
+                            "botguard.webhook_deleted"
+                            if deleted
+                            else "botguard.webhook_delete_failed",
+                        ),
+                        outcome=outcome,
+                    ),
+                )
+
+    async def _trigger_mass_mod_defense(
+        self,
+        guild: discord.Guild,
+        actor: discord.Member,
+        config: GuildConfig,
+        action_name: str,
+        detail: str,
+        audit_id: int,
     ) -> None:
-        after = discord.utils.utcnow() - timedelta(seconds=20)
+        lang = config.language
+        outcome = await self._punish_actor(
+            guild,
+            actor,
+            config,
+            f"Moonys Anti-Nuke: {action_name} ({detail})",
+        )
+        await self.panic_change(
+            guild,
+            True,
+            t(lang, "panic.auto_reason", reasons=f"{action_name} ({detail})"),
+            discord.utils.time_snowflake(discord.utils.utcnow()),
+            automatic=True,
+        )
+        await self._notify_owner_and_log(
+            guild,
+            config,
+            t(lang, "botguard.mass_mod_title"),
+            t(
+                lang,
+                "botguard.mass_mod_body",
+                actor=actor.mention,
+                actor_id=actor.id,
+                action=action_name,
+                detail=detail,
+                audit_id=audit_id,
+                outcome=outcome,
+            ),
+        )
 
-        async def match() -> discord.AuditLogEntry | None:
+    @commands.Cog.listener()
+    async def on_member_ban(self, guild: discord.Guild, user: discord.User) -> None:
+        entry = await self._find_audit_entry(guild, discord.AuditLogAction.ban, user.id)
+        if entry is None or not self._mark_seen(entry.id) or entry.user_id is None:
+            return
+        config = await self.bot.db.config(guild.id)
+        if await self.is_nuke_exempt(guild, entry.user_id, config):
+            return
+        count = self.mass_mod.add((guild.id, entry.user_id), MASS_MOD_WINDOW)
+        if count < MASS_MOD_LIMIT:
+            return
+        actor = await resolve_member(guild, entry.user_id)
+        await self._trigger_mass_mod_defense(
+            guild,
+            actor,
+            config,
+            "ban",
+            t(config.language, "botguard.mass_mod_detail", count=count),
+            entry.id,
+        )
+
+    @commands.Cog.listener()
+    async def on_member_remove(self, member: discord.Member) -> None:
+        guild = member.guild
+        after = discord.utils.utcnow() - timedelta(seconds=AUDIT_RECENT_SECONDS)
+
+        async def scan() -> discord.AuditLogEntry | None:
             async for entry in guild.audit_logs(
-                limit=50, action=action, after=after, oldest_first=False
+                limit=5, after=after, oldest_first=False
             ):
-                if getattr(entry.target, "id", None) == target:
+                if entry.id in self.seen or not _is_recent_audit(entry):
+                    continue
+                if entry.action == discord.AuditLogAction.member_prune:
+                    return entry
+                if (
+                    entry.action == discord.AuditLogAction.kick
+                    and getattr(entry.target, "id", None) == member.id
+                ):
                     return entry
             return None
 
-        for delay in (0, 0.8, 2):
-            await asyncio.sleep(delay)
-            entry = await api("Đọc nhật ký kiểm duyệt", match())
-            if entry:
-                await self._enforce_audit_entry(guild, entry, action, target)
+        entry: discord.AuditLogEntry | None = None
+        for delay in AUDIT_RETRY_DELAYS[:2]:
+            if delay > 0:
+                await asyncio.sleep(delay)
+            try:
+                entry = await api("Đọc nhật ký kick/prune", scan())
+            except Problem:
                 return
-        log.warning(
-            "Could not attribute %s on %s in guild %s", action, target, guild.id
+            if entry is not None:
+                break
+        if entry is None or not self._mark_seen(entry.id) or entry.user_id is None:
+            return
+        config = await self.bot.db.config(guild.id)
+        if await self.is_nuke_exempt(guild, entry.user_id, config):
+            return
+        lang = config.language
+        if entry.action == discord.AuditLogAction.member_prune:
+            actor = await resolve_member(guild, entry.user_id)
+            await self._trigger_mass_mod_defense(
+                guild,
+                actor,
+                config,
+                "member_prune",
+                t(lang, "botguard.prune_detail"),
+                entry.id,
+            )
+            return
+
+        count = self.mass_mod.add((guild.id, entry.user_id), MASS_MOD_WINDOW)
+        if count < MASS_MOD_LIMIT:
+            return
+        actor = await resolve_member(guild, entry.user_id)
+        await self._trigger_mass_mod_defense(
+            guild,
+            actor,
+            config,
+            "kick",
+            t(lang, "botguard.mass_mod_detail", count=count),
+            entry.id,
         )
 
-    async def _enforce_audit_entry(
-        self,
-        guild: discord.Guild,
-        entry: discord.AuditLogEntry,
-        action: discord.AuditLogAction,
-        target: int,
-    ) -> None:
-        now = monotonic()
-        self.seen = {k: v for k, v in self.seen.items() if v > now - 70}
-        if entry.id in self.seen or entry.user_id in (
-            guild.owner_id,
-            guild.me.id,
-            None,
-        ):
+    @commands.Cog.listener()
+    async def on_message(self, message: discord.Message) -> None:
+        guild = message.guild
+        if guild is None or (guild.me and message.author.id == guild.me.id):
             return
-        self.seen[entry.id] = now
-        actor = await resolve_member(guild, entry.user_id)
-        if await check_bot_owner(self.bot, actor):
+        if not _is_mass_mention_message(message):
             return
         config = await self.bot.db.config(guild.id)
         lang = config.language
-        if any(r.id in config.trusted_roles for r in actor.roles):
+        is_webhook = bool(message.webhook_id)
+        if not is_webhook:
+            if not isinstance(message.author, discord.Member):
+                return
+            if staff(message.author, config) or await self.is_nuke_exempt(
+                guild, message.author, config
+            ):
+                return
+            sender_key = (guild.id, "user", message.author.id)
+        else:
+            assert message.webhook_id is not None
+            sender_key = (guild.id, "webhook", message.webhook_id)
+
+        now = monotonic()
+        if now >= self._flood_cleanup_at:
+            self._flood_history = {
+                k: dq
+                for k, dq in self._flood_history.items()
+                if dq and dq[-1][0] >= now - FLOOD_WINDOW
+            }
+            self._flood_cleanup_at = now + 60.0
+
+        dq = self._flood_history.setdefault(sender_key, deque(maxlen=20))
+        while dq and dq[0][0] < now - FLOOD_WINDOW:
+            dq.popleft()
+        dq.append((now, message))
+        if len(dq) < FLOOD_MESSAGE_THRESHOLD:
             return
-        if self.actions.add((guild.id, actor.id), 60) <= config.nuke_limit:
-            return
-        reason = t(
-            lang,
-            "botguard.antinuke_reason",
-            actor=actor.mention,
-            limit=config.nuke_limit,
-            action=action.name,
-            target=target,
-            audit_id=entry.id,
-        )
-        try:
-            check_target(actor)
-            await replace_roles(actor, [], "Moonys chống nuke")
-            reason += " " + t(lang, "botguard.antinuke_stripped")
-        except Problem as exc:
-            reason += f" {exc.render(lang)}"
-        title = t(lang, "botguard.antinuke_title")
-        await log_event(guild, config.logs, title, reason, lang=lang)
-        owner = await resolve_member(guild, guild.owner_id)
-        embed = EmbedFactory.build(title, reason, Tone.DANGER, lang=lang)
-        if not await attempt("Cảnh báo chủ server", owner.send(embed=embed)):
-            channel = guild.get_channel(config.alerts)
-            if isinstance(channel, discord.TextChannel):
-                await attempt(
-                    "Cảnh báo chủ server trong kênh",
-                    channel.send(
-                        owner.mention,
-                        embed=embed,
-                        allowed_mentions=discord.AllowedMentions(users=[owner]),
+
+        offending = [msg for _, msg in dq]
+        self._flood_history.pop(sender_key, None)
+        for msg in offending:
+            await attempt("Xóa tin nhắn flood mention", msg.delete())
+
+        if is_webhook and message.webhook_id is not None:
+            deleted = await self._delete_webhook_object(
+                message.channel,  # type: ignore[arg-type]
+                message.webhook_id,
+            )
+            await self._notify_owner_and_log(
+                guild,
+                config,
+                t(lang, "botguard.flood_title"),
+                t(
+                    lang,
+                    "botguard.flood_webhook_body",
+                    webhook_id=message.webhook_id,
+                    channel_id=message.channel.id,
+                    count=len(offending),
+                    webhook_status=t(
+                        lang,
+                        "botguard.webhook_deleted"
+                        if deleted
+                        else "botguard.webhook_delete_failed",
                     ),
+                ),
+            )
+            return
+
+        assert isinstance(message.author, discord.Member)
+        member = message.author
+        action_status = t(lang, "botguard.flood_failed")
+        quarantined = False
+        if (
+            config.anti_nuke_punishment != "ban"
+            and config.room
+            and config.quarantine_role
+        ):
+            try:
+                await self.bot.cog(Quarantine).open_case(
+                    member,
+                    f"Flood mass-mention ({len(offending)} tin trong 10s)",
                 )
+                quarantined = True
+                action_status = t(lang, "botguard.flood_quarantined")
+            except Problem:
+                quarantined = False
+
+        if not quarantined:
+            try:
+                check_target(member)
+                if await attempt(
+                    "Ban tài khoản flood mention",
+                    guild.ban(
+                        member,
+                        delete_message_seconds=86400,
+                        reason=f"Moonys chống flood mention ({len(offending)} tin trong 10s)",
+                    ),
+                ):
+                    action_status = t(lang, "botguard.flood_banned")
+            except Problem as exc:
+                action_status = exc.render(lang)
+
+        await self._notify_owner_and_log(
+            guild,
+            config,
+            t(lang, "botguard.flood_title"),
+            t(
+                lang,
+                "botguard.flood_user_body",
+                member=member.mention,
+                member_id=member.id,
+                channel_id=message.channel.id,
+                count=len(offending),
+                action_status=action_status,
+            ),
+        )
 
 
 async def setup(bot: Moonys) -> None:

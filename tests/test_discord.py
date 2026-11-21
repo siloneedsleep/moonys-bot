@@ -38,10 +38,18 @@ from bot.database.models import (
     GiveawayTemplateConfig,
     GuildConfig,
     LockdownSnapshot,
+    ServerBackupSnapshot,
     UserEconomy,
 )
 from bot.main import Moonys
 from bot.services.lockdown import MASK, Lockdown, capture, changes
+from bot.ui.embed_builder_v2 import (
+    EmbedBuilderView,
+    EmbedContentModal,
+    EmbedFieldModal,
+    EmbedMediaModal,
+    EmbedMetaModal,
+)
 from bot.ui.setup_v2 import PAGES, GiveawayThemeModal, SetupView
 from bot.ui.views import (
     GiveawayEntrantsView,
@@ -51,9 +59,11 @@ from bot.ui.views import (
     HelpSelect,
     HelpView,
     IncidentButton,
+    RulesAgreeButton,
     giveaway_view,
     incident_view,
     parse_button_emoji,
+    rules_view,
 )
 from bot.utils.checks import (
     Handled,
@@ -151,7 +161,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_command_inventory_and_setup_payloads(self) -> None:
         self.assertEqual(len(self.bot.cogs), 10)
-        self.assertEqual(len(self.bot.tree.get_commands()), 28)
+        self.assertEqual(len(self.bot.tree.get_commands()), 33)
         self.assertIsNone(self.bot.help_command)
         self.assertIn("bot.cogs.help", self.bot.extensions)
         self.assertIn("bot.cogs.admin", self.bot.extensions)
@@ -164,8 +174,19 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         say_cmd = self.bot.tree.get_command("say")
         self.assertIsNotNone(say_cmd)
         self.assertIsNone(self.bot.get_command("say"))
+        rules_cmd = self.bot.tree.get_command("rules")
+        self.assertIsNotNone(rules_cmd)
+        self.assertIsNone(self.bot.get_command("rules"))
+        embed_cmd = self.bot.tree.get_command("embed")
+        self.assertIsNotNone(embed_cmd)
+        self.assertIsNone(self.bot.get_command("embed"))
         self.assertIsNotNone(self.bot.tree.get_command("lang"))
+        wl_group = self.bot.tree.get_command("whitelist")
+        self.assertIsInstance(wl_group, discord.app_commands.Group)
+        self.assertEqual({c.name for c in wl_group.commands}, {"add", "remove", "list"})
         for name in (
+            "backup",
+            "restore",
             "gconfig",
             "gcreate",
             "gend",
@@ -216,6 +237,9 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(gview.children[0].item.label, "🎉 Tham gia (3)")
         self.assertEqual(gview.children[0].item.custom_id, "gw:join:8888")
         self.assertEqual(gview.children[1].item.custom_id, "gw_list:8888")
+        rview = rules_view(102)
+        self.assertTrue(rview.is_persistent())
+        self.assertEqual(rview.children[0].item.custom_id, "rules:agree:102")
 
     async def test_restrictions_prefix_and_slash(self) -> None:
         guild, channel = self.guild, self.guild.get_channel(201)
@@ -374,35 +398,50 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
     async def test_raid_velocity_crossing_and_anti_nuke_attribution(self) -> None:
         guild = self.guild
         security = self.bot.get_cog("Security")
-        await self.bot.db.configure(guild.id, join_limit=1, nuke_limit=1)
-        with patch.object(security, "panic_change", AsyncMock()) as panic:
+        await self.bot.db.configure(guild.id, join_limit=1)
+        with (
+            patch.object(security, "panic_change", AsyncMock()) as panic,
+            patch.object(discord.Guild, "ban", AsyncMock()) as wave_ban,
+        ):
             await security.on_member_join(guild.get_member(41))
             await security.on_member_join(guild.get_member(42))
             panic.assert_awaited_once()
             self.assertTrue(panic.await_args.kwargs["automatic"])
+            self.assertGreaterEqual(wave_ban.await_count, 2)
 
-        entry = SimpleNamespace(id=1, target=discord.Object(201), user_id=41)
+        # Zero-Trust Anti-Nuke: threshold=1 on channel_delete strips immediately and DMs owner
+        entry = SimpleNamespace(
+            id=1,
+            action=discord.AuditLogAction.channel_delete,
+            target=discord.Object(201),
+            user_id=41,
+            created_at=discord.utils.utcnow(),
+        )
 
         async def entries(
             guild: discord.Guild, **kwargs: object
         ) -> AsyncIterator[SimpleNamespace]:
             yield entry
 
+        deleted_channel = SimpleNamespace(id=201, name="general", guild=guild)
         with (
             patch.object(discord.Guild, "audit_logs", entries),
             patch.object(discord.Member, "edit", AsyncMock()) as edit,
             patch.object(discord.Member, "send", AsyncMock()) as dm,
         ):
-            await security.audit(guild, discord.AuditLogAction.channel_delete, 201)
-            await security.audit(guild, discord.AuditLogAction.channel_delete, 201)
-            edit.assert_not_awaited()
-            entry.id = 2
-            await security.audit(guild, discord.AuditLogAction.role_delete, 201)
+            await security.on_guild_channel_delete(deleted_channel)
+            edit.assert_awaited_once()
             self.assertEqual(edit.await_args.kwargs["roles"], [])
             dm.assert_awaited_once()
-            await self.bot.db.configure(guild.id, trusted_roles=[102])
-            entry.id = 3
-            await security.audit(guild, discord.AuditLogAction.ban, 201)
+
+            # Duplicate audit ID is ignored
+            await security.on_guild_channel_delete(deleted_channel)
+            self.assertEqual(edit.await_count, 1)
+
+            # Whitelisted user ID is strictly exempt
+            await self.bot.db.configure(guild.id, whitelisted_user_ids=[41])
+            entry.id = 2
+            await security.on_guild_channel_delete(deleted_channel)
             self.assertEqual(edit.await_count, 1)
 
     async def test_heal_deleted_honeypot_and_warning(self) -> None:
@@ -630,20 +669,17 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
     async def test_anti_nuke_webhook_updates_and_unverified_bot(self) -> None:
         guild = self.guild
         security = self.bot.get_cog("Security")
-        await self.bot.db.configure(guild.id, nuke_limit=1)
 
+        hook = MagicMock()
+        hook.id = 901
+        hook.delete = AsyncMock()
         wh_entries = [
             SimpleNamespace(
                 id=801,
                 action=discord.AuditLogAction.webhook_create,
                 target=SimpleNamespace(id=901, channel_id=201),
                 user_id=41,
-            ),
-            SimpleNamespace(
-                id=802,
-                action=discord.AuditLogAction.webhook_update,
-                target=SimpleNamespace(id=901, channel_id=201),
-                user_id=41,
+                created_at=discord.utils.utcnow(),
             ),
         ]
 
@@ -655,29 +691,72 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(discord.Guild, "audit_logs", webhook_logs),
+            patch.object(
+                discord.TextChannel, "webhooks", AsyncMock(return_value=[hook])
+            ),
             patch.object(discord.Member, "edit", AsyncMock()) as edit,
             patch.object(discord.Member, "send", AsyncMock()) as dm,
         ):
             await security.on_webhooks_update(guild.get_channel(201))
+            hook.delete.assert_awaited_once()
             edit.assert_awaited_once()
             self.assertEqual(edit.await_args.kwargs["roles"], [])
             dm.assert_awaited_once()
 
-        # Unverified bot triggers bot_add audit check
-        unverified_bot = MagicMock(spec=discord.Member)
-        unverified_bot.id = 7777
-        unverified_bot.name = "roguebot"
-        unverified_bot.mention = "<@7777>"
-        unverified_bot.bot = True
-        unverified_bot.guild = guild
-        unverified_bot.avatar = None
-        unverified_bot.created_at = discord.utils.utcnow()
-        unverified_bot.public_flags = discord.PublicUserFlags._from_value(0)
-        with patch.object(security, "audit", AsyncMock()) as audit_mock:
-            await security.on_member_join(unverified_bot)
-            audit_mock.assert_awaited_once_with(
-                guild, discord.AuditLogAction.bot_add, 7777
-            )
+        # Unauthorized bot join (not in trusted_bot_ids, invited by non-owner 41) -> ban bot & strip inviter
+        rogue_bot = MagicMock(spec=discord.Member)
+        rogue_bot.id = 7777
+        rogue_bot.name = "roguebot"
+        rogue_bot.mention = "<@7777>"
+        rogue_bot.bot = True
+        rogue_bot.guild = guild
+        rogue_bot.avatar = None
+        rogue_bot.top_role = guild.get_role(102)
+        rogue_bot.created_at = discord.utils.utcnow()
+        rogue_bot.public_flags = discord.PublicUserFlags._from_value(0)
+
+        bot_entry = SimpleNamespace(
+            id=805,
+            action=discord.AuditLogAction.bot_add,
+            target=SimpleNamespace(id=7777),
+            user_id=41,
+            created_at=discord.utils.utcnow(),
+        )
+
+        async def bot_logs(
+            self_guild: discord.Guild, **kwargs: object
+        ) -> AsyncIterator[SimpleNamespace]:
+            yield bot_entry
+
+        with (
+            patch.object(discord.Guild, "audit_logs", bot_logs),
+            patch.object(discord.Guild, "ban", AsyncMock()) as ban_mock,
+            patch.object(discord.Member, "edit", AsyncMock()) as strip_inviter,
+            patch.object(discord.Member, "send", AsyncMock()) as dm_owner,
+        ):
+            await security.on_member_join(rogue_bot)
+            ban_mock.assert_awaited_once()
+            self.assertEqual(ban_mock.await_args.args[0].id, 7777)
+            strip_inviter.assert_awaited_once()
+            self.assertEqual(strip_inviter.await_args.kwargs["roles"], [])
+            dm_owner.assert_awaited_once()
+
+        # Trusted bot in trusted_bot_ids is allowed immediately without banning
+        await self.bot.db.configure(guild.id, trusted_bot_ids=[7777])
+        with patch.object(discord.Guild, "ban", AsyncMock()) as ban_trusted:
+            await security.on_member_join(rogue_bot)
+            ban_trusted.assert_not_awaited()
+
+        # Untrusted bot invited directly by guild.owner_id (99) is allowed
+        await self.bot.db.configure(guild.id, trusted_bot_ids=[])
+        bot_entry.id = 806
+        bot_entry.user_id = 99
+        with (
+            patch.object(discord.Guild, "audit_logs", bot_logs),
+            patch.object(discord.Guild, "ban", AsyncMock()) as ban_owner_bot,
+        ):
+            await security.on_member_join(rogue_bot)
+            ban_owner_bot.assert_not_awaited()
 
     async def test_lockdown_invites_disabled_and_non_community_fallback(self) -> None:
         lock = Lockdown(self.bot)
@@ -2327,3 +2406,863 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.bot, "is_owner", AsyncMock(return_value=True)):
             bot_vis = await help_cog._visible_commands(bot_owner)
             self.assertEqual(bot_vis["gconfig"].badge, "[Owner Server]")
+
+    async def test_zero_trust_whitelist_escalation_punishment_and_mass_mod(
+        self,
+    ) -> None:
+        guild = self.guild
+        security = self.bot.get_cog("Security")
+        member_regular = guild.get_member(41)
+        guild_owner = guild.get_member(99)
+
+        non_owner_admin = MagicMock(spec=discord.Member)
+        non_owner_admin.id = 88
+        non_owner_admin.guild = guild
+        non_owner_admin.mention = "<@88>"
+        non_owner_admin.top_role = guild.get_role(102)
+        non_owner_admin.roles = [guild.default_role, guild.get_role(102)]
+        non_owner_admin.guild_permissions = discord.Permissions(administrator=True)
+
+        self.bot.settings = Settings(
+            "offline", "!", "", "test", Path(":memory:"), None, owner_id=777
+        )
+        bot_owner = MagicMock(spec=discord.Member)
+        bot_owner.id = 777
+        bot_owner.guild = guild
+        bot_owner.guild_permissions = discord.Permissions.none()
+
+        def _make_inter(user: discord.Member) -> MagicMock:
+            inter = MagicMock(spec=discord.Interaction)
+            inter.client = self.bot
+            inter.guild = guild
+            inter.user = user
+            inter.response.is_done.return_value = False
+            inter.response.send_message = AsyncMock()
+            inter.followup.send = AsyncMock()
+            return inter
+
+        # 1. /whitelist strictly denies regular members AND non-owner Admins
+        for denied in (member_regular, non_owner_admin):
+            with self.assertRaises(RankDenied) as err:
+                await security.whitelist_add.callback(
+                    security, _make_inter(denied), member_regular
+                )
+            self.assertEqual(err.exception.rank, "Owner Server")
+            with self.assertRaises(RankDenied):
+                await security.whitelist_list.callback(security, _make_inter(denied))
+
+        # Owner Server adds human & bot to whitelist, lists, then removes
+        bot_target = SimpleNamespace(id=5555, mention="<@5555>", bot=True)
+        await security.whitelist_add.callback(
+            security, _make_inter(guild_owner), member_regular
+        )
+        await security.whitelist_add.callback(
+            security, _make_inter(bot_owner), bot_target
+        )
+        cfg = await self.bot.db.config(guild.id)
+        self.assertIn(41, cfg.whitelisted_user_ids)
+        self.assertIn(5555, cfg.trusted_bot_ids)
+
+        list_inter = _make_inter(guild_owner)
+        await security.whitelist_list.callback(security, list_inter)
+        list_embed = list_inter.response.send_message.await_args.kwargs["embed"]
+        self.assertIn("<@41>", list_embed.description)
+        self.assertIn("<@5555>", list_embed.description)
+        self.assertIn("Tước toàn bộ Role", list_embed.description)
+
+        await security.whitelist_remove.callback(
+            security, _make_inter(guild_owner), member_regular
+        )
+        self.assertNotIn(41, (await self.bot.db.config(guild.id)).whitelisted_user_ids)
+
+        # 2. Dangerous permission escalation on role_update reverts role & strips non-whitelisted actor
+        before_role = MagicMock(spec=discord.Role)
+        before_role.id = 102
+        before_role.name = "Ordinary"
+        before_role.guild = guild
+        before_role.permissions = discord.Permissions(send_messages=True)
+
+        after_role = MagicMock(spec=discord.Role)
+        after_role.id = 102
+        after_role.name = "Ordinary"
+        after_role.mention = "<@&102>"
+        after_role.guild = guild
+        after_role.permissions = discord.Permissions(
+            send_messages=True, administrator=True, ban_members=True
+        )
+        after_role.edit = AsyncMock()
+
+        esc_entry = SimpleNamespace(
+            id=910,
+            action=discord.AuditLogAction.role_update,
+            target=SimpleNamespace(id=102),
+            user_id=41,
+            created_at=discord.utils.utcnow(),
+        )
+
+        async def esc_logs(
+            self_guild: discord.Guild, **kwargs: object
+        ) -> AsyncIterator[SimpleNamespace]:
+            yield esc_entry
+
+        with (
+            patch.object(discord.Guild, "audit_logs", esc_logs),
+            patch.object(discord.Member, "edit", AsyncMock()) as strip_actor,
+            patch.object(discord.Member, "send", AsyncMock()) as dm_owner,
+        ):
+            await security.on_guild_role_update(before_role, after_role)
+            after_role.edit.assert_awaited_once()
+            self.assertEqual(
+                after_role.edit.await_args.kwargs["permissions"],
+                before_role.permissions,
+            )
+            strip_actor.assert_awaited_once()
+            dm_owner.assert_awaited_once()
+
+        # 3. Punishment mode: "strip" falls back to ban on Forbidden; "ban" bans directly
+        forbidden = discord.Forbidden(
+            SimpleNamespace(status=403, reason="Forbidden"), "Missing permissions"
+        )
+        role_del_entry = SimpleNamespace(
+            id=920,
+            action=discord.AuditLogAction.role_delete,
+            target=SimpleNamespace(id=102),
+            user_id=41,
+            created_at=discord.utils.utcnow(),
+        )
+
+        async def role_del_logs(
+            self_guild: discord.Guild, **kwargs: object
+        ) -> AsyncIterator[SimpleNamespace]:
+            yield role_del_entry
+
+        with (
+            patch.object(discord.Guild, "audit_logs", role_del_logs),
+            patch.object(discord.Member, "edit", AsyncMock(side_effect=forbidden)),
+            patch.object(discord.Guild, "ban", AsyncMock()) as fallback_ban,
+            patch.object(discord.Member, "send", AsyncMock()),
+        ):
+            await security.on_guild_role_delete(
+                SimpleNamespace(id=102, name="Ordinary", guild=guild)
+            )
+            fallback_ban.assert_awaited_once()
+
+        # /setup punishment toggle switches strip <-> ban
+        setup_view = SetupView(
+            self.bot, guild_owner.id, await self.bot.db.config(guild.id), 3
+        )
+        setup_inter = MagicMock(spec=discord.Interaction)
+        setup_inter.client = self.bot
+        setup_inter.guild = guild
+        setup_inter.user = guild_owner
+        setup_inter.response.is_done.return_value = False
+        setup_inter.response.defer = AsyncMock()
+        setup_inter.edit_original_response = AsyncMock()
+        await setup_view.update(setup_inter, "punishment", None)
+        self.assertEqual(
+            (await self.bot.db.config(guild.id)).anti_nuke_punishment, "ban"
+        )
+        await setup_view.update(setup_inter, "punishment", None)
+        self.assertEqual(
+            (await self.bot.db.config(guild.id)).anti_nuke_punishment, "strip"
+        )
+
+        # 4. Mass Ban/Kick (>=2 in 30s) & instant member_prune trigger strip + Auto-Panic
+        mod_entries = [
+            SimpleNamespace(
+                id=931,
+                action=discord.AuditLogAction.ban,
+                target=SimpleNamespace(id=3001),
+                user_id=41,
+                created_at=discord.utils.utcnow(),
+            )
+        ]
+
+        async def mod_logs(
+            self_guild: discord.Guild, **kwargs: object
+        ) -> AsyncIterator[SimpleNamespace]:
+            for e in mod_entries:
+                yield e
+
+        with (
+            patch.object(discord.Guild, "audit_logs", mod_logs),
+            patch.object(discord.Member, "edit", AsyncMock()) as strip_mod,
+            patch.object(security, "panic_change", AsyncMock()) as panic_mod,
+            patch.object(discord.Member, "send", AsyncMock()),
+        ):
+            # 1st ban does not trigger yet
+            await security.on_member_ban(guild, SimpleNamespace(id=3001))
+            strip_mod.assert_not_awaited()
+            panic_mod.assert_not_awaited()
+
+            # 2nd action (kick within 30s) triggers strip + Auto-Panic
+            mod_entries[:] = [
+                SimpleNamespace(
+                    id=932,
+                    action=discord.AuditLogAction.kick,
+                    target=SimpleNamespace(id=3002),
+                    user_id=41,
+                    created_at=discord.utils.utcnow(),
+                )
+            ]
+            await security.on_member_remove(SimpleNamespace(id=3002, guild=guild))
+            strip_mod.assert_awaited_once()
+            panic_mod.assert_awaited_once()
+            self.assertTrue(panic_mod.await_args.kwargs["automatic"])
+
+            # member_prune triggers immediately on 1st event
+            mod_entries[:] = [
+                SimpleNamespace(
+                    id=933,
+                    action=discord.AuditLogAction.member_prune,
+                    target=None,
+                    user_id=42,
+                    created_at=discord.utils.utcnow(),
+                )
+            ]
+            await security.on_member_remove(SimpleNamespace(id=3003, guild=guild))
+            self.assertEqual(strip_mod.await_count, 2)
+            self.assertEqual(panic_mod.await_count, 2)
+
+    async def test_retroactive_wave_purge_mention_flood_and_backup_restore(
+        self,
+    ) -> None:
+        import sys
+
+        sec_mod = sys.modules["bot.cogs.security"]
+        guild = self.guild
+        channel = guild.get_channel(201)
+        security = self.bot.get_cog("Security")
+        quarantine = self.bot.get_cog("Quarantine")
+        help_cog = self.bot.get_cog("Help")
+        guild_owner = guild.get_member(99)
+        member_regular = guild.get_member(41)
+
+        non_owner_admin = MagicMock(spec=discord.Member)
+        non_owner_admin.id = 88
+        non_owner_admin.guild = guild
+        non_owner_admin.guild_permissions = discord.Permissions(administrator=True)
+
+        # 1. Retroactive Wave Purge: bans fresh/no-avatar raiders, quarantines >30d+avatar, skips staff
+        now_dt = discord.utils.utcnow()
+        await self.bot.db.configure(
+            guild.id, room=201, quarantine_role=103, staff_roles=[101]
+        )
+
+        def _fake_joiner(
+            uid: int, age_days: int, *, avatar: object | None, staff_role: bool = False
+        ) -> MagicMock:
+            m = MagicMock(spec=discord.Member)
+            m.id = uid
+            m.name = f"user_{uid}"
+            m.mention = f"<@{uid}>"
+            m.bot = False
+            m.guild = guild
+            m.avatar = avatar
+            m.created_at = now_dt - timedelta(days=age_days)
+            m.public_flags = discord.PublicUserFlags._from_value(0)
+            role = guild.get_role(101 if staff_role else 102)
+            m.roles = [guild.default_role, role]
+            m.top_role = role
+            m.guild_permissions = discord.Permissions.none()
+            return m
+
+        fresh_raider = _fake_joiner(8001, 2, avatar=None)
+        older_legit = _fake_joiner(8002, 120, avatar="pic")
+        staff_joiner = _fake_joiner(8003, 5, avatar=None, staff_role=True)
+        joiner_map = {8001: fresh_raider, 8002: older_legit, 8003: staff_joiner}
+        for m in joiner_map.values():
+            security.joins.record(
+                guild.id, m, burst_window=10, slow_window=120, now=5000.0
+            )
+
+        orig_get_member = guild.get_member
+        with (
+            patch.object(
+                discord.Guild,
+                "get_member",
+                side_effect=lambda uid: joiner_map.get(uid) or orig_get_member(uid),
+            ),
+            patch.object(discord.Guild, "ban", AsyncMock()) as wave_ban,
+            patch.object(quarantine, "open_case", AsyncMock()) as wave_q,
+        ):
+            banned, q_cnt, skipped = await security._retroactive_wave_purge(
+                guild, await self.bot.db.config(guild.id), "raid spike", now=5010.0
+            )
+            self.assertEqual((banned, q_cnt, skipped), (1, 1, 1))
+            self.assertEqual(wave_ban.await_args.args[0].id, 8001)
+            self.assertEqual(wave_q.await_args.args[0].id, 8002)
+
+        # 2. Webhook & Mass-Mention Flood Shield (>=3 in 10s deletes msgs + deletes webhook / quarantines user)
+        flood_hook = MagicMock()
+        flood_hook.id = 99901
+        flood_hook.delete = AsyncMock()
+        wh_msgs = []
+        for idx in range(3):
+            msg = MagicMock(spec=discord.Message)
+            msg.id = 7000 + idx
+            msg.guild = guild
+            msg.channel = channel
+            msg.webhook_id = 99901
+            msg.author = SimpleNamespace(id=99901, bot=True)
+            msg.content = "@everyone free nitro"
+            msg.mention_everyone = True
+            msg.mentions = []
+            msg.delete = AsyncMock()
+            wh_msgs.append(msg)
+
+        with (
+            patch.object(
+                discord.TextChannel, "webhooks", AsyncMock(return_value=[flood_hook])
+            ),
+            patch.object(discord.Member, "send", AsyncMock()),
+        ):
+            for msg in wh_msgs:
+                await security.on_message(msg)
+            for msg in wh_msgs:
+                msg.delete.assert_awaited_once()
+            flood_hook.delete.assert_awaited_once()
+
+        # Non-staff user sending 3 messages with >=5 unique user mentions in 10s -> delete + quarantine
+        user_msgs = []
+        for idx in range(3):
+            msg = MagicMock(spec=discord.Message)
+            msg.id = 7100 + idx
+            msg.guild = guild
+            msg.channel = channel
+            msg.webhook_id = None
+            msg.author = member_regular
+            msg.content = "<@1> <@2> <@3> <@4> <@5>"
+            msg.mention_everyone = False
+            msg.mentions = [SimpleNamespace(id=i) for i in range(1, 6)]
+            msg.delete = AsyncMock()
+            user_msgs.append(msg)
+
+        with (
+            patch.object(quarantine, "open_case", AsyncMock()) as flood_q,
+            patch.object(discord.Member, "send", AsyncMock()),
+        ):
+            for msg in user_msgs:
+                await security.on_message(msg)
+            for msg in user_msgs:
+                msg.delete.assert_awaited_once()
+            flood_q.assert_awaited_once()
+
+        # 3. /backup & /restore (owner-locked + 2-step confirm + skips intact + skips auto-backup in panic)
+        def _make_ctx(author: discord.Member) -> MagicMock:
+            ctx = MagicMock(spec=commands.Context)
+            ctx.bot = self.bot
+            ctx.guild = guild
+            ctx.author = author
+            ctx.interaction = None
+            sent_msg = MagicMock()
+            sent_msg.edit = AsyncMock()
+            ctx.send = AsyncMock(return_value=sent_msg)
+            return ctx
+
+        for denied in (member_regular, non_owner_admin):
+            with self.assertRaises(RankDenied):
+                await security.backup.callback(security, _make_ctx(denied))
+            with self.assertRaises(RankDenied):
+                await security.restore.callback(security, _make_ctx(denied))
+
+        # Auto-backup skips when LockdownSnapshot is active
+        await self.bot.db.save(LockdownSnapshot(guild.id, incident=55))
+        self.assertIsNone(await security.save_guild_backup(guild, automatic=True))
+        await self.bot.db.delete(LockdownSnapshot(guild.id, incident=55))
+
+        # Manual /backup persists ServerBackupSnapshot
+        backup_ctx = _make_ctx(guild_owner)
+        await security.backup.callback(security, backup_ctx)
+        saved_snap = await self.bot.db.find(ServerBackupSnapshot, guild.id, 0)
+        self.assertIsNotNone(saved_snap)
+        self.assertGreaterEqual(len(saved_snap.roles), 3)
+        self.assertGreaterEqual(len(saved_snap.channels), 1)
+
+        # Add a synthetic missing role, category & channel to snapshot and run /restore
+        saved_snap.roles.append(
+            {
+                "id": 9991,
+                "name": "MissingRole",
+                "color": 0x123456,
+                "permissions": 0,
+                "hoist": False,
+                "mentionable": True,
+                "position": 9,
+            }
+        )
+        saved_snap.categories.append(
+            {"id": 9992, "name": "MissingCat", "position": 0, "overwrites": []}
+        )
+        saved_snap.channels.append(
+            {
+                "id": 9993,
+                "name": "missing-room",
+                "type": "text",
+                "topic": "Restored topic",
+                "position": 1,
+                "category_name": "MissingCat",
+                "nsfw": False,
+                "slowmode_delay": 0,
+                "bitrate": None,
+                "user_limit": None,
+                "overwrites": [],
+            }
+        )
+        await self.bot.db.save(saved_snap)
+
+        restore_ctx = _make_ctx(guild_owner)
+        await security.restore.callback(security, restore_ctx)
+        confirm_view = restore_ctx.send.await_args.kwargs["view"]
+        self.assertIsInstance(confirm_view, sec_mod.RestoreConfirmView)
+
+        # Non-owner clicking confirm is rejected
+        bad_inter = MagicMock(spec=discord.Interaction)
+        bad_inter.client = self.bot
+        bad_inter.guild = guild
+        bad_inter.user = non_owner_admin
+        with self.assertRaises(RankDenied):
+            await confirm_view.confirm_button.callback(bad_inter)
+
+        # Owner clicks confirm -> recreates ONLY missing role, category, and channel
+        ok_inter = MagicMock(spec=discord.Interaction)
+        ok_inter.client = self.bot
+        ok_inter.guild = guild
+        ok_inter.user = guild_owner
+        ok_inter.response.edit_message = AsyncMock()
+        ok_inter.edit_original_response = AsyncMock()
+
+        created_role = SimpleNamespace(id=9991, name="MissingRole")
+        created_cat = SimpleNamespace(id=9992, name="MissingCat")
+        with (
+            patch.object(
+                discord.Guild, "create_role", AsyncMock(return_value=created_role)
+            ) as mk_role,
+            patch.object(
+                discord.Guild, "create_category", AsyncMock(return_value=created_cat)
+            ) as mk_cat,
+            patch.object(discord.Guild, "create_text_channel", AsyncMock()) as mk_text,
+            patch("bot.services.backup.asyncio.sleep", AsyncMock()),
+        ):
+            await confirm_view.confirm_button.callback(ok_inter)
+            mk_role.assert_awaited_once()
+            self.assertEqual(mk_role.await_args.kwargs["name"], "MissingRole")
+            mk_cat.assert_awaited_once()
+            self.assertEqual(mk_cat.await_args.kwargs["name"], "MissingCat")
+            mk_text.assert_awaited_once()
+            self.assertEqual(mk_text.await_args.kwargs["name"], "missing-room")
+            self.assertEqual(mk_text.await_args.kwargs["category"], created_cat)
+            ok_inter.edit_original_response.assert_awaited_once()
+
+        # 4. /help exposes whitelist subcommands, backup & restore ONLY to Owner Server / Owner BOT
+        reg_vis = await help_cog._visible_commands(member_regular)
+        adm_vis = await help_cog._visible_commands(non_owner_admin)
+        own_vis = await help_cog._visible_commands(guild_owner)
+        for cmd_key in (
+            "whitelist add",
+            "whitelist remove",
+            "whitelist list",
+            "backup",
+            "restore",
+        ):
+            self.assertNotIn(cmd_key, reg_vis)
+            self.assertNotIn(cmd_key, adm_vis)
+            self.assertEqual(own_vis[cmd_key].badge, "[Owner Server]")
+
+    async def test_rules_embed_verify_button_and_say_server_thumbnail(self) -> None:
+        import re
+
+        guild = self.guild
+        channel = guild.get_channel(201)
+        admin_cog = self.bot.get_cog("Admin")
+        help_cog = self.bot.get_cog("Help")
+        guild_owner = guild.get_member(99)
+        member_regular = guild.get_member(41)
+        verify_role = guild.get_role(102)
+
+        non_owner_admin = MagicMock(spec=discord.Member)
+        non_owner_admin.id = 88
+        non_owner_admin.guild = guild
+        non_owner_admin.guild_permissions = discord.Permissions(administrator=True)
+
+        def _make_inter(user: discord.Member) -> MagicMock:
+            inter = MagicMock(spec=discord.Interaction)
+            inter.client = self.bot
+            inter.guild = guild
+            inter.channel = channel
+            inter.user = user
+            inter.response.is_done.return_value = False
+            inter.response.defer = AsyncMock()
+            inter.response.send_message = AsyncMock()
+            inter.followup.send = AsyncMock()
+            return inter
+
+        # 1. /rules strictly denies regular members & non-owner Admins
+        for denied in (member_regular, non_owner_admin):
+            with self.assertRaises(RankDenied) as err:
+                await admin_cog.rules.callback(admin_cog, _make_inter(denied))
+            self.assertEqual(err.exception.rank, "Owner Server")
+
+        # Reject @everyone as verify_role & invalid banner URL
+        with self.assertRaises(Problem):
+            await admin_cog.rules.callback(
+                admin_cog, _make_inter(guild_owner), verify_role=guild.default_role
+            )
+        with self.assertRaises(Problem):
+            await admin_cog.rules.callback(
+                admin_cog,
+                _make_inter(guild_owner),
+                banner_url="ftp://bad.example/a.png",
+            )
+
+        # 2. /rules posts branded Embed with server avatar thumbnail, banner, footer & verify button
+        fake_bot_user = SimpleNamespace(
+            id=1,
+            display_avatar=SimpleNamespace(url="https://cdn.example.com/bot.png"),
+        )
+        fake_icon = SimpleNamespace(url="https://cdn.example.com/server-icon.png")
+        posted_msg = SimpleNamespace(jump_url="https://discord.com/channels/100/201/55")
+
+        with (
+            patch.object(Moonys, "user", property(lambda _: fake_bot_user)),
+            patch.object(discord.Guild, "icon", property(lambda _: fake_icon)),
+            patch.object(
+                discord.TextChannel, "send", AsyncMock(return_value=posted_msg)
+            ) as send_mock,
+        ):
+            owner_inter = _make_inter(guild_owner)
+            await admin_cog.rules.callback(
+                admin_cog,
+                owner_inter,
+                channel=channel,
+                banner_url="https://cdn.example.com/rules-banner.png",
+                verify_role=verify_role,
+            )
+            kwargs = send_mock.await_args.kwargs
+            embed = kwargs["embed"]
+            self.assertEqual(
+                embed.author.name, f"HỆ THỐNG QUẢN TRỊ {guild.name.upper()}"
+            )
+            self.assertEqual(embed.title, "📜 NỘI QUY CỘNG ĐỒNG MOONYS")
+            self.assertLessEqual(len(embed.description), 4096)
+            self.assertIn("https://discord.com/terms", embed.description)
+            self.assertIn("https://discord.com/guidelines", embed.description)
+            self.assertIn("**5.", embed.description)
+            self.assertIn("> ", embed.description)
+            self.assertEqual(
+                embed.thumbnail.url, "https://cdn.example.com/server-icon.png"
+            )
+            self.assertEqual(
+                embed.image.url, "https://cdn.example.com/rules-banner.png"
+            )
+            self.assertEqual(
+                embed.footer.text,
+                f"{guild.name} • Tuân thủ nội quy để giữ môi trường văn minh",
+            )
+            self.assertEqual(embed.footer.icon_url, "https://cdn.example.com/bot.png")
+            self.assertIsNotNone(embed.timestamp)
+            self.assertTrue(kwargs["view"].is_persistent())
+            self.assertEqual(
+                kwargs["view"].children[0].item.custom_id,
+                f"rules:agree:{verify_role.id}",
+            )
+            self.assertTrue(
+                owner_inter.followup.send.await_args.kwargs["ephemeral"]
+                if owner_inter.followup.send.await_count
+                else owner_inter.response.send_message.await_args.kwargs["ephemeral"]
+            )
+
+            # /say with use_embed=True sets guild.icon.url as thumbnail automatically
+            say_inter = _make_inter(guild_owner)
+            await admin_cog.say.callback(
+                admin_cog,
+                say_inter,
+                "Thông báo mới",
+                channel=channel,
+                use_embed=True,
+                title="Tin tức",
+            )
+            say_embed = send_mock.await_args.kwargs["embed"]
+            self.assertEqual(
+                say_embed.thumbnail.url, "https://cdn.example.com/server-icon.png"
+            )
+
+        # Fallback thumbnail to bot avatar when server has no icon
+        with (
+            patch.object(Moonys, "user", property(lambda _: fake_bot_user)),
+            patch.object(discord.Guild, "icon", property(lambda _: None)),
+            patch.object(
+                discord.TextChannel, "send", AsyncMock(return_value=posted_msg)
+            ) as send_fallback,
+        ):
+            await admin_cog.rules.callback(admin_cog, _make_inter(guild_owner))
+            fb_embed = send_fallback.await_args.kwargs["embed"]
+            self.assertEqual(fb_embed.thumbnail.url, "https://cdn.example.com/bot.png")
+            self.assertNotIn("view", send_fallback.await_args.kwargs)
+
+        # 3. Persistent RulesAgreeButton grants role on first click & detects already-verified
+        m = re.fullmatch(
+            RulesAgreeButton.__discord_ui_compiled_template__, "rules:agree:102"
+        )
+        self.assertIsNotNone(m)
+        rebuilt = await RulesAgreeButton.from_custom_id(MagicMock(), MagicMock(), m)
+        self.assertEqual(rebuilt.role_id, 102)
+
+        fresh_member = MagicMock(spec=discord.Member)
+        fresh_member.id = 4100
+        fresh_member.guild = guild
+        fresh_member.roles = [guild.default_role]
+        fresh_member.add_roles = AsyncMock()
+        click_inter = _make_inter(fresh_member)
+        click_inter.response.is_done.return_value = True
+        await admin_cog.handle_rules_agree(click_inter, guild, 102)
+        fresh_member.add_roles.assert_awaited_once()
+        self.assertEqual(fresh_member.add_roles.await_args.args[0], verify_role)
+        self.assertEqual(
+            click_inter.followup.send.await_args.kwargs["embed"].title,
+            "✅ Xác minh thành công",
+        )
+
+        # Second click when member already has verify_role -> no duplicate add_roles call
+        fresh_member.roles = [guild.default_role, verify_role]
+        click_inter2 = _make_inter(fresh_member)
+        click_inter2.response.is_done.return_value = True
+        await admin_cog.handle_rules_agree(click_inter2, guild, 102)
+        fresh_member.add_roles.assert_awaited_once()
+        self.assertEqual(
+            click_inter2.followup.send.await_args.kwargs["embed"].title,
+            "Bạn đã xác minh rồi",
+        )
+
+        # 4. /help lists /rules under [Owner Server] ONLY for Owner Server / Owner BOT
+        self.assertNotIn("rules", await help_cog._visible_commands(member_regular))
+        self.assertNotIn("rules", await help_cog._visible_commands(non_owner_admin))
+        self.assertEqual(
+            (await help_cog._visible_commands(guild_owner))["rules"].badge,
+            "[Owner Server]",
+        )
+
+    async def test_embed_builder_v2_modals_presets_publish_cancel_and_locks(
+        self,
+    ) -> None:
+        guild = self.guild
+        channel = guild.get_channel(201)
+        admin_cog = self.bot.get_cog("Admin")
+        help_cog = self.bot.get_cog("Help")
+        guild_owner = guild.get_member(99)
+        member_regular = guild.get_member(41)
+
+        non_owner_admin = MagicMock(spec=discord.Member)
+        non_owner_admin.id = 88
+        non_owner_admin.guild = guild
+        non_owner_admin.guild_permissions = discord.Permissions(administrator=True)
+
+        self.bot.settings = Settings(
+            "offline", "!", "", "test", Path(":memory:"), None, owner_id=777
+        )
+        other_owner = MagicMock(spec=discord.Member)
+        other_owner.id = 777
+        other_owner.guild = guild
+        other_owner.guild_permissions = discord.Permissions.none()
+
+        def _make_inter(user: discord.Member) -> MagicMock:
+            inter = MagicMock(spec=discord.Interaction)
+            inter.client = self.bot
+            inter.guild = guild
+            inter.channel = channel
+            inter.user = user
+            inter.message = MagicMock()
+            inter.message.edit = AsyncMock()
+            inter.response.is_done.return_value = False
+            inter.response.defer = AsyncMock()
+            inter.response.send_modal = AsyncMock()
+            inter.edit_original_response = AsyncMock(return_value=inter.message)
+            return inter
+
+        # 1. /embed strictly denies regular members & non-owner Admins
+        for denied in (member_regular, non_owner_admin):
+            with self.assertRaises(RankDenied) as err:
+                await admin_cog.embed_builder.callback(admin_cog, _make_inter(denied))
+            self.assertEqual(err.exception.rank, "Owner Server")
+
+        # 2. Owner Server opens initial Components V2 builder with guide & 5 Select options
+        open_inter = _make_inter(guild_owner)
+        await admin_cog.embed_builder.callback(admin_cog, open_inter, channel=channel)
+        self.assertTrue(open_inter.response.defer.await_args.kwargs["ephemeral"])
+        builder = open_inter.edit_original_response.await_args.kwargs["view"]
+        self.assertIsInstance(builder, EmbedBuilderView)
+        self.assertLessEqual(builder.total_children_count, 40)
+        payload = builder.to_components()
+        self.assertEqual(payload[0]["type"], discord.ComponentType.container.value)
+        self.assertIn("Chỉnh sửa Embed của bạn", payload[0]["components"][0]["content"])
+        self.assertEqual(
+            [opt.value for opt in builder.select.options],
+            ["content", "meta", "media", "fields", "preset_rules"],
+        )
+
+        # Another user (even Owner BOT who didn't open it) cannot interact with this session
+        with self.assertRaises(Problem):
+            await builder.authorize(_make_inter(other_owner))
+
+        # Cannot publish while Title & Description are both empty
+        with self.assertRaises(Problem):
+            await builder.publish(_make_inter(guild_owner))
+
+        # 3. Modals: Content, Author/Footer ('server' shortcut), Media (GIF + hex), Fields
+        fake_bot_user = SimpleNamespace(
+            id=1,
+            display_avatar=SimpleNamespace(url="https://cdn.example.com/bot.png"),
+        )
+        fake_icon = SimpleNamespace(url="https://cdn.example.com/server-icon.png")
+
+        with (
+            patch.object(Moonys, "user", property(lambda _: fake_bot_user)),
+            patch.object(discord.Guild, "icon", property(lambda _: fake_icon)),
+        ):
+            # Modal 1: Title, Description & Outside Content
+            c_inter = _make_inter(guild_owner)
+            await builder.handle_select(c_inter, "content")
+            c_modal = c_inter.response.send_modal.await_args.args[0]
+            self.assertIsInstance(c_modal, EmbedContentModal)
+            c_modal.title_input._value = "Thông báo Sự kiện"
+            c_modal.desc_input._value = "Nội dung chi tiết sự kiện tháng 11."
+            c_modal.outside_input._value = "✨ Sự kiện mới!"
+            prev_builder = builder
+            sub_c = _make_inter(guild_owner)
+            await c_modal.on_submit(sub_c)
+            builder = sub_c.edit_original_response.await_args.kwargs["view"]
+            self.assertTrue(prev_builder.is_finished())
+            self.assertFalse(builder.draft.is_untouched)
+
+            # Modal 2: Author & Footer with 'server' shortcut
+            m_inter = _make_inter(guild_owner)
+            await builder.handle_select(m_inter, "meta")
+            m_modal = m_inter.response.send_modal.await_args.args[0]
+            self.assertIsInstance(m_modal, EmbedMetaModal)
+            m_modal.author_name._value = "BAN QUẢN TRỊ"
+            m_modal.author_icon._value = "server"
+            m_modal.footer_text._value = "Moonys Event"
+            m_modal.footer_icon._value = "server"
+            sub_m = _make_inter(guild_owner)
+            await m_modal.on_submit(sub_m)
+            builder = sub_m.edit_original_response.await_args.kwargs["view"]
+            self.assertEqual(
+                builder.draft.author_icon_url, "https://cdn.example.com/server-icon.png"
+            )
+            self.assertEqual(
+                builder.draft.footer_icon_url, "https://cdn.example.com/server-icon.png"
+            )
+
+            # Modal 3: Thumbnail ('server'), Banner GIF & Hex Color
+            med_inter = _make_inter(guild_owner)
+            await builder.handle_select(med_inter, "media")
+            med_modal = med_inter.response.send_modal.await_args.args[0]
+            self.assertIsInstance(med_modal, EmbedMediaModal)
+            med_modal.thumbnail_input._value = "server"
+            med_modal.banner_input._value = "https://cdn.example.com/event.gif"
+            med_modal.color_input._value = "#C8B6FF"
+            sub_med = _make_inter(guild_owner)
+            await med_modal.on_submit(sub_med)
+            builder = sub_med.edit_original_response.await_args.kwargs["view"]
+            self.assertLessEqual(builder.total_children_count, 40)
+            med_payload = builder.to_components()[0]
+            self.assertEqual(med_payload["accent_color"], 0xC8B6FF)
+            child_types = [c["type"] for c in med_payload["components"]]
+            self.assertIn(discord.ComponentType.section.value, child_types)
+            self.assertIn(discord.ComponentType.media_gallery.value, child_types)
+
+            # Modal 4: Add field, edit existing field by name, then clear fields
+            fld_inter = _make_inter(guild_owner)
+            await builder.handle_select(fld_inter, "fields")
+            fld_modal = fld_inter.response.send_modal.await_args.args[0]
+            self.assertIsInstance(fld_modal, EmbedFieldModal)
+            fld_modal.field_name._value = "Thời gian"
+            fld_modal.field_value._value = "20:00 tối nay"
+            fld_modal.field_inline._value = "true"
+            sub_f1 = _make_inter(guild_owner)
+            await fld_modal.on_submit(sub_f1)
+            builder = sub_f1.edit_original_response.await_args.kwargs["view"]
+            self.assertEqual(len(builder.draft.fields), 1)
+            self.assertTrue(builder.draft.fields[0].inline)
+
+            # Update existing field with same name
+            fld_modal2 = EmbedFieldModal(builder, "vi")
+            fld_modal2.field_name._value = "Thời gian"
+            fld_modal2.field_value._value = "21:00 tối nay"
+            fld_modal2.field_inline._value = "false"
+            sub_f2 = _make_inter(guild_owner)
+            await fld_modal2.on_submit(sub_f2)
+            builder = sub_f2.edit_original_response.await_args.kwargs["view"]
+            self.assertEqual(len(builder.draft.fields), 1)
+            self.assertEqual(builder.draft.fields[0].value, "21:00 tối nay")
+
+            # Publish finished Embed to target channel
+            posted = SimpleNamespace(jump_url="https://discord.com/channels/100/201/88")
+            with patch.object(
+                discord.TextChannel, "send", AsyncMock(return_value=posted)
+            ) as send_pub:
+                pub_inter = _make_inter(guild_owner)
+                await builder.publish(pub_inter)
+                pub_kwargs = send_pub.await_args.kwargs
+                self.assertEqual(pub_kwargs["content"], "✨ Sự kiện mới!")
+                pub_embed = pub_kwargs["embed"]
+                self.assertEqual(pub_embed.title, "Thông báo Sự kiện")
+                self.assertEqual(pub_embed.color, discord.Color(0xC8B6FF))
+                self.assertEqual(
+                    pub_embed.thumbnail.url, "https://cdn.example.com/server-icon.png"
+                )
+                self.assertEqual(
+                    pub_embed.image.url, "https://cdn.example.com/event.gif"
+                )
+                self.assertEqual(len(pub_embed.fields), 1)
+                done_view = pub_inter.edit_original_response.await_args.kwargs["view"]
+                self.assertIn(
+                    "Đã gửi Embed thành công",
+                    done_view.to_components()[0]["components"][0]["content"],
+                )
+
+            # 4. Preset Loader ('preset_rules'), Field clear ('xóa') + Cancel flow
+            builder2 = EmbedBuilderView(
+                self.bot, guild, guild_owner.id, channel, lang="vi"
+            )
+            preset_inter = _make_inter(guild_owner)
+            await builder2.handle_select(preset_inter, "preset_rules")
+            builder2 = preset_inter.edit_original_response.await_args.kwargs["view"]
+            self.assertEqual(builder2.draft.title, "📜 NỘI QUY CỘNG ĐỒNG MOONYS")
+            self.assertEqual(
+                builder2.draft.thumbnail_url, "https://cdn.example.com/server-icon.png"
+            )
+            self.assertLessEqual(builder2.total_children_count, 40)
+
+            add_modal = EmbedFieldModal(builder2, "vi")
+            add_modal.field_name._value = "Ghi chú"
+            add_modal.field_value._value = "Tạm thời"
+            add_sub = _make_inter(guild_owner)
+            await add_modal.on_submit(add_sub)
+            builder2 = add_sub.edit_original_response.await_args.kwargs["view"]
+            self.assertEqual(len(builder2.draft.fields), 1)
+
+            clear_modal = EmbedFieldModal(builder2, "vi")
+            clear_modal.clear_input._value = "xóa"
+            clear_sub = _make_inter(guild_owner)
+            await clear_modal.on_submit(clear_sub)
+            builder2 = clear_sub.edit_original_response.await_args.kwargs["view"]
+            self.assertEqual(len(builder2.draft.fields), 0)
+
+            cancel_inter = _make_inter(guild_owner)
+            await builder2.cancel(cancel_inter)
+            cancelled_view = cancel_inter.edit_original_response.await_args.kwargs[
+                "view"
+            ]
+            self.assertIn(
+                "Đã hủy thiết lập Embed",
+                cancelled_view.to_components()[0]["components"][0]["content"],
+            )
+
+        # 5. /help lists /embed under [Owner Server] ONLY for Owner Server / Owner BOT
+        self.assertNotIn("embed", await help_cog._visible_commands(member_regular))
+        self.assertNotIn("embed", await help_cog._visible_commands(non_owner_admin))
+        self.assertEqual(
+            (await help_cog._visible_commands(guild_owner))["embed"].badge,
+            "[Owner Server]",
+        )
