@@ -29,13 +29,13 @@ from bot.ui.views import (
 )
 from bot.utils.checks import (
     MoonCog,
-    check_bot_owner,
     guild_of,
     hybrid,
+    is_event_manager,
     is_guild_owner,
     member_of,
+    require_event_manager,
     require_guild_owner,
-    staff,
 )
 from bot.utils.discord_io import (
     Problem,
@@ -881,11 +881,7 @@ class Giveaway(MoonCog):
 
     async def _require_manager(self, ctx: commands.Context) -> discord.Member:
         member = member_of(ctx)
-        if await check_bot_owner(self.bot, member):
-            return member
-        config = await self.bot.db.config(guild_of(ctx).id)
-        if not (staff(member, config) or member.guild_permissions.manage_guild):
-            raise Problem.from_key("giveaway.err.manager_only")
+        await require_event_manager(self.bot, guild_of(ctx), member)
         return member
 
     async def _verified_eligible_ids(
@@ -1061,8 +1057,202 @@ class Giveaway(MoonCog):
         )
         view.message = message
 
+    @app_commands.command(
+        name="add-event-manager",
+        description="Cấp quyền Event Manager (quản lý Giveaway) cho Role hoặc thành viên.",
+    )
+    @app_commands.guild_only()
+    @app_commands.default_permissions(administrator=True)
+    @is_guild_owner()
+    @app_commands.describe(
+        role="Role được cấp quyền Event Manager (tùy chọn)",
+        user="Thành viên được cấp quyền Event Manager (tùy chọn)",
+    )
+    async def add_event_manager(
+        self,
+        interaction: discord.Interaction,
+        role: discord.Role | None = None,
+        user: discord.Member | None = None,
+    ) -> None:
+        guild = guild_of(interaction)
+        await require_guild_owner(self.bot, guild, interaction.user)
+        lang = await guild_lang(self.bot, guild.id)
+        if role is None and user is None:
+            raise Problem.from_key("event_manager.err.target_required")
+        if role is not None and role.is_default():
+            raise Problem.from_key("event_manager.err.everyone_role")
+        if user is not None and user.bot:
+            raise Problem.from_key("event_manager.err.bot_user")
+
+        await acknowledge(interaction, private=True)
+        added: list[str] = []
+        existing: list[str] = []
+        async with self.bot.locks.for_key(("event_manager", guild.id)):
+            config = await self.bot.db.config(guild.id)
+            roles = list(config.event_manager_role_ids)
+            users = list(config.event_manager_user_ids)
+            updates: dict[str, Any] = {}
+            if role is not None:
+                if role.id in roles:
+                    existing.append(role.mention)
+                else:
+                    roles.append(role.id)
+                    updates["event_manager_role_ids"] = roles
+                    added.append(role.mention)
+            if user is not None:
+                if user.id in users:
+                    existing.append(user.mention)
+                else:
+                    users.append(user.id)
+                    updates["event_manager_user_ids"] = users
+                    added.append(user.mention)
+            if updates:
+                await self.bot.db.configure(guild.id, **updates)
+
+        if not added:
+            await respond(
+                interaction,
+                t(lang, "event_manager.added_title"),
+                t(lang, "event_manager.already_present", targets=", ".join(existing)),
+                Tone.BRAND,
+                private=True,
+                lang=lang,
+            )
+            return
+        note = (
+            t(lang, "event_manager.already_note", targets=", ".join(existing))
+            if existing
+            else ""
+        )
+        await respond(
+            interaction,
+            t(lang, "event_manager.added_title"),
+            t(lang, "event_manager.added_body", targets=", ".join(added), note=note),
+            Tone.SUCCESS,
+            private=True,
+            lang=lang,
+        )
+
+    @app_commands.command(
+        name="remove-event-manager",
+        description="Gỡ quyền Event Manager (quản lý Giveaway) khỏi Role hoặc thành viên.",
+    )
+    @app_commands.guild_only()
+    @app_commands.default_permissions(administrator=True)
+    @is_guild_owner()
+    @app_commands.describe(
+        role="Role cần gỡ quyền Event Manager (tùy chọn)",
+        user="Thành viên cần gỡ quyền Event Manager (tùy chọn)",
+    )
+    async def remove_event_manager(
+        self,
+        interaction: discord.Interaction,
+        role: discord.Role | None = None,
+        user: discord.Member | None = None,
+    ) -> None:
+        guild = guild_of(interaction)
+        await require_guild_owner(self.bot, guild, interaction.user)
+        lang = await guild_lang(self.bot, guild.id)
+        if role is None and user is None:
+            raise Problem.from_key("event_manager.err.target_required")
+
+        await acknowledge(interaction, private=True)
+        removed: list[str] = []
+        missing: list[str] = []
+        async with self.bot.locks.for_key(("event_manager", guild.id)):
+            config = await self.bot.db.config(guild.id)
+            roles = list(config.event_manager_role_ids)
+            users = list(config.event_manager_user_ids)
+            updates: dict[str, Any] = {}
+            if role is not None:
+                if role.id in roles:
+                    roles.remove(role.id)
+                    updates["event_manager_role_ids"] = roles
+                    removed.append(role.mention)
+                else:
+                    missing.append(role.mention)
+            if user is not None:
+                if user.id in users:
+                    users.remove(user.id)
+                    updates["event_manager_user_ids"] = users
+                    removed.append(user.mention)
+                else:
+                    missing.append(user.mention)
+            if updates:
+                await self.bot.db.configure(guild.id, **updates)
+
+        if not removed:
+            await respond(
+                interaction,
+                t(lang, "event_manager.removed_title"),
+                t(lang, "event_manager.not_found", targets=", ".join(missing)),
+                Tone.WARN,
+                private=True,
+                lang=lang,
+            )
+            return
+        note = (
+            t(lang, "event_manager.missing_note", targets=", ".join(missing))
+            if missing
+            else ""
+        )
+        await respond(
+            interaction,
+            t(lang, "event_manager.removed_title"),
+            t(
+                lang,
+                "event_manager.removed_body",
+                targets=", ".join(removed),
+                note=note,
+            ),
+            Tone.SUCCESS,
+            private=True,
+            lang=lang,
+        )
+
+    @app_commands.command(
+        name="event-managers",
+        description="Xem danh sách Role và thành viên được cấp quyền Event Manager.",
+    )
+    @app_commands.guild_only()
+    @app_commands.default_permissions(administrator=True)
+    @is_guild_owner()
+    async def event_managers(self, interaction: discord.Interaction) -> None:
+        guild = guild_of(interaction)
+        await require_guild_owner(self.bot, guild, interaction.user)
+        config = await self.bot.db.config(guild.id)
+        lang = config.language
+        roles_text = "\n".join(
+            f"• <@&{rid}> (`{rid}`)" for rid in config.event_manager_role_ids
+        ) or t(lang, "event_manager.empty")
+        users_text = "\n".join(
+            f"• <@{uid}> (`{uid}`)" for uid in config.event_manager_user_ids
+        ) or t(lang, "event_manager.empty")
+        bot_owner_line = (
+            t(lang, "whitelist.bot_owner_line", owner_bot_id=self.bot.settings.owner_id)
+            if self.bot.settings.owner_id
+            else ""
+        )
+        await respond(
+            interaction,
+            t(lang, "event_manager.list_title"),
+            t(
+                lang,
+                "event_manager.list_body",
+                owner_id=guild.owner_id or 0,
+                bot_owner_line=bot_owner_line,
+                role_count=len(config.event_manager_role_ids),
+                roles=roles_text,
+                user_count=len(config.event_manager_user_ids),
+                users=users_text,
+            ),
+            Tone.BRAND,
+            private=True,
+            lang=lang,
+        )
+
     @hybrid()
-    @app_commands.default_permissions(manage_guild=True)
+    @is_event_manager()
     @app_commands.describe(
         prize="Tên phần thưởng giveaway",
         duration="Thời lượng (VD: 30s, 10m, 2h, 1d, 1d12h)",
@@ -1214,7 +1404,7 @@ class Giveaway(MoonCog):
         )
 
     @hybrid()
-    @app_commands.default_permissions(manage_guild=True)
+    @is_event_manager()
     @app_commands.describe(message_id="ID tin nhắn giveaway cần kết thúc ngay")
     async def gend(self, ctx: commands.Context, message_id: str) -> None:
         """Kết thúc ngay một giveaway đang chạy và quay chọn người thắng."""
@@ -1246,7 +1436,7 @@ class Giveaway(MoonCog):
         )
 
     @hybrid()
-    @app_commands.default_permissions(manage_guild=True)
+    @is_event_manager()
     @app_commands.describe(
         message_id="ID tin nhắn giveaway đã kết thúc",
         winners="Số lượng người thắng mới (tùy chọn)",
@@ -1354,8 +1544,10 @@ class Giveaway(MoonCog):
         )
 
     @hybrid()
+    @is_event_manager()
     async def glist(self, ctx: commands.Context) -> None:
         """Xem danh sách tất cả giveaway đang diễn ra trong server."""
+        await self._require_manager(ctx)
         guild = guild_of(ctx)
         lang = await guild_lang(self.bot, guild.id)
         rows = await self.bot.db.ranked(GiveawayData, guild.id, 100)

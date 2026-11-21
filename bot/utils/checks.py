@@ -15,7 +15,7 @@ from bot.utils.i18n import guild_lang, t
 if TYPE_CHECKING:
     from bot.main import Moonys
 
-RankTier = Literal["OWNER_BOT", "OWNER_SERVER"]
+RankTier = Literal["OWNER_BOT", "OWNER_SERVER", "EVENT_MANAGER"]
 T = TypeVar("T")
 
 
@@ -40,6 +40,22 @@ async def check_guild_owner(
     return guild is not None and user.id == guild.owner_id
 
 
+async def check_event_manager(
+    bot: Moonys, guild: discord.Guild | None, user: discord.abc.User
+) -> bool:
+    if await check_guild_owner(bot, guild, user):
+        return True
+    if guild is None:
+        return False
+    config = await bot.db.config(guild.id)
+    if user.id in config.event_manager_user_ids:
+        return True
+    member = user if isinstance(user, discord.Member) else guild.get_member(user.id)
+    return member is not None and any(
+        role.id in config.event_manager_role_ids for role in member.roles
+    )
+
+
 async def require_bot_owner(bot: Moonys, user: discord.abc.User) -> None:
     if not await check_bot_owner(bot, user):
         raise RankDenied("Owner BOT")
@@ -52,21 +68,32 @@ async def require_guild_owner(
         raise RankDenied("Owner Server")
 
 
+async def require_event_manager(
+    bot: Moonys, guild: discord.Guild | None, user: discord.abc.User
+) -> None:
+    if not await check_event_manager(bot, guild, user):
+        raise RankDenied("Event Manager")
+
+
 def _rank_decorator(tier: RankTier) -> Callable[[T], T]:
     async def prefix_check(ctx: commands.Context[Any]) -> bool:
         bot = cast("Moonys", ctx.bot)
         if tier == "OWNER_BOT":
             await require_bot_owner(bot, ctx.author)
-        else:
+        elif tier == "OWNER_SERVER":
             await require_guild_owner(bot, ctx.guild, ctx.author)
+        else:
+            await require_event_manager(bot, ctx.guild, ctx.author)
         return True
 
     async def app_check(interaction: discord.Interaction) -> bool:
         bot = cast("Moonys", interaction.client)
         if tier == "OWNER_BOT":
             await require_bot_owner(bot, interaction.user)
-        else:
+        elif tier == "OWNER_SERVER":
             await require_guild_owner(bot, interaction.guild, interaction.user)
+        else:
+            await require_event_manager(bot, interaction.guild, interaction.user)
         return True
 
     def decorate(target: T) -> T:
@@ -103,6 +130,11 @@ def is_bot_owner() -> Callable[[T], T]:
 def is_guild_owner() -> Callable[[T], T]:
     """Tier 2 check: allow the current server owner or Owner BOT."""
     return _rank_decorator("OWNER_SERVER")
+
+
+def is_event_manager() -> Callable[[T], T]:
+    """Tier 3 check: allow Event Manager roles/users, Server Owner, or Owner BOT."""
+    return _rank_decorator("EVENT_MANAGER")
 
 
 def hybrid(category: str = "", **kwargs: Any) -> Callable[..., commands.HybridCommand]:

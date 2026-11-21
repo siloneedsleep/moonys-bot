@@ -262,6 +262,8 @@ class LedgerTests(unittest.IsolatedAsyncioTestCase):
             91,
             whitelisted_user_ids=[111, 222, 111],
             trusted_bot_ids=[333, 333],
+            event_manager_role_ids=[444, 555, 444],
+            event_manager_user_ids=[666, 666],
             anti_nuke_punishment="ban",
         )
         snap = ServerBackupSnapshot(
@@ -304,6 +306,8 @@ class LedgerTests(unittest.IsolatedAsyncioTestCase):
         cfg = await self.repo.config(91)
         self.assertEqual(cfg.whitelisted_user_ids, [111, 222])
         self.assertEqual(cfg.trusted_bot_ids, [333])
+        self.assertEqual(cfg.event_manager_role_ids, [444, 555])
+        self.assertEqual(cfg.event_manager_user_ids, [666])
         self.assertEqual(cfg.anti_nuke_punishment, "ban")
         self.assertEqual(
             GuildConfig(92, anti_nuke_punishment="invalid").anti_nuke_punishment,

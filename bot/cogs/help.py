@@ -14,6 +14,7 @@ from bot.utils.checks import (
     MoonCog,
     accessible,
     check_bot_owner,
+    check_event_manager,
     check_guild_owner,
     guild_of,
     hybrid,
@@ -29,10 +30,12 @@ if TYPE_CHECKING:
 RANK_BADGES: dict[str, str] = {
     "OWNER_BOT": "[Owner BOT]",
     "OWNER_SERVER": "[Owner Server]",
+    "EVENT_MANAGER": "[Event Manager]",
 }
 RANK_NAMES: dict[str, str] = {
     "OWNER_BOT": "Owner BOT",
     "OWNER_SERVER": "Owner Server",
+    "EVENT_MANAGER": "Event Manager",
     "ADMIN": "Administrator",
 }
 
@@ -176,6 +179,8 @@ def _format_permissions(info: CommandInfo, lang: str) -> str:
         return t(lang, "help.perm_owner_bot")
     if info.rank == "OWNER_SERVER":
         return t(lang, "help.perm_owner_server")
+    if info.rank == "EVENT_MANAGER":
+        return t(lang, "help.perm_event_manager")
     if info.default_permissions and info.default_permissions.value:
         names: list[str] = []
         for flag, enabled in info.default_permissions:
@@ -291,12 +296,12 @@ def _detect_rank(
     cog_name: str,
 ) -> str:
     explicit = str(extras.get("rank", "")).upper()
-    if explicit in ("OWNER_BOT", "OWNER_SERVER"):
+    if explicit in ("OWNER_BOT", "OWNER_SERVER", "EVENT_MANAGER"):
         return explicit
     for cmd in (app_cmd, prefix_cmd):
         callback = getattr(cmd, "callback", None)
         cb_rank = str(getattr(callback, "__moonys_rank__", "")).upper()
-        if cb_rank in ("OWNER_BOT", "OWNER_SERVER"):
+        if cb_rank in ("OWNER_BOT", "OWNER_SERVER", "EVENT_MANAGER"):
             return cb_rank
     if (
         (default_perms is not None and default_perms.value != 0)
@@ -380,6 +385,8 @@ async def can_view_command(
         return await check_bot_owner(bot, member)
     if info.rank == "OWNER_SERVER":
         return await check_guild_owner(bot, member.guild, member)
+    if info.rank == "EVENT_MANAGER":
+        return await check_event_manager(bot, member.guild, member)
     if info.rank == "ADMIN":
         return (
             await check_bot_owner(bot, member) or member.guild_permissions.administrator

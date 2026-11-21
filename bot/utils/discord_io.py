@@ -34,7 +34,12 @@ class Problem(Exception):
 class RankDenied(commands.CheckFailure, discord.app_commands.CheckFailure):
     def __init__(self, rank: str) -> None:
         self.rank = rank
-        self.key = "errors.rank_bot" if rank == "Owner BOT" else "errors.rank_server"
+        if rank == "Owner BOT":
+            self.key = "errors.rank_bot"
+        elif rank == "Event Manager":
+            self.key = "errors.rank_event_manager"
+        else:
+            self.key = "errors.rank_server"
         super().__init__(t(DEFAULT_LANGUAGE, self.key))
 
     def render_title(self, lang: str) -> str:
@@ -116,12 +121,13 @@ async def failure(
     error = getattr(error, "original", error)
     lang = await lang_of(target)
     if isinstance(error, RankDenied):
+        tone = Tone.WARN if error.rank == "Event Manager" else Tone.DANGER
         try:
             await respond(
                 target,
                 error.render_title(lang),
                 error.render_body(lang),
-                Tone.DANGER,
+                tone,
                 private=True,
                 lang=lang,
             )

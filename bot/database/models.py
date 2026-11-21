@@ -56,6 +56,8 @@ class GuildConfig(Record):
     trusted_roles: list[int] = field(default_factory=list)
     whitelisted_user_ids: list[int] = field(default_factory=list)
     trusted_bot_ids: list[int] = field(default_factory=list)
+    event_manager_role_ids: list[int] = field(default_factory=list)
+    event_manager_user_ids: list[int] = field(default_factory=list)
     anti_nuke_punishment: Literal["strip", "ban"] = "strip"
     channels: list[int] = field(default_factory=list)
     mode: Literal["BLACKLIST", "WHITELIST"] = "BLACKLIST"
@@ -86,6 +88,12 @@ class GuildConfig(Record):
         )
         self.trusted_bot_ids = list(
             dict.fromkeys(int(uid) for uid in self.trusted_bot_ids)
+        )
+        self.event_manager_role_ids = list(
+            dict.fromkeys(int(rid) for rid in self.event_manager_role_ids)
+        )
+        self.event_manager_user_ids = list(
+            dict.fromkeys(int(uid) for uid in self.event_manager_user_ids)
         )
         if isinstance(self.giveaway_template, dict):
             cleaned = {

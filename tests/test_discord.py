@@ -163,7 +163,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_command_inventory_and_setup_payloads(self) -> None:
         self.assertEqual(len(self.bot.cogs), 10)
-        self.assertEqual(len(self.bot.tree.get_commands()), 33)
+        self.assertEqual(len(self.bot.tree.get_commands()), 36)
         self.assertIsNone(self.bot.help_command)
         self.assertIn("bot.cogs.help", self.bot.extensions)
         self.assertIn("bot.cogs.admin", self.bot.extensions)
@@ -173,18 +173,17 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             panel.default_permissions, discord.Permissions(administrator=True)
         )
-        say_cmd = self.bot.tree.get_command("say")
-        self.assertIsNotNone(say_cmd)
-        self.assertIsNone(self.bot.get_command("say"))
-        rules_cmd = self.bot.tree.get_command("rules")
-        self.assertIsNotNone(rules_cmd)
-        self.assertIsNone(self.bot.get_command("rules"))
-        embed_cmd = self.bot.tree.get_command("embed")
-        self.assertIsNotNone(embed_cmd)
-        self.assertIsNone(self.bot.get_command("embed"))
-        presence_cmd = self.bot.tree.get_command("presence")
-        self.assertIsNotNone(presence_cmd)
-        self.assertIsNone(self.bot.get_command("presence"))
+        for slash_only in (
+            "say",
+            "rules",
+            "embed",
+            "presence",
+            "add-event-manager",
+            "remove-event-manager",
+            "event-managers",
+        ):
+            self.assertIsNotNone(self.bot.tree.get_command(slash_only))
+            self.assertIsNone(self.bot.get_command(slash_only))
         self.assertIsNone(self.bot.tree.get_command("presence-panel"))
         self.assertIsNotNone(self.bot.tree.get_command("lang"))
         wl_group = self.bot.tree.get_command("whitelist")
@@ -1070,11 +1069,14 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             ctx.send = AsyncMock()
             return ctx
 
-        # Regular member rejected for /gcreate
-        with self.assertRaises(Problem):
+        # Regular member rejected for /gcreate & /glist with RankDenied("Event Manager")
+        with self.assertRaises(RankDenied) as g_err:
             await cog.gcreate.callback(
                 cog, make_ctx(guild.get_member(41)), "Unauthorized", "10m"
             )
+        self.assertEqual(g_err.exception.rank, "Event Manager")
+        with self.assertRaises(RankDenied):
+            await cog.glist.callback(cog, make_ctx(guild.get_member(41)))
 
         staff_ctx = make_ctx(guild.get_member(99))
         posted = MagicMock()
@@ -1107,8 +1109,8 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(created.auto_coin_payout, 300)
         self.assertIsInstance(staff_ctx.send.await_args.kwargs["embed"], discord.Embed)
 
-        # /glist displays active giveaway wrapped in EmbedFactory
-        list_ctx = make_ctx(guild.get_member(41))
+        # /glist displays active giveaway wrapped in EmbedFactory for authorized manager/owner
+        list_ctx = make_ctx(guild.get_member(99))
         await cog.glist.callback(cog, list_ctx)
         list_embed = list_ctx.send.await_args.kwargs["embed"]
         self.assertIn("MoonCoin Jackpot", list_embed.description)
@@ -1190,13 +1192,13 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         inter.user = regular
         inter.message = reg_view.message
         inter.response.edit_message = AsyncMock()
-        select._values = ["giveaway"]
+        select._values = ["economy"]
         await select.callback(inter)
-        giveaway_embed = inter.response.edit_message.await_args.kwargs["embed"]
-        self.assertIn("`/glist`", giveaway_embed.description)
-        self.assertIn("`!glist`", giveaway_embed.description)
-        self.assertNotIn("/gend", giveaway_embed.description)
-        self.assertNotIn("/greroll", giveaway_embed.description)
+        econ_embed = inter.response.edit_message.await_args.kwargs["embed"]
+        self.assertIn("`/daily`", econ_embed.description)
+        self.assertIn("`!daily`", econ_embed.description)
+        self.assertNotIn("/gend", econ_embed.description)
+        self.assertNotIn("/greroll", econ_embed.description)
 
         # Non-owner attempting to use Select is rejected
         other_inter = MagicMock(spec=discord.Interaction)
@@ -1246,23 +1248,24 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("WHITELIST", daily_embed.description)
         self.assertIn("Blocked in this channel", daily_embed.description)
 
-        # Admin lookup of /gcreate displays parameters & permissions
+        # Owner lookup of /gcreate displays parameters & Event Manager permissions
         gcreate_ctx = make_ctx(admin)
         await help_cog.help_command.callback(help_cog, gcreate_ctx, "/gcreate")
         gcreate_embed = gcreate_ctx.send.await_args.kwargs["embed"]
         self.assertIn("`prize`", gcreate_embed.description)
         self.assertIn("`auto_coin_payout`", gcreate_embed.description)
-        self.assertIn("Manage Guild", gcreate_embed.description)
+        self.assertIn("Event Manager", gcreate_embed.description)
 
-        # 4. Autocomplete hides admin commands from regular members
+        # 4. Autocomplete hides Event Manager & admin commands from regular members
         reg_auto = await help_cog.help_autocomplete(SimpleNamespace(user=regular), "g")
         reg_names = [c.value for c in reg_auto]
-        self.assertIn("glist", reg_names)
+        self.assertNotIn("glist", reg_names)
         self.assertNotIn("gend", reg_names)
         self.assertNotIn("greroll", reg_names)
 
         admin_auto = await help_cog.help_autocomplete(SimpleNamespace(user=admin), "g")
         admin_names = [c.value for c in admin_auto]
+        self.assertIn("glist", admin_names)
         self.assertIn("gend", admin_names)
         self.assertIn("greroll", admin_names)
 
@@ -1395,13 +1398,15 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(srv_exc.exception.rank, "Owner Server")
             self.assertTrue(await serveronly.can_run(ctx_go))
 
-            # Help visibility & [Owner BOT] / [Owner Server] badges
+            # Help visibility & [Owner BOT] / [Owner Server] / [Event Manager] badges
             help_cog = self.bot.get_cog("Help")
             vis_admin = await help_cog._visible_commands(non_owner_admin)
             self.assertNotIn("botsecret", vis_admin)
             self.assertNotIn("setup", vis_admin)
             self.assertNotIn("say", vis_admin)
-            self.assertIn("gend", vis_admin)
+            self.assertNotIn("panic", vis_admin)
+            self.assertNotIn("gend", vis_admin)
+            self.assertIn("quarantine", vis_admin)
 
             vis_owner = await help_cog._visible_commands(guild_owner)
             self.assertNotIn("botsecret", vis_owner)
@@ -1409,6 +1414,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("say", vis_owner)
             self.assertEqual(vis_owner["setup"].badge, "[Owner Server]")
             self.assertEqual(vis_owner["say"].badge, "[Owner Server]")
+            self.assertEqual(vis_owner["gend"].badge, "[Event Manager]")
 
             vis_bot_owner = await help_cog._visible_commands(bot_owner)
             self.assertIn("botsecret", vis_bot_owner)
@@ -3262,14 +3268,14 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         # 1. Default target guild is 1516046884609720350 and in-memory tree stays intact
         self.assertEqual(DEFAULT_TARGET_GUILD_ID, 1516046884609720350)
         self.assertEqual(self.bot.settings.target_guild_id, 1516046884609720350)
-        self.assertEqual(len(self.bot.tree.get_commands()), 33)
+        self.assertEqual(len(self.bot.tree.get_commands()), 36)
         self.assertEqual(
             len(
                 self.bot.tree.get_commands(
                     guild=discord.Object(id=DEFAULT_TARGET_GUILD_ID)
                 )
             ),
-            33,
+            36,
         )
 
         # 2. sync_target_guild copies global -> guild, syncs guild, clears global via HTTP without wiping self.tree
@@ -3287,13 +3293,13 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         ):
             target_id, synced = await self.bot.sync_target_guild()
             self.assertEqual(target_id, 1516046884609720350)
-            self.assertEqual(len(synced), 33)
+            self.assertEqual(len(synced), 36)
             mock_sync.assert_awaited_once_with(
                 guild=discord.Object(id=1516046884609720350)
             )
             mock_clear_global.assert_awaited_once_with(999888777, [])
             # In-memory global command tree MUST NOT be wiped
-            self.assertEqual(len(self.bot.tree.get_commands()), 33)
+            self.assertEqual(len(self.bot.tree.get_commands()), 36)
 
         # 3. /sync & !sync reject regular members and Guild Owners (Owner BOT only)
         def _make_ctx(author: discord.Member) -> MagicMock:
@@ -3328,9 +3334,9 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             mock_clear_global.assert_awaited_once_with(999888777, [])
             embed = ok_ctx.send.await_args.kwargs["embed"]
             self.assertIn("Đã đồng bộ lệnh Slash thành công", embed.title)
-            self.assertIn("33", embed.description)
+            self.assertIn("36", embed.description)
             self.assertIn("1516046884609720350", embed.description)
-            self.assertEqual(len(self.bot.tree.get_commands()), 33)
+            self.assertEqual(len(self.bot.tree.get_commands()), 36)
 
         # 5. /help displays sync under [Owner BOT] only for Owner BOT
         self.assertNotIn("sync", await help_cog._visible_commands(guild_owner))
@@ -3338,3 +3344,159 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             (await help_cog._visible_commands(bot_owner))["sync"].badge,
             "[Owner BOT]",
         )
+
+    async def test_event_manager_permissions_commands_giveaway_and_help(self) -> None:
+        guild = self.guild
+        channel = guild.get_channel(201)
+        gw_cog = self.bot.get_cog("Giveaway")
+        help_cog = self.bot.get_cog("Help")
+        guild_owner = guild.get_member(99)
+        member_user = guild.get_member(41)
+        member_role = guild.get_member(42)  # has role 102 (Ordinary)
+        role_ordinary = guild.get_role(102)
+        role_everyone = guild.default_role
+        bot_member = guild.get_member(500)
+
+        non_owner_admin = MagicMock(spec=discord.Member)
+        non_owner_admin.id = 88
+        non_owner_admin.guild = guild
+        non_owner_admin.roles = [role_everyone]
+        non_owner_admin.guild_permissions = discord.Permissions(administrator=True)
+
+        def _make_inter(user: discord.Member) -> MagicMock:
+            inter = MagicMock(spec=discord.Interaction)
+            inter.client = self.bot
+            inter.guild = guild
+            inter.channel = channel
+            inter.user = user
+            inter.response.is_done.return_value = False
+            inter.response.defer = AsyncMock()
+            inter.response.send_message = AsyncMock()
+            inter.followup.send = AsyncMock()
+            return inter
+
+        def _make_ctx(user: discord.Member) -> MagicMock:
+            ctx = MagicMock(spec=commands.Context)
+            ctx.bot = self.bot
+            ctx.guild = guild
+            ctx.channel = channel
+            ctx.author = user
+            ctx.interaction = None
+            ctx.send = AsyncMock()
+            return ctx
+
+        # 1. Management commands strictly locked to Owner Server / Owner BOT
+        for denied in (member_user, non_owner_admin):
+            with self.assertRaises(RankDenied) as err:
+                await gw_cog.add_event_manager.callback(
+                    gw_cog, _make_inter(denied), role=role_ordinary, user=None
+                )
+            self.assertEqual(err.exception.rank, "Owner Server")
+            with self.assertRaises(RankDenied):
+                await gw_cog.remove_event_manager.callback(
+                    gw_cog, _make_inter(denied), role=role_ordinary, user=None
+                )
+            with self.assertRaises(RankDenied):
+                await gw_cog.event_managers.callback(gw_cog, _make_inter(denied))
+
+        # Validation: empty target, @everyone role, and bot user rejected
+        with self.assertRaises(Problem):
+            await gw_cog.add_event_manager.callback(
+                gw_cog, _make_inter(guild_owner), role=None, user=None
+            )
+        with self.assertRaises(Problem):
+            await gw_cog.add_event_manager.callback(
+                gw_cog, _make_inter(guild_owner), role=role_everyone, user=None
+            )
+        with self.assertRaises(Problem):
+            await gw_cog.add_event_manager.callback(
+                gw_cog, _make_inter(guild_owner), role=None, user=bot_member
+            )
+
+        # 2. Unauthorized member denied with RankDenied("Event Manager") -> Vietnamese WARN Embed
+        denied_ctx = _make_ctx(member_user)
+        with self.assertRaises(RankDenied) as em_err:
+            await gw_cog.glist.callback(gw_cog, denied_ctx)
+        self.assertEqual(em_err.exception.rank, "Event Manager")
+        await failure(denied_ctx, em_err.exception)
+        warn_embed = denied_ctx.send.await_args.kwargs["embed"]
+        self.assertEqual(warn_embed.color.value, 0xD89A32)  # Tone.WARN
+        self.assertIn("Event Manager", warn_embed.description)
+        self.assertIn("Owner Server", warn_embed.description)
+
+        # 3. Owner Server grants Role (102) & User (41) via /add-event-manager
+        add_inter = _make_inter(guild_owner)
+        add_inter.response.is_done.return_value = True
+        await gw_cog.add_event_manager.callback(
+            gw_cog, add_inter, role=role_ordinary, user=member_user
+        )
+        cfg = await self.bot.db.config(guild.id)
+        self.assertEqual(cfg.event_manager_role_ids, [102])
+        self.assertEqual(cfg.event_manager_user_ids, [41])
+        add_embed = add_inter.followup.send.await_args.kwargs["embed"]
+        self.assertIn("Event Manager", add_embed.title)
+
+        # /event-managers displays both roles & users in Brand Embed
+        list_em_inter = _make_inter(guild_owner)
+        await gw_cog.event_managers.callback(gw_cog, list_em_inter)
+        em_embed = list_em_inter.response.send_message.await_args.kwargs["embed"]
+        self.assertIn("<@&102>", em_embed.description)
+        self.assertIn("<@41>", em_embed.description)
+
+        # 4. Event Manager by user ID (41) AND by role ID (42) can run /gcreate & /glist, but NOT /gconfig
+        posted = MagicMock()
+        posted.id = 99555
+        posted.edit = AsyncMock()
+        posted.delete = AsyncMock()
+        posted.add_reaction = AsyncMock()
+        with patch.object(discord.TextChannel, "send", AsyncMock(return_value=posted)):
+            await gw_cog.gcreate.callback(
+                gw_cog, _make_ctx(member_role), "Role EM Prize", "10m"
+            )
+        self.assertIsNotNone(await self.bot.db.find(GiveawayData, guild.id, 99555))
+
+        glist_ctx = _make_ctx(member_user)
+        await gw_cog.glist.callback(gw_cog, glist_ctx)
+        self.assertIn(
+            "Role EM Prize", glist_ctx.send.await_args.kwargs["embed"].description
+        )
+
+        with self.assertRaises(RankDenied) as gc_err:
+            await gw_cog.gconfig.callback(gw_cog, _make_ctx(member_user))
+        self.assertEqual(gc_err.exception.rank, "Owner Server")
+
+        # 5. /help displays [Event Manager] badge for gcreate/gend/greroll/glist and [Owner Server] for add/remove/list
+        vis_em = await help_cog._visible_commands(member_role)
+        for cmd_name in ("gcreate", "gend", "greroll", "glist"):
+            self.assertIn(cmd_name, vis_em)
+            self.assertEqual(vis_em[cmd_name].badge, "[Event Manager]")
+        for owner_cmd in (
+            "gconfig",
+            "add-event-manager",
+            "remove-event-manager",
+            "event-managers",
+        ):
+            self.assertNotIn(owner_cmd, vis_em)
+
+        vis_owner = await help_cog._visible_commands(guild_owner)
+        for owner_cmd in (
+            "gconfig",
+            "add-event-manager",
+            "remove-event-manager",
+            "event-managers",
+        ):
+            self.assertEqual(vis_owner[owner_cmd].badge, "[Owner Server]")
+
+        # 6. /remove-event-manager revokes access cleanly
+        rem_inter = _make_inter(guild_owner)
+        rem_inter.response.is_done.return_value = True
+        await gw_cog.remove_event_manager.callback(
+            gw_cog, rem_inter, role=role_ordinary, user=member_user
+        )
+        cfg_after = await self.bot.db.config(guild.id)
+        self.assertEqual(cfg_after.event_manager_role_ids, [])
+        self.assertEqual(cfg_after.event_manager_user_ids, [])
+        with self.assertRaises(RankDenied):
+            await gw_cog.glist.callback(gw_cog, _make_ctx(member_role))
+        with self.assertRaises(RankDenied):
+            await gw_cog.glist.callback(gw_cog, _make_ctx(member_user))
