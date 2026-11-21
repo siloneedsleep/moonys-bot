@@ -39,10 +39,59 @@ MESSAGE_LINK_RE = re.compile(
     r"^https?://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/channels/(\d+)/(\d+)/(\d+)/?(?:\?.*)?$",
     re.IGNORECASE,
 )
+MASS_PING_RE = re.compile(r"(?<![\w<])@(?:everyone|here)\b", re.IGNORECASE)
+ROLE_MENTION_ID_RE = re.compile(r"<@&(\d+)>")
 
 
 def typing_delay(text: str) -> float:
     return min(max(len(text) * 0.04, 0.8), 3.5)
+
+
+def _resolve_mentions(guild: discord.Guild, text: str) -> str:
+    if "@" not in text:
+        return text
+    lower_text = text.lower()
+    entries: dict[str, str] = {}
+    for member in guild.members:
+        mention = f"<@{member.id}>"
+        for raw_name in (member.name, member.global_name, member.display_name):
+            if not raw_name:
+                continue
+            key = raw_name.strip().lower()
+            if key and key not in ("everyone", "here") and f"@{key}" in lower_text:
+                entries.setdefault(key, mention)
+    for role in guild.roles:
+        if role.is_default():
+            continue
+        key = role.name.strip().lower()
+        if key and key not in ("everyone", "here") and f"@{key}" in lower_text:
+            entries.setdefault(key, f"<@&{role.id}>")
+    if not entries:
+        return text
+
+    parts: list[str] = []
+    for key in sorted(entries, key=len, reverse=True):
+        escaped = re.escape(key)
+        tail = r"(?!\w)" if key[-1].isalnum() else r"(?=$|\s|[,!?;:.)\]}\"'<])"
+        parts.append(f"(?:{escaped}{tail})")
+    pattern = re.compile(rf"(?<![\w<])@({'|'.join(parts)})", re.IGNORECASE)
+    return pattern.sub(lambda match: entries[match.group(1).lower()], text)
+
+
+def _needs_mention_everyone(
+    guild: discord.Guild,
+    text: str,
+    ping_role: discord.Role | None = None,
+) -> bool:
+    if MASS_PING_RE.search(text):
+        return True
+    if ping_role is not None and (ping_role.is_default() or not ping_role.mentionable):
+        return True
+    for match in ROLE_MENTION_ID_RE.finditer(text):
+        role = guild.get_role(int(match.group(1)))
+        if role is not None and not role.mentionable:
+            return True
+    return False
 
 
 def parse_reply_target(raw: str) -> tuple[int | None, int | None, int]:
@@ -145,6 +194,7 @@ class Admin(MoonCog):
         reply_msg: discord.Message | None = None,
         reply_id: int | None = None,
         mention_reply: bool = True,
+        ping_prefix: str = "",
         files: list[discord.File] | None = None,
     ) -> discord.Message:
         me = guild.me
@@ -169,9 +219,9 @@ class Admin(MoonCog):
 
         send_kwargs: dict[str, Any] = {
             "allowed_mentions": discord.AllowedMentions(
+                everyone=True,
                 users=True,
                 roles=True,
-                everyone=False,
                 replied_user=mention_reply,
             ),
         }
@@ -181,13 +231,17 @@ class Admin(MoonCog):
             if guild.icon:
                 embed.set_thumbnail(url=guild.icon.url)
             send_kwargs["embed"] = embed
-        elif content:
-            send_kwargs["content"] = content
+            if ping_prefix:
+                send_kwargs["content"] = ping_prefix
+        else:
+            combined = f"{ping_prefix} {content}".strip() if ping_prefix else content
+            if combined:
+                send_kwargs["content"] = combined
 
         if files:
             send_kwargs["files"] = files
 
-        await self._simulate_typing(target_channel, content)
+        await self._simulate_typing(target_channel, content or ping_prefix)
 
         if target_msg is not None:
             return await api(
@@ -201,14 +255,16 @@ class Admin(MoonCog):
 
     @app_commands.command(
         name="say",
-        description="Gửi tin nhắn tự nhiên như người thật (gõ phím, trả lời, ảnh/GIF) dưới danh nghĩa bot.",
+        description="Gửi tin nhắn tự nhiên như người thật (gõ phím, ping, reply, ảnh/GIF) dưới danh nghĩa bot.",
     )
     @app_commands.guild_only()
     @app_commands.default_permissions(administrator=True)
     @is_guild_owner()
     @app_commands.describe(
-        message="Nội dung tin nhắn (hỗ trợ \\n để xuống dòng)",
+        message="Nội dung tin nhắn (hỗ trợ \\n để xuống dòng và tự nhận @tên/@role)",
         channel="Kênh đích để gửi (mặc định là kênh hiện tại)",
+        ping_user="Chọn thành viên muốn ping ở đầu tin nhắn (tùy chọn)",
+        ping_role="Chọn vai trò muốn ping ở đầu tin nhắn (tùy chọn)",
         reply_to="ID hoặc link tin nhắn cần trả lời trực tiếp (tùy chọn)",
         mention_reply="Nhắc tên người được trả lời khi reply (mặc định: Có)",
         attachment="Ảnh, meme, video hoặc GIF gửi kèm (tùy chọn)",
@@ -220,6 +276,8 @@ class Admin(MoonCog):
         interaction: discord.Interaction,
         message: str = "",
         channel: discord.TextChannel | None = None,
+        ping_user: discord.Member | None = None,
+        ping_role: discord.Role | None = None,
         reply_to: str | None = None,
         mention_reply: bool = True,
         attachment: discord.Attachment | None = None,
@@ -230,11 +288,27 @@ class Admin(MoonCog):
         await require_guild_owner(self.bot, guild, interaction.user)
         lang = await guild_lang(self.bot, guild.id)
 
-        content = message.replace("\\n", "\n").strip()
-        if not content and attachment is None:
+        raw_content = message.replace("\\n", "\n").strip()
+        resolved_content = _resolve_mentions(guild, raw_content)
+
+        prefix_pings: list[str] = []
+        if ping_user is not None:
+            prefix_pings.append(f"<@{ping_user.id}>")
+        if ping_role is not None:
+            prefix_pings.append(
+                "@everyone" if ping_role.is_default() else f"<@&{ping_role.id}>"
+            )
+        ping_prefix = " ".join(prefix_pings)
+
+        if not resolved_content and not ping_prefix and attachment is None:
             raise Problem.from_key("say.err.empty")
+        combined_len = (
+            len(resolved_content)
+            if use_embed
+            else len(f"{ping_prefix} {resolved_content}".strip())
+        )
         limit = 4096 if use_embed else 2000
-        if len(content) > limit:
+        if combined_len > limit:
             raise Problem.from_key("say.err.too_long", limit=limit)
 
         target_channel: Any = channel or interaction.channel
@@ -267,14 +341,33 @@ class Admin(MoonCog):
         await self._deliver_human_say(
             guild,
             target_channel,
-            content,
+            resolved_content,
             lang=lang,
             use_embed=use_embed,
             title=title,
             reply_id=reply_id,
             mention_reply=mention_reply,
+            ping_prefix=ping_prefix,
             files=files or None,
         )
+
+        full_text = f"{ping_prefix} {resolved_content}".strip()
+        missing_mass_ping_perm = (
+            _needs_mention_everyone(guild, full_text, ping_role)
+            and guild.me is not None
+            and not target_channel.permissions_for(guild.me).mention_everyone
+        )
+        if missing_mass_ping_perm:
+            ack_text = (
+                f"{t(lang, 'say.ephemeral_done')}\n"
+                f"{t(lang, 'say.warn_mention_everyone')}"
+            )
+            await api(
+                "Xác nhận đã gửi /say kèm lưu ý quyền ping",
+                interaction.edit_original_response(content=ack_text),
+            )
+            return
+
         await api(
             "Xác nhận đã gửi /say",
             interaction.edit_original_response(content=t(lang, "say.ephemeral_done")),
@@ -296,7 +389,7 @@ class Admin(MoonCog):
         await require_guild_owner(self.bot, guild, ctx.author)
         lang = await guild_lang(self.bot, guild.id)
 
-        content = message.replace("\\n", "\n").strip()
+        content = _resolve_mentions(guild, message.replace("\\n", "\n").strip())
         attachments = list(ctx.message.attachments)
         if not content and not attachments:
             raise Problem.from_key("say.err.empty")

@@ -513,6 +513,7 @@
   "say.err.reply_channel_mismatch": "The reply message link does not belong to the selected target channel.",
   "say.err.no_permission": "Moonys BOT does not have permission to view or send messages in {channel}.",
   "say.ephemeral_done": "✅ Sent.",
+  "say.warn_mention_everyone": "⚠️ Note: Moonys BOT is missing the **\"Mention @everyone, @here, and All Roles\"** permission in this channel — grant it so mass pings notify everyone.",
 
   "rules.embed.author": "ADMINISTRATION • {guild}",
   "rules.embed.title": "📜 MOONYS COMMUNITY RULES",

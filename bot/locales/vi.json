@@ -513,6 +513,7 @@
   "say.err.reply_channel_mismatch": "Link tin nhắn cần trả lời không nằm trong kênh đích bạn đã chọn.",
   "say.err.no_permission": "Bot không có quyền xem hoặc gửi tin nhắn tại {channel}.",
   "say.ephemeral_done": "✅ Đã gửi.",
+  "say.warn_mention_everyone": "⚠️ Lưu ý: Moonys BOT đang thiếu quyền **\"Đề cập @everyone, @here và tất cả vai trò\"** tại kênh này — hãy cấp quyền để thông báo ping đến tất cả mọi người.",
 
   "rules.embed.author": "HỆ THỐNG QUẢN TRỊ {guild}",
   "rules.embed.title": "📜 NỘI QUY CỘNG ĐỒNG MOONYS",

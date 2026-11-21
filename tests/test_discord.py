@@ -1427,13 +1427,26 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
     async def test_say_command_plain_embed_reply_and_permissions(self) -> None:
         from contextlib import asynccontextmanager
 
-        from bot.cogs.admin import parse_reply_target, typing_delay
+        from bot.cogs.admin import _resolve_mentions, parse_reply_target, typing_delay
 
         guild = self.guild
         channel = guild.get_channel(201)
         admin_cog = self.bot.get_cog("Admin")
         guild_owner = guild.get_member(99)
         regular = guild.get_member(41)
+
+        # Bot default allowed_mentions does NOT block user/role mentions globally
+        self.assertTrue(self.bot.allowed_mentions.users)
+        self.assertTrue(self.bot.allowed_mentions.roles)
+
+        # Smart @username / @rolename auto-resolver preserves @everyone, @here, emails & raw mentions
+        self.assertEqual(
+            _resolve_mentions(
+                guild,
+                "Chào @User41 và @staff! @everyone @here email@user41.com <@42>",
+            ),
+            "Chào <@41> và <@&101>! @everyone @here email@user41.com <@42>",
+        )
 
         # Typing delay bounds & reply target parser (numeric ID + Discord message URL)
         self.assertEqual(typing_delay("hi"), 0.8)
@@ -1502,9 +1515,10 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertNotIn("embed", send_mock.await_args.kwargs)
             am = send_mock.await_args.kwargs["allowed_mentions"]
+            self.assertTrue(am.everyone)
             self.assertTrue(am.users)
             self.assertTrue(am.roles)
-            self.assertFalse(am.everyone)
+            self.assertTrue(am.replied_user)
             self.assertEqual(typing_entered, 1)
             inter1.response.defer.assert_awaited_once_with(ephemeral=True)
             inter1.edit_original_response.assert_awaited_once_with(content="✅ Đã gửi.")
@@ -1576,16 +1590,45 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             patch("bot.cogs.admin.asyncio.sleep", AsyncMock()),
         ):
             await admin_cog.say_prefix.callback(
-                admin_cog, prefix_ctx, message="Tới chơi đi\\nanh em ơi"
+                admin_cog, prefix_ctx, message="Tới chơi đi\\nanh em ơi @user41"
             )
             fake_attachment.to_file.assert_awaited_once()
             prefix_ctx.message.delete.assert_awaited_once()
             target_msg.reply.assert_awaited_once()
             p_kwargs = target_msg.reply.await_args.kwargs
             self.assertTrue(p_kwargs["mention_author"])
-            self.assertEqual(p_kwargs["content"], "Tới chơi đi\nanh em ơi")
+            self.assertTrue(p_kwargs["allowed_mentions"].everyone)
+            self.assertEqual(p_kwargs["content"], "Tới chơi đi\nanh em ơi <@41>")
             self.assertEqual(p_kwargs["files"], [fake_file])
             self.assertNotIn("embed", p_kwargs)
+
+        # 5. ping_user / ping_role convenience params + missing mention_everyone permission warning
+        inter_ping = make_interaction(guild_owner)
+        staff_role = guild.get_role(101)
+        with (
+            patch.object(discord.TextChannel, "typing", _fake_typing),
+            patch("bot.cogs.admin.asyncio.sleep", AsyncMock()),
+            patch.object(
+                discord.TextChannel, "send", AsyncMock(return_value=sent_msg)
+            ) as send_ping,
+        ):
+            await admin_cog.say.callback(
+                admin_cog,
+                inter_ping,
+                "Họp gấp @everyone!",
+                ping_user=regular,
+                ping_role=staff_role,
+            )
+            send_ping.assert_awaited_once()
+            self.assertEqual(
+                send_ping.await_args.kwargs["content"],
+                f"<@{regular.id}> <@&{staff_role.id}> Họp gấp @everyone!",
+            )
+            self.assertTrue(send_ping.await_args.kwargs["allowed_mentions"].everyone)
+            ack_content = inter_ping.edit_original_response.await_args.kwargs["content"]
+            self.assertIn("✅ Đã gửi.", ack_content)
+            self.assertIn("Đề cập @everyone, @here và tất cả vai trò", ack_content)
+            inter_ping.delete_original_response.assert_not_awaited()
 
     async def test_locale_dictionary_parity_placeholders_and_fallback(self) -> None:
         import re

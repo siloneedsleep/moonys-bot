@@ -65,7 +65,9 @@ class Moonys(commands.Bot):
             intents=intents,
             help_command=None,
             tree_cls=MoonysTree,
-            allowed_mentions=discord.AllowedMentions.none(),
+            allowed_mentions=discord.AllowedMentions(
+                everyone=False, users=True, roles=True, replied_user=True
+            ),
             max_ratelimit_timeout=300,
         )
         self.settings = settings
