@@ -378,7 +378,7 @@ class Admin(MoonCog):
             interaction.delete_original_response(),
         )
 
-    @commands.command(name="say")
+    @commands.command(name="say", aliases=["noi"])
     @commands.guild_only()
     @is_guild_owner()
     async def say_prefix(

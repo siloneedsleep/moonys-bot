@@ -132,6 +132,13 @@ CORE_CATEGORIES: tuple[CategorySpec, ...] = (
         tone=Tone.LOVE,
     ),
     CategorySpec(
+        key="utility",
+        label_key="help.cat.utility.label",
+        desc_key="help.cat.utility.desc",
+        cogs=("Utility",),
+        tone=Tone.BRAND,
+    ),
+    CategorySpec(
         key="admin",
         label_key="help.cat.admin.label",
         desc_key="help.cat.admin.desc",
@@ -412,10 +419,14 @@ def format_syntax(
         parts.append(f"`/{info.name}{sig}`")
     if info.has_prefix:
         parts.append(f"`{prefix}{info.name}{sig}`")
+        if not include_params and info.aliases:
+            compact = f"`m{info.aliases[0]}`"
+            if compact not in parts:
+                parts.append(compact)
     if info.has_slash and not info.has_prefix:
         return f"{parts[0]} {t(lang, 'help.slash_only')}"
     if info.has_prefix and not info.has_slash:
-        return f"{parts[0]} {t(lang, 'help.prefix_only')}"
+        return f"{' • '.join(parts)} {t(lang, 'help.prefix_only')}"
     return " • ".join(parts)
 
 
@@ -582,8 +593,14 @@ class Help(MoonCog):
             ),
         ]
         if info.aliases:
-            alias_text = ", ".join(f"`{prefix}{a}`" for a in info.aliases)
-            lines.append(t(lang, "help.detail_aliases", aliases=alias_text))
+            alias_tokens: list[str] = []
+            for alias in info.aliases:
+                for token in (f"`m{alias}`", f"`{prefix}{alias}`"):
+                    if token not in alias_tokens:
+                        alias_tokens.append(token)
+            lines.append(
+                t(lang, "help.detail_aliases", aliases=", ".join(alias_tokens))
+            )
 
         if info.parameters:
             param_lines: list[str] = []
@@ -621,7 +638,7 @@ class Help(MoonCog):
         )
         return EmbedFactory.build(title, "\n".join(lines), Tone.BRAND, lang=lang)
 
-    @hybrid(name="help")
+    @hybrid(name="help", aliases=["h", "trogiup", "lenh"])
     @app_commands.describe(command_name="Tên lệnh cần tra cứu chi tiết (tùy chọn)")
     async def help_command(
         self, ctx: commands.Context, command_name: str | None = None
@@ -636,19 +653,23 @@ class Help(MoonCog):
 
         if command_name:
             query = command_name.strip().lower()
+            known_aliases = {
+                a.lower() for info in all_commands.values() for a in info.aliases
+            }
             if query.startswith("/"):
                 query = query[1:].strip()
-            elif (
-                prefix
-                and query not in all_commands
-                and query.startswith(prefix.lower())
-            ):
-                candidate = query[len(prefix) :].strip()
-                if candidate in all_commands or any(
-                    candidate in (a.lower() for a in info.aliases)
-                    for info in all_commands.values()
-                ):
-                    query = candidate
+            elif query not in all_commands and query not in known_aliases:
+                strip_candidates = sorted(
+                    {p.lower() for p in (prefix, "m") if p},
+                    key=len,
+                    reverse=True,
+                )
+                for pfx in strip_candidates:
+                    if query.startswith(pfx):
+                        candidate = query[len(pfx) :].strip()
+                        if candidate in all_commands or candidate in known_aliases:
+                            query = candidate
+                            break
 
             found = all_commands.get(query)
             if found is None:

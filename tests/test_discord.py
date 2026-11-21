@@ -162,12 +162,13 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_command_inventory_and_setup_payloads(self) -> None:
-        self.assertEqual(len(self.bot.cogs), 10)
-        self.assertEqual(len(self.bot.tree.get_commands()), 37)
+        self.assertEqual(len(self.bot.cogs), 11)
+        self.assertEqual(len(self.bot.tree.get_commands()), 38)
         self.assertIsNone(self.bot.help_command)
         self.assertIn("bot.cogs.help", self.bot.extensions)
         self.assertIn("bot.cogs.admin", self.bot.extensions)
         self.assertIn("bot.cogs.owner", self.bot.extensions)
+        self.assertIn("bot.cogs.utility", self.bot.extensions)
         panel = self.bot.tree.get_command("setup")
         self.assertIsNone(self.bot.get_command("setup"))
         self.assertEqual(
@@ -200,6 +201,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             "help",
             "language",
             "say",
+            "serverinfo",
             "sync",
         ):
             self.assertIsNotNone(self.bot.get_command(name))
@@ -1184,7 +1186,15 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         option_keys = [opt.value for opt in select.options]
         self.assertEqual(
             option_keys,
-            ["overview", "security", "antiscam", "giveaway", "economy", "marriage"],
+            [
+                "overview",
+                "security",
+                "antiscam",
+                "giveaway",
+                "economy",
+                "marriage",
+                "utility",
+            ],
         )
         self.assertNotIn("admin", option_keys)
 
@@ -3400,14 +3410,14 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         # 1. Default target guild is 1516046884609720350 and in-memory tree stays intact
         self.assertEqual(DEFAULT_TARGET_GUILD_ID, 1516046884609720350)
         self.assertEqual(self.bot.settings.target_guild_id, 1516046884609720350)
-        self.assertEqual(len(self.bot.tree.get_commands()), 37)
+        self.assertEqual(len(self.bot.tree.get_commands()), 38)
         self.assertEqual(
             len(
                 self.bot.tree.get_commands(
                     guild=discord.Object(id=DEFAULT_TARGET_GUILD_ID)
                 )
             ),
-            37,
+            38,
         )
 
         # 2. sync_target_guild copies global -> guild, syncs guild, clears global via HTTP without wiping self.tree
@@ -3425,13 +3435,13 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         ):
             target_id, synced = await self.bot.sync_target_guild()
             self.assertEqual(target_id, 1516046884609720350)
-            self.assertEqual(len(synced), 37)
+            self.assertEqual(len(synced), 38)
             mock_sync.assert_awaited_once_with(
                 guild=discord.Object(id=1516046884609720350)
             )
             mock_clear_global.assert_awaited_once_with(999888777, [])
             # In-memory global command tree MUST NOT be wiped
-            self.assertEqual(len(self.bot.tree.get_commands()), 37)
+            self.assertEqual(len(self.bot.tree.get_commands()), 38)
 
         # 3. /sync & !sync reject regular members and Guild Owners (Owner BOT only)
         def _make_ctx(author: discord.Member) -> MagicMock:
@@ -3466,9 +3476,9 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             mock_clear_global.assert_awaited_once_with(999888777, [])
             embed = ok_ctx.send.await_args.kwargs["embed"]
             self.assertIn("Đã đồng bộ lệnh Slash thành công", embed.title)
-            self.assertIn("37", embed.description)
+            self.assertIn("38", embed.description)
             self.assertIn("1516046884609720350", embed.description)
-            self.assertEqual(len(self.bot.tree.get_commands()), 37)
+            self.assertEqual(len(self.bot.tree.get_commands()), 38)
 
         # 5. /help displays sync under [Owner BOT] only for Owner BOT
         self.assertNotIn("sync", await help_cog._visible_commands(guild_owner))
@@ -3642,7 +3652,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             patch("bot.config.load_dotenv"),
             patch.dict(os.environ, {"DISCORD_TOKEN": "tok"}, clear=True),
         ):
-            self.assertEqual(Settings.load().prefix, "m")
+            self.assertEqual(Settings.load().prefix, "m!")
         with (
             patch("bot.config.load_dotenv"),
             patch.dict(
@@ -3651,9 +3661,9 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
                 clear=True,
             ),
         ):
-            self.assertEqual(Settings.load().prefix, "m")
+            self.assertEqual(Settings.load().prefix, "m!")
 
-        m_bot = Moonys(Settings("offline", "m", "", "test", Path(":memory:"), None))
+        m_bot = Moonys(Settings("offline", "m!", "", "test", Path(":memory:"), None))
         await m_bot.__aenter__()
         self.addAsyncCleanup(m_bot.__aexit__, None, None, None)
         with patch.object(m_bot.tree, "sync", AsyncMock(return_value=[])):
@@ -3670,20 +3680,62 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             msg.channel = self.guild.get_channel(201)
             return msg
 
-        for valid_text in ("m daily", "M daily", "mdaily", "mDAILY"):
-            ctx = await m_bot.get_context(_msg(valid_text))
-            self.assertIsNotNone(ctx.command, valid_text)
-            self.assertEqual(ctx.command.name, "daily")
+        # Dual prefix: both configured m! and compact m shorthand + mentions work case-insensitively
+        for text, expected_cmd in (
+            ("mh", "help"),
+            ("MH", "help"),
+            ("m!h", "help"),
+            ("msi", "serverinfo"),
+            ("m!si", "serverinfo"),
+            ("mb", "bal"),
+            ("m!b", "bal"),
+            ("md", "daily"),
+            ("M daily", "daily"),
+            ("mw", "work"),
+            ("mhu", "hunt"),
+            ("ms", "shop"),
+            ("mmua ring", "buy"),
+            ("mcuop @a", "rob"),
+            ("mcf 50", "coinflip"),
+            ("mcuoi @a", "marry"),
+            ("mlv", "love"),
+            ("mcb deposit 10", "couple-bank"),
+            ("mnha", "home"),
+            ("mlb", "leaderboard"),
+            ("mnoi hi", "say"),
+            ("<@500> si", "serverinfo"),
+        ):
+            ctx = await m_bot.get_context(_msg(text))
+            self.assertIsNotNone(ctx.command, text)
+            self.assertEqual(ctx.command.name, expected_cmd, text)
 
-        for ignored_text in ("m?daily", "m? daily", "mọi người ơi"):
+        # Normal Vietnamese words starting with 'm' and legacy 'm?' never trigger commands
+        for ignored_text in (
+            "m?daily",
+            "m?h",
+            "mình",
+            "mua",
+            "mấy giờ",
+            "mọi người ơi",
+        ):
             ctx = await m_bot.get_context(_msg(ignored_text))
             self.assertIsNone(ctx.command, ignored_text)
 
-        # /help marry does not strip leading 'm', while /help m marry & /help mdaily resolve
+        # Global on_command_error suppresses CommandNotFound silently
+        err_ctx = MagicMock(spec=commands.Context)
+        err_ctx.send = AsyncMock()
+        await m_bot.on_command_error(err_ctx, commands.CommandNotFound("mình"))
+        err_ctx.send.assert_not_awaited()
+
+        # /help resolves full name, prefix+alias, and compact shorthand cleanly
         help_cog = m_bot.get_cog("Help")
         for query, expected in (
             ("marry", "/marry"),
             ("m marry", "/marry"),
+            ("mh", "/help"),
+            ("m!si", "/serverinfo"),
+            ("msi", "/serverinfo"),
+            ("mb", "/bal"),
             ("mdaily", "/daily"),
         ):
             h_ctx = MagicMock(spec=commands.Context)
@@ -3695,6 +3747,92 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             await help_cog.help_command.callback(help_cog, h_ctx, query)
             embed = h_ctx.send.await_args.kwargs["embed"]
             self.assertIn(expected, embed.title)
+
+    async def test_serverinfo_embed_and_compact_shortcuts_in_help(self) -> None:
+        guild = self.guild
+        channel = guild.get_channel(201)
+        util_cog = self.bot.get_cog("Utility")
+        help_cog = self.bot.get_cog("Help")
+        member = guild.get_member(41)
+
+        fake_icon = SimpleNamespace(url="https://cdn.example.com/guild-icon.png")
+        fake_banner = SimpleNamespace(url="https://cdn.example.com/guild-banner.png")
+
+        ctx = MagicMock(spec=commands.Context)
+        ctx.bot = self.bot
+        ctx.guild = guild
+        ctx.channel = channel
+        ctx.author = member
+        ctx.interaction = None
+        ctx.send = AsyncMock()
+
+        with (
+            patch.object(discord.Guild, "icon", property(lambda _: fake_icon)),
+            patch.object(discord.Guild, "banner", property(lambda _: fake_banner)),
+        ):
+            await util_cog.serverinfo.callback(util_cog, ctx)
+            embed = ctx.send.await_args.kwargs["embed"]
+            self.assertEqual(embed.author.name, guild.name)
+            self.assertEqual(embed.author.icon_url, fake_icon.url)
+            self.assertEqual(embed.title, "📊 THÔNG TIN MÁY CHỦ")
+            self.assertEqual(embed.thumbnail.url, fake_icon.url)
+            self.assertEqual(embed.image.url, fake_banner.url)
+            self.assertEqual(len(embed.fields), 8)
+            field_map = {f.name: f.value for f in embed.fields}
+            self.assertIn("<@99>", field_map["👑 Chủ sở hữu"])
+            self.assertEqual(field_map["🆔 ID Máy chủ"], f"`{guild.id}`")
+            self.assertIn("Con người: **3**", field_map["👥 Thành viên (4)"])
+            self.assertIn("Bot: **1**", field_map["👥 Thành viên (4)"])
+            self.assertIn("Kênh chữ: **1**", field_map["💬 Kênh (1)"])
+            self.assertIn("4** vai trò", field_map["🎭 Vai trò & Emoji"])
+            self.assertIn("Cấp 0", field_map["🚀 Cấp độ Boost"])
+            self.assertIn("Đang tắt", field_map["🛡️ Bảo mật Moonys"])
+            self.assertIn(member.display_name, embed.footer.text)
+            self.assertIsNotNone(embed.timestamp)
+
+            # Active Panic Mode reflected in Moonys Security field
+            await self.bot.db.save(LockdownSnapshot(guild.id))
+            ctx2 = MagicMock(spec=commands.Context)
+            ctx2.bot = self.bot
+            ctx2.guild = guild
+            ctx2.channel = channel
+            ctx2.author = member
+            ctx2.interaction = None
+            ctx2.send = AsyncMock()
+            await util_cog.serverinfo.callback(util_cog, ctx2)
+            embed2 = ctx2.send.await_args.kwargs["embed"]
+            sec_val = next(f.value for f in embed2.fields if "Bảo mật" in f.name)
+            self.assertIn("Đang bật", sec_val)
+
+        # /help Utility & Economy categories display compact shortcuts (`msi`, `mb`, `md`, `mcf`)
+        h_ctx = MagicMock(spec=commands.Context)
+        h_ctx.guild = guild
+        h_ctx.author = member
+        h_ctx.channel = channel
+        h_ctx.interaction = None
+        h_msg = MagicMock(spec=discord.Message)
+        h_msg.edit = AsyncMock()
+        h_ctx.send = AsyncMock(return_value=h_msg)
+        await help_cog.help_command.callback(help_cog, h_ctx, None)
+        h_view = h_ctx.send.await_args.kwargs["view"]
+        h_select = h_view.children[0]
+
+        inter = MagicMock(spec=discord.Interaction)
+        inter.user = member
+        inter.message = h_view.message
+        inter.response.edit_message = AsyncMock()
+        h_select._values = ["utility"]
+        await h_select.callback(inter)
+        util_embed = inter.response.edit_message.await_args.kwargs["embed"]
+        self.assertIn("`/serverinfo`", util_embed.description)
+        self.assertIn("`msi`", util_embed.description)
+
+        h_select._values = ["economy"]
+        await h_select.callback(inter)
+        econ_embed = inter.response.edit_message.await_args.kwargs["embed"]
+        self.assertIn("`mb`", econ_embed.description)
+        self.assertIn("`md`", econ_embed.description)
+        self.assertIn("`mcf`", econ_embed.description)
 
     async def test_addrole_command_permissions_validation_and_audit_log(self) -> None:
         guild = self.guild

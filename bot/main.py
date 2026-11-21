@@ -33,11 +33,18 @@ class MoonysTree(app_commands.CommandTree):
         await failure(interaction, error)
 
 
+COMPACT_PREFIX = "m"
+
+
 def _prefix_variants(prefix: str) -> tuple[str, ...]:
-    variants = [prefix]
-    for candidate in (prefix.lower(), prefix.upper()):
-        if candidate not in variants:
-            variants.append(candidate)
+    bases: list[str] = [prefix, COMPACT_PREFIX]
+    variants: list[str] = []
+    for base in bases:
+        for candidate in (base, base.lower(), base.upper()):
+            if candidate and candidate not in variants:
+                variants.append(candidate)
+    # Match longest prefixes first so "m!" is never shadowed by compact "m".
+    variants.sort(key=len, reverse=True)
     return tuple(variants)
 
 
@@ -59,7 +66,9 @@ class Moonys(commands.Bot):
         intents.message_content = True
         intents.moderation = True
         super().__init__(
-            command_prefix=_prefix_variants(settings.prefix),
+            command_prefix=commands.when_mentioned_or(
+                *_prefix_variants(settings.prefix)
+            ),
             case_insensitive=True,
             strip_after_prefix=True,
             intents=intents,
@@ -101,9 +110,11 @@ class Moonys(commands.Bot):
             await owner_cog.restore_presence()
 
     async def on_message(self, message: discord.Message) -> None:
-        if message.author.bot or not message.content.lower().startswith(
-            self.settings.prefix.lower()
-        ):
+        if message.author.bot:
+            return
+        prefixes = await self.get_prefix(message)
+        prefix_tuple = (prefixes,) if isinstance(prefixes, str) else tuple(prefixes)
+        if not message.content.startswith(prefix_tuple):
             return
         if message.guild:
             config = await self.db.config(message.guild.id)

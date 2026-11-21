@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
 
 class Economy(MoonCog):
-    @hybrid("ECONOMY")
+    @hybrid("ECONOMY", aliases=["b", "tien", "cash", "balance"])
     @app_commands.describe(member="Thành viên cần xem ví (bỏ trống để xem ví của bạn)")
     async def bal(
         self, ctx: commands.Context, member: discord.Member | None = None
@@ -55,22 +55,22 @@ class Economy(MoonCog):
             ctx, t(lang, f"economy.title.{action}"), body, Tone.SUCCESS, lang=lang
         )
 
-    @hybrid("ECONOMY")
+    @hybrid("ECONOMY", aliases=["d", "diemdanh"])
     async def daily(self, ctx: commands.Context) -> None:
         """Nhận thưởng điểm danh mỗi ngày UTC và tích chuỗi."""
         await self.reward(ctx, "daily")
 
-    @hybrid("ECONOMY")
+    @hybrid("ECONOMY", aliases=["w", "lamviec"])
     async def work(self, ctx: commands.Context) -> None:
         """Làm việc kiếm MoonCoin và thăng cấp bậc nghề nghiệp."""
         await self.reward(ctx, "work")
 
-    @hybrid("ECONOMY")
+    @hybrid("ECONOMY", aliases=["hu", "san"])
     async def hunt(self, ctx: commands.Context) -> None:
         """Săn tìm và bán chiến lợi phẩm mặt trăng."""
         await self.reward(ctx, "hunt")
 
-    @hybrid("ECONOMY")
+    @hybrid("ECONOMY", aliases=["s", "cuahang"])
     async def shop(self, ctx: commands.Context) -> None:
         """Xem danh sách vật phẩm trong cửa hàng MoonCoin."""
         lang = await guild_lang(self.bot, guild_of(ctx).id)
@@ -86,7 +86,7 @@ class Economy(MoonCog):
         ]
         await respond(ctx, t(lang, "economy.shop_title"), "\n\n".join(rows), lang=lang)
 
-    @hybrid("ECONOMY")
+    @hybrid("ECONOMY", aliases=["mua"])
     @app_commands.choices(
         item=[
             app_commands.Choice(name="💍 Nhẫn cưới (ring)", value="ring"),
@@ -157,7 +157,7 @@ class Economy(MoonCog):
             "Gán role màu cá nhân", member.add_roles(role, reason="Cửa hàng Moonys")
         )
 
-    @hybrid("ECONOMY")
+    @hybrid("ECONOMY", aliases=["cuop"])
     @app_commands.describe(member="Thành viên bạn muốn thử trộm MoonCoin")
     async def rob(self, ctx: commands.Context, member: discord.Member) -> None:
         """Mạo hiểm trộm MoonCoin từ người chơi khác."""
@@ -168,7 +168,7 @@ class Economy(MoonCog):
         body = await self.bot.ledger.rob(guild.id, ctx.author.id, member.id)
         await respond(ctx, t(lang, "economy.rob_title"), body, lang=lang)
 
-    @hybrid("ECONOMY")
+    @hybrid("ECONOMY", aliases=["cf", "tungxu"])
     @app_commands.describe(bet="Số MoonCoin muốn đặt cược")
     async def coinflip(self, ctx: commands.Context, bet: int) -> None:
         """Đặt cược MoonCoin và chọn mặt đồng xu."""
@@ -198,7 +198,7 @@ class Economy(MoonCog):
             lang=lang,
         )
 
-    @hybrid("ECONOMY")
+    @hybrid("ECONOMY", aliases=["lb", "top", "bxh"])
     async def leaderboard(self, ctx: commands.Context) -> None:
         """Xem bảng xếp hạng giàu nhất và cặp đôi nhiều điểm yêu nhất."""
         guild = guild_of(ctx)

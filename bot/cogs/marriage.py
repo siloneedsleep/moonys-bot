@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 
 class Marriage(MoonCog):
-    @hybrid("MARRIAGE")
+    @hybrid("MARRIAGE", aliases=["cuoi", "kethon"])
     @app_commands.describe(member="Thành viên bạn muốn gửi lời cầu hôn")
     async def marry(self, ctx: commands.Context, member: discord.Member) -> None:
         """Gửi lời cầu hôn bằng nhẫn cưới."""
@@ -78,12 +78,12 @@ class Marriage(MoonCog):
             lang=lang,
         )
 
-    @hybrid("MARRIAGE")
+    @hybrid("MARRIAGE", aliases=["lv", "yeu"])
     async def love(self, ctx: commands.Context) -> None:
         """Tương tác tình cảm cặp đôi mỗi ngày UTC."""
         await self.house(ctx, "love")
 
-    @hybrid("MARRIAGE", name="couple-bank")
+    @hybrid("MARRIAGE", name="couple-bank", aliases=["cb", "nganhang"])
     @app_commands.choices(
         action=[
             app_commands.Choice(
@@ -105,7 +105,7 @@ class Marriage(MoonCog):
             raise Problem.from_key("marriage.err.unknown_op")
         await self.house(ctx, norm_action, amount)
 
-    @hybrid("MARRIAGE")
+    @hybrid("MARRIAGE", aliases=["nha"])
     @app_commands.choices(
         action=[
             app_commands.Choice(name="🏠 Xem thông tin nhà (view)", value="view"),

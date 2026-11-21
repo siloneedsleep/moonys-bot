@@ -4,7 +4,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-DEFAULT_PREFIX = "m"
+DEFAULT_PREFIX = "m!"
 DEFAULT_TARGET_GUILD_ID = 1516046884609720350
 
 
