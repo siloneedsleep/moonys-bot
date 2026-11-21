@@ -191,6 +191,12 @@ class GiveawayData(Record):
         return self.ends_at if self.status == "active" else 0
 
 
+_VALID_PRESENCE_STATUSES = frozenset({"online", "idle", "dnd", "invisible"})
+_VALID_ACTIVITY_TYPES = frozenset(
+    {"custom", "playing", "listening", "watching", "competing", "streaming", "none"}
+)
+
+
 @dataclass(slots=True)
 class BotPresenceConfig(Record):
     bucket: ClassVar[str] = "bot_presence"
@@ -201,6 +207,15 @@ class BotPresenceConfig(Record):
     rotate_enabled: bool = False
     rotate_list: list[str] = field(default_factory=list)
     rotate_interval: int = 30
+
+    def __post_init__(self) -> None:
+        raw_status = str(self.status or "online").strip().lower()
+        self.status = raw_status if raw_status in _VALID_PRESENCE_STATUSES else "online"
+        raw_type = str(self.activity_type or "custom").strip().lower()
+        self.activity_type = raw_type if raw_type in _VALID_ACTIVITY_TYPES else "custom"
+        self.activity_text = str(self.activity_text or "").strip()[:128]
+        cleaned_url = (self.stream_url or "").strip()
+        self.stream_url = cleaned_url or None
 
 
 @dataclass(slots=True)

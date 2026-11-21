@@ -161,7 +161,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_command_inventory_and_setup_payloads(self) -> None:
         self.assertEqual(len(self.bot.cogs), 10)
-        self.assertEqual(len(self.bot.tree.get_commands()), 33)
+        self.assertEqual(len(self.bot.tree.get_commands()), 32)
         self.assertIsNone(self.bot.help_command)
         self.assertIn("bot.cogs.help", self.bot.extensions)
         self.assertIn("bot.cogs.admin", self.bot.extensions)
@@ -180,6 +180,10 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         embed_cmd = self.bot.tree.get_command("embed")
         self.assertIsNotNone(embed_cmd)
         self.assertIsNone(self.bot.get_command("embed"))
+        presence_cmd = self.bot.tree.get_command("presence")
+        self.assertIsNotNone(presence_cmd)
+        self.assertIsNone(self.bot.get_command("presence"))
+        self.assertIsNone(self.bot.tree.get_command("presence-panel"))
         self.assertIsNotNone(self.bot.tree.get_command("lang"))
         wl_group = self.bot.tree.get_command("whitelist")
         self.assertIsInstance(wl_group, discord.app_commands.Group)
@@ -194,8 +198,6 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             "glist",
             "help",
             "language",
-            "presence",
-            "presence-panel",
         ):
             self.assertIsNotNone(self.bot.get_command(name))
             self.assertIsNotNone(self.bot.tree.get_command(name))
@@ -1668,6 +1670,12 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
     async def test_owner_presence_command_streaming_rotation_panel_and_help(
         self,
     ) -> None:
+        from bot.ui.presence_v2 import (
+            STREAMING_ACCENT_COLOR,
+            PresenceControlView,
+            PresenceEditModal,
+        )
+
         guild = self.guild
         channel = guild.get_channel(201)
         owner_cog = self.bot.get_cog("Owner")
@@ -1682,11 +1690,12 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         bot_owner.guild = guild
         bot_owner.guild_permissions = discord.Permissions.none()
 
-        # 1. Stream URL validation
+        # 1. Stream URL validation (Twitch + YouTube with/without www)
         for valid in (
             "https://twitch.tv/moonys",
             "https://www.twitch.tv/moonys",
             "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://youtube.com/watch?v=dQw4w9WgXcQ",
             "https://youtu.be/dQw4w9WgXcQ",
         ):
             self.assertEqual(validate_stream_url(valid), valid)
@@ -1700,7 +1709,8 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(Problem):
                 validate_stream_url(invalid)
 
-        # 2. Dynamic placeholder rendering ({servers}, {users}, {prefix})
+        # 2. Dynamic placeholder rendering ({servers}, {users}, {prefix}) & 5-minute loop
+        self.assertEqual(owner_cog.presence_loop.minutes, 5)
         with patch.object(Moonys, "guilds", property(lambda _: [guild])):
             rendered = render_activity_text(
                 "Protecting {servers} servers • {users} users • {prefix}help {raw}",
@@ -1708,199 +1718,163 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(rendered, "Protecting 1 servers • 4 users • !help {raw}")
 
-        def make_ctx(author: discord.Member) -> MagicMock:
-            ctx = MagicMock(spec=commands.Context)
-            ctx.bot = self.bot
-            ctx.guild = guild
-            ctx.author = author
-            ctx.channel = channel
-            ctx.interaction = None
-            msg = MagicMock(spec=discord.Message)
-            msg.edit = AsyncMock()
-            ctx.send = AsyncMock(return_value=msg)
-            return ctx
+        def make_inter(user: discord.Member) -> MagicMock:
+            inter = MagicMock(spec=discord.Interaction)
+            inter.client = self.bot
+            inter.guild = guild
+            inter.channel = channel
+            inter.user = user
+            inter.message = MagicMock(spec=discord.Message)
+            inter.message.edit = AsyncMock()
+            inter.response.is_done.return_value = False
+            inter.response.defer = AsyncMock()
+            inter.response.send_modal = AsyncMock()
+            inter.edit_original_response = AsyncMock(return_value=inter.message)
+            return inter
 
-        # 3. Guild Owner (Tier 2) is rejected on Tier 1 Owner BOT presence commands
+        # 3. Guild Owner (Tier 2) is rejected on Tier 1 Owner BOT /presence
         with self.assertRaises(RankDenied) as exc_info:
-            await owner_cog.presence.callback(
-                owner_cog, make_ctx(guild_owner), "online", "custom", "hi"
-            )
+            await owner_cog.presence.callback(owner_cog, make_inter(guild_owner))
         self.assertEqual(exc_info.exception.rank, "Owner BOT")
-        with self.assertRaises(RankDenied):
-            await owner_cog.presence_panel.callback(owner_cog, make_ctx(guild_owner))
 
-        # 4. /presence sets Custom Note, Streaming, and Clear + saves to DB
+        # 4. Owner BOT opens Components V2 /presence control panel
         with (
             patch.object(Moonys, "guilds", property(lambda _: [guild])),
             patch.object(self.bot, "change_presence", AsyncMock()) as change_p,
         ):
-            ctx1 = make_ctx(bot_owner)
-            await owner_cog.presence.callback(
-                owner_cog,
-                ctx1,
-                "idle",
-                "custom",
-                "Guarding {servers} server(s) ({users} users)",
+            open_inter = make_inter(bot_owner)
+            await owner_cog.presence.callback(owner_cog, open_inter)
+            self.assertTrue(open_inter.response.defer.await_args.kwargs["ephemeral"])
+            panel = open_inter.edit_original_response.await_args.kwargs["view"]
+            self.assertIsInstance(panel, PresenceControlView)
+            self.assertLessEqual(panel.total_children_count, 40)
+            payload = panel.to_components()[0]
+            self.assertEqual(payload["type"], discord.ComponentType.container.value)
+            self.assertIn(
+                "Bảng Điều Khiển Trạng Thái Moonys BOT",
+                payload["components"][0]["content"],
             )
-            change_p.assert_awaited_once()
+            self.assertEqual(
+                [opt.value for opt in panel.status_select.options],
+                ["online", "idle", "dnd", "invisible"],
+            )
+            self.assertEqual(
+                [opt.value for opt in panel.activity_select.options],
+                [
+                    "custom",
+                    "streaming",
+                    "playing",
+                    "listening",
+                    "watching",
+                    "competing",
+                    "none",
+                ],
+            )
+
+            # Non-bot-owner clicking Status dropdown is rejected
+            with self.assertRaises(RankDenied):
+                await panel.status_select.callback(make_inter(guild_owner))
+
+            # Select 1: Change online status -> idle updates DB, applies presence & stops old view
+            prev_panel = panel
+            st_inter = make_inter(bot_owner)
+            panel.status_select._values = ["idle"]
+            await panel.status_select.callback(st_inter)
+            self.assertEqual((await self.bot.db.presence()).status, "idle")
             self.assertEqual(change_p.await_args.kwargs["status"], discord.Status.idle)
+            self.assertTrue(prev_panel.is_finished())
+            panel = st_inter.edit_original_response.await_args.kwargs["view"]
+
+            # Select 2: Choosing 'custom' opens Modal directly
+            note_inter = make_inter(bot_owner)
+            panel.activity_select._values = ["custom"]
+            await panel.activity_select.callback(note_inter)
+            note_modal = note_inter.response.send_modal.await_args.args[0]
+            self.assertIsInstance(note_modal, PresenceEditModal)
+            note_modal.text_input._value = (
+                "Bảo vệ {servers} server • {users} thành viên"
+            )
+            note_modal.stream_input._value = ""
+            sub_note = make_inter(bot_owner)
+            await note_modal.on_submit(sub_note)
             act = change_p.await_args.kwargs["activity"]
             self.assertIsInstance(act, discord.CustomActivity)
-            self.assertEqual(act.name, "Guarding 1 server(s) (4 users)")
-            self.assertTrue(ctx1.send.await_args.kwargs["ephemeral"])
-
-            # Invalid streaming URL rejected
-            with self.assertRaises(Problem):
-                await owner_cog.presence.callback(
-                    owner_cog,
-                    make_ctx(bot_owner),
-                    "online",
-                    "streaming",
-                    "Live",
-                    "https://invalid.site/live",
-                )
-
-            # Valid streaming URL applies discord.Streaming
-            await owner_cog.presence.callback(
-                owner_cog,
-                make_ctx(bot_owner),
-                "online",
-                "streaming",
-                "Moonys Live",
-                "https://twitch.tv/moonys",
+            self.assertEqual(act.name, "Bảo vệ 1 server • 4 thành viên")
+            panel = sub_note.edit_original_response.await_args.kwargs["view"]
+            self.assertIn(
+                "Bảo vệ 1 server • 4 thành viên",
+                panel.to_components()[0]["components"][0]["content"],
             )
+
+            # Select 2: Choosing 'streaming' opens Modal; invalid URL rejected, valid YouTube/Twitch works
+            str_inter = make_inter(bot_owner)
+            panel.activity_select._values = ["streaming"]
+            await panel.activity_select.callback(str_inter)
+            str_modal = str_inter.response.send_modal.await_args.args[0]
+            self.assertIsInstance(str_modal, PresenceEditModal)
+            str_modal.text_input._value = "Moonys Live {servers}"
+            str_modal.stream_input._value = "https://invalid.site/live"
+            with self.assertRaises(Problem):
+                await str_modal.on_submit(make_inter(bot_owner))
+
+            str_modal.stream_input._value = "https://youtube.com/watch?v=moonys"
+            sub_str = make_inter(bot_owner)
+            await str_modal.on_submit(sub_str)
             stream_act = change_p.await_args.kwargs["activity"]
             self.assertIsInstance(stream_act, discord.Streaming)
-            self.assertEqual(stream_act.url, "https://twitch.tv/moonys")
+            self.assertEqual(stream_act.url, "https://youtube.com/watch?v=moonys")
+            panel = sub_str.edit_original_response.await_args.kwargs["view"]
+            self.assertEqual(
+                panel.to_components()[0]["accent_color"], STREAMING_ACCENT_COLOR
+            )
 
-            # on_ready restores persisted streaming presence from DB
-            await owner_cog.on_ready()
+            # main.py Moonys.on_ready restores persisted streaming presence from DB
+            change_p.reset_mock()
+            await self.bot.on_ready()
+            change_p.assert_awaited_once()
             self.assertIsInstance(
                 change_p.await_args.kwargs["activity"], discord.Streaming
             )
 
-            # Auto-rotation cycles notes with dynamic placeholders
-            await self.bot.db.save_presence(
-                activity_type="watching",
-                rotate_enabled=True,
-                rotate_list=["{servers} servers", "{users} users"],
-                rotate_interval=20,
-            )
-            owner_cog.reset_rotation()
-            self.assertTrue(await owner_cog.tick_presence(now=100.0))
-            self.assertEqual(change_p.await_args.kwargs["activity"].name, "1 servers")
-            # Too early (10s < 20s) -> skipped
-            self.assertFalse(await owner_cog.tick_presence(now=110.0))
-            # After interval -> rotates to next note
-            self.assertTrue(await owner_cog.tick_presence(now=125.0))
-            self.assertEqual(change_p.await_args.kwargs["activity"].name, "4 users")
+            # 5-minute refresh tick updates dynamic {servers}/{users} counters when guild count changes
+            guild2 = SimpleNamespace(member_count=10, members=[])
+            with patch.object(Moonys, "guilds", property(lambda _: [guild, guild2])):
+                self.assertTrue(await owner_cog.tick_presence())
+                self.assertEqual(
+                    change_p.await_args.kwargs["activity"].name, "Moonys Live 2"
+                )
+                # No change on immediate next tick -> skipped
+                self.assertFalse(await owner_cog.tick_presence())
 
-            # Clear presence
-            await owner_cog.presence.callback(
-                owner_cog, make_ctx(bot_owner), "dnd", "none"
+            # Quick Edit button opens modal directly
+            edit_inter = make_inter(bot_owner)
+            await panel.edit_button.callback(edit_inter)
+            self.assertIsInstance(
+                edit_inter.response.send_modal.await_args.args[0], PresenceEditModal
             )
-            self.assertEqual(change_p.await_args.kwargs["status"], discord.Status.dnd)
+
+            # Select 2: Choosing 'none' clears activity immediately without modal
+            clr_inter = make_inter(bot_owner)
+            panel.activity_select._values = ["none"]
+            await panel.activity_select.callback(clr_inter)
             self.assertIsNone(change_p.await_args.kwargs["activity"])
+            panel = clr_inter.edit_original_response.await_args.kwargs["view"]
 
-            # 5. Interactive /presence-panel controls & modal
-            import sys
+            # Close button disables all controls cleanly
+            close_inter = make_inter(bot_owner)
+            await panel.close_button.callback(close_inter)
+            closed_view = close_inter.edit_original_response.await_args.kwargs["view"]
+            self.assertTrue(panel.is_finished())
+            self.assertTrue(closed_view.status_select.disabled)
+            self.assertTrue(closed_view.activity_select.disabled)
+            self.assertTrue(closed_view.edit_button.disabled)
+            self.assertTrue(closed_view.close_button.disabled)
 
-            owner_mod = sys.modules["bot.cogs.owner"]
-            panel_ctx = make_ctx(bot_owner)
-            await owner_cog.presence_panel.callback(owner_cog, panel_ctx)
-            panel_view = panel_ctx.send.await_args.kwargs["view"]
-            self.assertIsInstance(panel_view, owner_mod.PresencePanelView)
-            status_sel = next(
-                c
-                for c in panel_view.children
-                if isinstance(c, owner_mod.PresenceStatusSelect)
-            )
-            act_sel = next(
-                c
-                for c in panel_view.children
-                if isinstance(c, owner_mod.PresenceActivitySelect)
-            )
-            edit_btn = next(
-                c
-                for c in panel_view.children
-                if isinstance(c, owner_mod.PresenceEditButton)
-            )
-            rot_btn = next(
-                c
-                for c in panel_view.children
-                if isinstance(c, owner_mod.PresenceRotateButton)
-            )
-            self.assertIsNotNone(edit_btn)
-
-            # Non-bot-owner clicking Status dropdown is rejected
-            bad_inter = MagicMock(spec=discord.Interaction)
-            bad_inter.user = guild_owner
-            with self.assertRaises(RankDenied):
-                await status_sel.callback(bad_inter)
-
-            # Status dropdown updates DB & refreshes embed
-            ok_inter = MagicMock(spec=discord.Interaction)
-            ok_inter.user = bot_owner
-            ok_inter.message = panel_view.message
-            ok_inter.response.is_done.return_value = False
-            ok_inter.response.edit_message = AsyncMock()
-            status_sel._values = ["invisible"]
-            await status_sel.callback(ok_inter)
-            self.assertEqual((await self.bot.db.presence()).status, "invisible")
-            ok_inter.response.edit_message.assert_awaited_once()
-
-            # Activity dropdown -> streaming with no saved URL opens modal
-            modal_inter = MagicMock(spec=discord.Interaction)
-            modal_inter.user = bot_owner
-            modal_inter.response.send_modal = AsyncMock()
-            act_sel._values = ["streaming"]
-            await act_sel.callback(modal_inter)
-            sent_modal = modal_inter.response.send_modal.await_args.args[0]
-            self.assertIsInstance(sent_modal, owner_mod.PresenceEditModal)
-
-            # Submit modal with stream URL & rotate notes
-            sent_modal.text_input._value = "Live on {servers}"
-            sent_modal.stream_input._value = "https://youtu.be/abc123"
-            sent_modal.rotate_input._value = "Note A\nNote B"
-            sent_modal.interval_input._value = "45"
-            submit_inter = MagicMock(spec=discord.Interaction)
-            submit_inter.user = bot_owner
-            submit_inter.message = panel_view.message
-            submit_inter.response.is_done.return_value = False
-            submit_inter.response.edit_message = AsyncMock()
-            await sent_modal.on_submit(submit_inter)
-            saved_p = await self.bot.db.presence()
-            self.assertEqual(saved_p.activity_type, "streaming")
-            self.assertEqual(saved_p.stream_url, "https://youtu.be/abc123")
-            self.assertEqual(saved_p.rotate_list, ["Note A", "Note B"])
-            self.assertEqual(saved_p.rotate_interval, 45)
-
-            # Toggle Auto-Rotate button
-            rot_btn = next(
-                c
-                for c in panel_view.children
-                if isinstance(c, owner_mod.PresenceRotateButton)
-            )
-            rot_inter = MagicMock(spec=discord.Interaction)
-            rot_inter.user = bot_owner
-            rot_inter.message = panel_view.message
-            rot_inter.response.is_done.return_value = False
-            rot_inter.response.edit_message = AsyncMock()
-            await rot_btn.callback(rot_inter)
-            self.assertTrue((await self.bot.db.presence()).rotate_enabled)
-
-            # Timeout disables all controls
-            await panel_view.on_timeout()
-            self.assertTrue(all(c.disabled for c in panel_view.children))
-
-        # 6. /help displays [Owner BOT] badge for Owner BOT and hides from Guild Owner
+        # 5. /help displays [Owner BOT] badge for Owner BOT and hides from Guild Owner
         vis_guild_owner = await help_cog._visible_commands(guild_owner)
         self.assertNotIn("presence", vis_guild_owner)
-        self.assertNotIn("presence-panel", vis_guild_owner)
-
         vis_bot_owner = await help_cog._visible_commands(bot_owner)
         self.assertEqual(vis_bot_owner["presence"].badge, "[Owner BOT]")
-        self.assertEqual(vis_bot_owner["presence-panel"].badge, "[Owner BOT]")
 
     async def test_aesthetic_giveaway_ui_theme_modal_reactions_and_cache_resilience(
         self,

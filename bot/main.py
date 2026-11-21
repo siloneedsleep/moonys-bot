@@ -78,6 +78,11 @@ class Moonys(commands.Bot):
             self.tree.copy_global_to(guild=test_guild)
         await self.tree.sync(guild=test_guild)
 
+    async def on_ready(self) -> None:
+        owner_cog = self.get_cog("Owner")
+        if owner_cog is not None and hasattr(owner_cog, "restore_presence"):
+            await owner_cog.restore_presence()
+
     async def on_message(self, message: discord.Message) -> None:
         if message.author.bot or not message.content.startswith(self.settings.prefix):
             return
