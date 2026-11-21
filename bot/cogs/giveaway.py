@@ -25,7 +25,7 @@ from bot.services.ledger import MAX_AMOUNT, charge
 from bot.ui.views import (
     GiveawayEntrantsView,
     MoonModal,
-    giveaway_view,
+    giveaway_button_items,
     parse_button_emoji,
 )
 from bot.utils.checks import (
@@ -303,31 +303,25 @@ def render_giveaway_header(
     )
 
 
-def render_giveaway_embed(
+def _unwrap_button(item: discord.ui.Item[Any]) -> discord.ui.Button[Any]:
+    inner = getattr(item, "item", item)
+    assert isinstance(inner, discord.ui.Button)
+    return inner
+
+
+def _format_giveaway_detail_lines(
     giveaway: GiveawayData,
     lang: str = DEFAULT_LANGUAGE,
     *,
-    guild: discord.Guild | None = None,
     config: GuildConfig | None = None,
     template: GiveawayTemplateConfig | None = None,
-) -> discord.Embed:
+) -> list[str]:
     ended = giveaway.status != "active"
     tpl = template or effective_template(config, lang)
     bullet = (config.giveaway_bullet_emoji if config else "") or "🔹"
     parsed_entrants = parse_entrants(giveaway.entrants)
     entrants_count = len(parsed_entrants)
     tickets_count = sum(parsed_entrants.values())
-
-    prize_rendered = _safe_sub(tpl.prize_template, prize=giveaway.prize)
-    custom_title = (tpl.title_ended if ended else tpl.title_active).strip()
-
-    lines: list[str] = []
-    if custom_title:
-        embed_title = custom_title
-        if prize_rendered:
-            lines.append(prize_rendered)
-    else:
-        embed_title = prize_rendered or f"**{giveaway.prize}**"
 
     time_value = tpl.ended_status_text if ended else f"<t:{giveaway.ends_at}:R>"
     count_value = (
@@ -336,6 +330,7 @@ def render_giveaway_embed(
         else f"{entrants_count:,}"
     )
 
+    lines: list[str] = []
     if tpl.ends_line:
         lines.append(_safe_sub(tpl.ends_line, time=time_value))
     if tpl.host_line:
@@ -394,6 +389,196 @@ def render_giveaway_embed(
         lines.append(
             t(lang, "giveaway.card.perks_line", bullet=bullet, items=" • ".join(perks))
         )
+    return lines
+
+
+def _populate_giveaway_container(
+    box: discord.ui.Container,
+    giveaway: GiveawayData,
+    lang: str = DEFAULT_LANGUAGE,
+    *,
+    guild: discord.Guild | None = None,
+    config: GuildConfig | None = None,
+    template: GiveawayTemplateConfig | None = None,
+    preview: bool = False,
+) -> tuple[discord.ui.ActionRow, str | None, str | None]:
+    ended = giveaway.status != "active"
+    tpl = template or effective_template(config, lang, giveaway.template_name or None)
+    prize_rendered = (
+        _safe_sub(tpl.prize_template, prize=giveaway.prize).strip()
+        or f"**{giveaway.prize}**"
+    )
+    custom_title = (tpl.title_ended if ended else tpl.title_active).strip()
+    header_displays: list[discord.ui.TextDisplay[Any]]
+    if custom_title:
+        header_displays = [
+            discord.ui.TextDisplay(f"## {custom_title}"),
+            discord.ui.TextDisplay(f"### {prize_rendered}"),
+        ]
+    else:
+        header_displays = [discord.ui.TextDisplay(f"## {prize_rendered}")]
+
+    guild_icon = (
+        guild.icon.url if (guild is not None and guild.icon is not None) else None
+    )
+    raw_thumb = (
+        giveaway.thumbnail_url or tpl.thumbnail_url or guild_icon or ""
+    ).strip()
+    thumb_url = (
+        raw_thumb if raw_thumb.lower().startswith(("https://", "http://")) else None
+    )
+    if thumb_url:
+        box.add_item(
+            discord.ui.Section(
+                *header_displays,
+                accessory=discord.ui.Thumbnail(media=thumb_url),
+            )
+        )
+    else:
+        for disp in header_displays:
+            box.add_item(disp)
+
+    box.add_item(discord.ui.Separator(spacing=discord.SeparatorSpacing.small))
+    detail_lines = _format_giveaway_detail_lines(
+        giveaway, lang, config=config, template=tpl
+    )
+    box.add_item(discord.ui.TextDisplay("\n".join(detail_lines) or prize_rendered))
+
+    raw_banner = (giveaway.banner_url or tpl.banner_url or "").strip()
+    banner_url = (
+        raw_banner if raw_banner.lower().startswith(("https://", "http://")) else None
+    )
+    if banner_url:
+        box.add_item(
+            discord.ui.MediaGallery(discord.MediaGalleryItem(media=banner_url))
+        )
+
+    box.add_item(discord.ui.Separator(spacing=discord.SeparatorSpacing.small))
+    footer_text = _safe_sub(
+        tpl.footer_template, winners_count=giveaway.winners_count
+    ).strip()
+    if footer_text:
+        box.add_item(discord.ui.TextDisplay(f"-# {footer_text}"))
+
+    count = len(parse_entrants(giveaway.entrants))
+    join_item, list_item = giveaway_button_items(
+        giveaway.guild_id,
+        giveaway.id,
+        count=count,
+        ended=ended,
+        preview=preview,
+        lang=lang,
+        template=tpl,
+    )
+    action_row: discord.ui.ActionRow = discord.ui.ActionRow(join_item, list_item)
+    box.add_item(action_row)
+    return action_row, thumb_url, banner_url
+
+
+class GiveawayCardView(discord.ui.LayoutView):
+    def __init__(
+        self,
+        giveaway: GiveawayData,
+        lang: str = DEFAULT_LANGUAGE,
+        *,
+        guild: discord.Guild | None = None,
+        config: GuildConfig | None = None,
+        template: GiveawayTemplateConfig | None = None,
+    ) -> None:
+        super().__init__(timeout=None)
+        ended = giveaway.status != "active"
+        tpl = template or effective_template(
+            config, lang, giveaway.template_name or None
+        )
+        self.outside_text = render_giveaway_header(
+            giveaway, config, lang, template=tpl
+        ).strip()
+        if self.outside_text:
+            self.add_item(discord.ui.TextDisplay(self.outside_text))
+
+        fallback_tone = (
+            Tone.SUCCESS
+            if (ended and giveaway.winners)
+            else (Tone.WARN if ended else Tone.BRAND)
+        )
+        self.accent_color = (
+            parse_hex_color(tpl.embed_color, fallback_tone.value).value
+            if (tpl.customized or not ended)
+            else fallback_tone.value
+        )
+        self.container: discord.ui.Container = discord.ui.Container(
+            accent_color=self.accent_color
+        )
+        self.action_row, self.thumbnail_url, self.banner_url = (
+            _populate_giveaway_container(
+                self.container,
+                giveaway,
+                lang,
+                guild=guild,
+                config=config,
+                template=tpl,
+                preview=False,
+            )
+        )
+        self.add_item(self.container)
+
+    @property
+    def join_button(self) -> discord.ui.Button[Any]:
+        return _unwrap_button(self.action_row.children[0])
+
+    @property
+    def list_button(self) -> discord.ui.Button[Any]:
+        return _unwrap_button(self.action_row.children[1])
+
+    @property
+    def full_text(self) -> str:
+        return "\n".join(
+            c.content
+            for c in self.walk_children()
+            if isinstance(c, discord.ui.TextDisplay)
+        )
+
+
+def render_giveaway_card(
+    giveaway: GiveawayData,
+    lang: str = DEFAULT_LANGUAGE,
+    *,
+    guild: discord.Guild | None = None,
+    config: GuildConfig | None = None,
+    template: GiveawayTemplateConfig | None = None,
+) -> GiveawayCardView:
+    return GiveawayCardView(
+        giveaway,
+        lang,
+        guild=guild,
+        config=config,
+        template=template,
+    )
+
+
+def render_giveaway_embed(
+    giveaway: GiveawayData,
+    lang: str = DEFAULT_LANGUAGE,
+    *,
+    guild: discord.Guild | None = None,
+    config: GuildConfig | None = None,
+    template: GiveawayTemplateConfig | None = None,
+) -> discord.Embed:
+    ended = giveaway.status != "active"
+    tpl = template or effective_template(config, lang)
+    prize_rendered = _safe_sub(tpl.prize_template, prize=giveaway.prize)
+    custom_title = (tpl.title_ended if ended else tpl.title_active).strip()
+
+    lines: list[str] = []
+    if custom_title:
+        embed_title = custom_title
+        if prize_rendered:
+            lines.append(prize_rendered)
+    else:
+        embed_title = prize_rendered or f"**{giveaway.prize}**"
+    lines.extend(
+        _format_giveaway_detail_lines(giveaway, lang, config=config, template=tpl)
+    )
 
     fallback_tone = (
         Tone.SUCCESS
@@ -664,7 +849,6 @@ class _GConfigPresetSelect(discord.ui.Select):
             min_values=1,
             max_values=1,
             options=options,
-            row=1,
         )
 
     async def callback(self, interaction: discord.Interaction) -> None:
@@ -679,7 +863,7 @@ class _GConfigButton(discord.ui.Button):
         label: str,
         *,
         style: discord.ButtonStyle,
-        row: int,
+        row: int | None = None,
         disabled: bool = False,
     ) -> None:
         super().__init__(label=label[:80], style=style, row=row, disabled=disabled)
@@ -690,7 +874,7 @@ class _GConfigButton(discord.ui.Button):
         await self.view.handle_action(interaction, self.action)
 
 
-class GiveawayConfigView(discord.ui.View):
+class GiveawayConfigView(discord.ui.LayoutView):
     def __init__(
         self,
         cog: Giveaway,
@@ -712,110 +896,19 @@ class GiveawayConfigView(discord.ui.View):
         self.selected_preset, tpl = resolve_giveaway_preset(
             config, self.lang, selected_preset
         )
+        self.outside_text = ""
+        self.accent_color = Tone.BRAND.value
+        self.thumbnail_url: str | None = None
+        self.banner_url: str | None = None
+        self.container: discord.ui.Container = discord.ui.Container(
+            accent_color=self.accent_color
+        )
+        self.action_row: discord.ui.ActionRow = discord.ui.ActionRow()
         self._build_items(config, tpl)
 
-    def _build_items(self, config: GuildConfig, tpl: GiveawayTemplateConfig) -> None:
-        self.clear_items()
-        self.add_item(
-            discord.ui.Button(
-                label=f"{tpl.join_button_label} (2)"[:80],
-                emoji=parse_button_emoji(tpl.join_button_emoji),
-                style=discord.ButtonStyle.primary,
-                disabled=True,
-                row=0,
-            )
-        )
-        self.add_item(
-            discord.ui.Button(
-                label=tpl.list_button_label[:80],
-                emoji=parse_button_emoji(tpl.list_button_emoji),
-                style=discord.ButtonStyle.secondary,
-                disabled=True,
-                row=0,
-            )
-        )
-        self.add_item(
-            _GConfigPresetSelect(
-                config.giveaway_presets,
-                self.selected_preset,
-                config.active_giveaway_preset,
-                self.lang,
-            )
-        )
-        self.add_item(
-            _GConfigButton(
-                "header",
-                t(self.lang, "gconfig.btn.header"),
-                style=discord.ButtonStyle.primary,
-                row=2,
-            )
-        )
-        self.add_item(
-            _GConfigButton(
-                "fields",
-                t(self.lang, "gconfig.btn.fields"),
-                style=discord.ButtonStyle.primary,
-                row=2,
-            )
-        )
-        self.add_item(
-            _GConfigButton(
-                "media",
-                t(self.lang, "gconfig.btn.media"),
-                style=discord.ButtonStyle.primary,
-                row=2,
-            )
-        )
-        self.add_item(
-            _GConfigButton(
-                "buttons",
-                t(self.lang, "gconfig.btn.buttons"),
-                style=discord.ButtonStyle.secondary,
-                row=2,
-            )
-        )
-        self.add_item(
-            _GConfigButton(
-                "save_preset",
-                t(self.lang, "gconfig.btn.save_preset"),
-                style=discord.ButtonStyle.success,
-                row=3,
-            )
-        )
-        self.add_item(
-            _GConfigButton(
-                "delete_preset",
-                t(self.lang, "gconfig.btn.delete_preset"),
-                style=discord.ButtonStyle.danger,
-                row=3,
-                disabled=self.selected_preset == "default",
-            )
-        )
-        self.add_item(
-            _GConfigButton(
-                "toggle_state",
-                t(
-                    self.lang,
-                    "gconfig.btn.preview_active"
-                    if self.preview_ended
-                    else "gconfig.btn.preview_ended",
-                ),
-                style=discord.ButtonStyle.secondary,
-                row=3,
-            )
-        )
-        self.add_item(
-            _GConfigButton(
-                "reset",
-                t(self.lang, "gconfig.btn.reset"),
-                style=discord.ButtonStyle.danger,
-                row=3,
-            )
-        )
-
-    def build_preview(self, config: GuildConfig) -> tuple[str, discord.Embed]:
+    def _sample_giveaway(self) -> GiveawayData:
         now = int(self.cog.clock())
-        sample = GiveawayData(
+        return GiveawayData(
             guild_id=self.guild.id,
             id=0,
             channel_id=0,
@@ -829,6 +922,126 @@ class GiveawayConfigView(discord.ui.View):
             status="ended" if self.preview_ended else "active",
             template_name=self.selected_preset,
         )
+
+    def _build_items(self, config: GuildConfig, tpl: GiveawayTemplateConfig) -> None:
+        self.clear_items()
+        sample = self._sample_giveaway()
+        ended = sample.status != "active"
+        self.outside_text = render_giveaway_header(
+            sample, config, self.lang, template=tpl
+        ).strip()
+        if self.outside_text:
+            self.add_item(discord.ui.TextDisplay(self.outside_text))
+
+        fallback_tone = (
+            Tone.SUCCESS
+            if (ended and sample.winners)
+            else (Tone.WARN if ended else Tone.BRAND)
+        )
+        self.accent_color = (
+            parse_hex_color(tpl.embed_color, fallback_tone.value).value
+            if (tpl.customized or not ended)
+            else fallback_tone.value
+        )
+        self.container = discord.ui.Container(accent_color=self.accent_color)
+        self.action_row, self.thumbnail_url, self.banner_url = (
+            _populate_giveaway_container(
+                self.container,
+                sample,
+                self.lang,
+                guild=self.guild,
+                config=config,
+                template=tpl,
+                preview=True,
+            )
+        )
+        self.container.add_item(
+            discord.ui.Separator(spacing=discord.SeparatorSpacing.small)
+        )
+        self.container.add_item(
+            discord.ui.ActionRow(
+                _GConfigPresetSelect(
+                    config.giveaway_presets,
+                    self.selected_preset,
+                    config.active_giveaway_preset,
+                    self.lang,
+                )
+            )
+        )
+        self.container.add_item(
+            discord.ui.ActionRow(
+                _GConfigButton(
+                    "header",
+                    t(self.lang, "gconfig.btn.header"),
+                    style=discord.ButtonStyle.primary,
+                ),
+                _GConfigButton(
+                    "fields",
+                    t(self.lang, "gconfig.btn.fields"),
+                    style=discord.ButtonStyle.primary,
+                ),
+                _GConfigButton(
+                    "media",
+                    t(self.lang, "gconfig.btn.media"),
+                    style=discord.ButtonStyle.primary,
+                ),
+                _GConfigButton(
+                    "buttons",
+                    t(self.lang, "gconfig.btn.buttons"),
+                    style=discord.ButtonStyle.secondary,
+                ),
+            )
+        )
+        self.container.add_item(
+            discord.ui.ActionRow(
+                _GConfigButton(
+                    "save_preset",
+                    t(self.lang, "gconfig.btn.save_preset"),
+                    style=discord.ButtonStyle.success,
+                ),
+                _GConfigButton(
+                    "delete_preset",
+                    t(self.lang, "gconfig.btn.delete_preset"),
+                    style=discord.ButtonStyle.danger,
+                    disabled=self.selected_preset == "default",
+                ),
+                _GConfigButton(
+                    "toggle_state",
+                    t(
+                        self.lang,
+                        "gconfig.btn.preview_active"
+                        if self.preview_ended
+                        else "gconfig.btn.preview_ended",
+                    ),
+                    style=discord.ButtonStyle.secondary,
+                ),
+                _GConfigButton(
+                    "reset",
+                    t(self.lang, "gconfig.btn.reset"),
+                    style=discord.ButtonStyle.danger,
+                ),
+            )
+        )
+        self.add_item(self.container)
+
+    @property
+    def join_button(self) -> discord.ui.Button[Any]:
+        return _unwrap_button(self.action_row.children[0])
+
+    @property
+    def list_button(self) -> discord.ui.Button[Any]:
+        return _unwrap_button(self.action_row.children[1])
+
+    @property
+    def full_text(self) -> str:
+        return "\n".join(
+            c.content
+            for c in self.walk_children()
+            if isinstance(c, discord.ui.TextDisplay)
+        )
+
+    def build_preview(self, config: GuildConfig) -> tuple[str, discord.Embed]:
+        sample = self._sample_giveaway()
         _, tpl = resolve_giveaway_preset(config, self.lang, self.selected_preset)
         header = render_giveaway_header(sample, config, self.lang, template=tpl)
         embed = render_giveaway_embed(
@@ -994,24 +1207,19 @@ class GiveawayConfigView(discord.ui.View):
             config, self.lang, self.selected_preset
         )
         self._build_items(config, tpl)
-        header, embed = self.build_preview(config)
         if interaction.response.is_done():
             await api(
                 "Làm mới xem trước cấu hình Giveaway",
-                interaction.edit_original_response(
-                    content=header or None, embed=embed, view=self
-                ),
+                interaction.edit_original_response(view=self),
             )
         else:
             await api(
                 "Làm mới xem trước cấu hình Giveaway",
-                interaction.response.edit_message(
-                    content=header or None, embed=embed, view=self
-                ),
+                interaction.response.edit_message(view=self),
             )
 
     async def on_timeout(self) -> None:
-        for child in self.children:
+        for child in self.walk_children():
             if isinstance(child, (discord.ui.Button, discord.ui.Select)):
                 child.disabled = True
         if self.message is not None:
@@ -1204,19 +1412,12 @@ class Giveaway(MoonCog):
         message: discord.Message | None = None,
     ) -> None:
         lang = config.language
-        ended = giveaway.status != "active"
         tpl = effective_template(config, lang, giveaway.template_name or None)
-        count = len(parse_entrants(giveaway.entrants))
-        header = render_giveaway_header(giveaway, config, lang, template=tpl)
-        embed = render_giveaway_embed(
-            giveaway, lang, guild=guild, config=config, template=tpl
-        )
-        view = giveaway_view(
-            guild.id,
-            giveaway.id,
-            count=count,
-            ended=ended,
-            lang=lang,
+        card_view = render_giveaway_card(
+            giveaway,
+            lang,
+            guild=guild,
+            config=config,
             template=tpl,
         )
 
@@ -1234,7 +1435,7 @@ class Giveaway(MoonCog):
         if target_msg is not None:
             await attempt(
                 "Cập nhật thẻ Giveaway",
-                target_msg.edit(content=header or None, embed=embed, view=view),
+                target_msg.edit(view=card_view),
             )
 
     @hybrid(name="gconfig")
@@ -1245,10 +1446,9 @@ class Giveaway(MoonCog):
         await require_event_manager(self.bot, guild, ctx.author)
         config = await self.bot.db.config(guild.id)
         view = GiveawayConfigView(self, guild, ctx.author.id, config)
-        header, embed = view.build_preview(config)
         message = await api(
             "Gửi xem trước cấu hình Giveaway",
-            ctx.send(content=header or None, embed=embed, view=view, ephemeral=True),
+            ctx.send(view=view, ephemeral=True),
         )
         view.message = message
 
@@ -1550,13 +1750,12 @@ class Giveaway(MoonCog):
             template_name=chosen_template_name,
         )
         # Persist the giveaway before attaching the buttons so instant clicks always resolve in DB.
-        header = render_giveaway_header(draft, config, lang, template=tpl)
-        embed = render_giveaway_embed(
+        initial_card = render_giveaway_card(
             draft, lang, guild=guild, config=config, template=tpl
         )
         message = await api(
             "Đăng tin nhắn Giveaway",
-            target_channel.send(content=header or None, embed=embed),
+            target_channel.send(view=initial_card),
         )
         draft.id = message.id
         await self.bot.db.save(draft)
@@ -1564,8 +1763,8 @@ class Giveaway(MoonCog):
             await api(
                 "Gắn nút bấm Giveaway",
                 message.edit(
-                    view=giveaway_view(
-                        guild.id, draft.id, count=0, lang=lang, template=tpl
+                    view=render_giveaway_card(
+                        draft, lang, guild=guild, config=config, template=tpl
                     )
                 ),
             )

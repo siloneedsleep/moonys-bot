@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Awaitable, Callable, Sequence
-from typing import TYPE_CHECKING, Protocol, Self, cast
+from typing import TYPE_CHECKING, Any, Protocol, Self, cast
 
 import discord
 
@@ -224,7 +224,7 @@ class GiveawayHandler(Protocol):
 
 class GiveawayJoinButton(
     discord.ui.DynamicItem[discord.ui.Button],
-    template=r"(?:gw:join:|moonys:gjoin:(?P<guild>[0-9]+):)(?P<msg_id>[0-9]+)",
+    template=r"(?:gw_join:|gw:join:|moonys:gjoin:(?P<guild>[0-9]+):)(?P<msg_id>[0-9]+)",
 ):
     def __init__(
         self,
@@ -247,7 +247,7 @@ class GiveawayJoinButton(
                 label=button_label[:80],
                 emoji=button_emoji,
                 style=discord.ButtonStyle.primary,
-                custom_id=f"gw:join:{giveaway}",
+                custom_id=f"gw_join:{giveaway}",
             )
         )
         self.guild = guild
@@ -334,6 +334,67 @@ class GiveawayListButton(
             await failure(interaction, exc)
 
 
+def giveaway_button_items(
+    guild: int,
+    giveaway: int,
+    *,
+    count: int = 0,
+    ended: bool = False,
+    preview: bool = False,
+    lang: str = DEFAULT_LANGUAGE,
+    template: GiveawayTemplateConfig | None = None,
+) -> tuple[discord.ui.Item[Any], discord.ui.Item[Any]]:
+    use_custom = template is not None and template.customized
+    if preview:
+        tpl = template or GiveawayTemplateConfig()
+        if ended:
+            join_item: discord.ui.Item[Any] = discord.ui.Button(
+                label=t(lang, "buttons.giveaway_ended", count=count)[:80],
+                style=discord.ButtonStyle.secondary,
+                disabled=True,
+            )
+        else:
+            join_item = discord.ui.Button(
+                label=f"{tpl.join_button_label} ({count})"[:80],
+                emoji=parse_button_emoji(tpl.join_button_emoji),
+                style=discord.ButtonStyle.primary,
+                disabled=True,
+            )
+        list_item: discord.ui.Item[Any] = discord.ui.Button(
+            label=tpl.list_button_label[:80],
+            emoji=parse_button_emoji(tpl.list_button_emoji),
+            style=discord.ButtonStyle.secondary,
+            disabled=True,
+        )
+        return join_item, list_item
+
+    if ended:
+        ended_label = t(lang, "buttons.giveaway_ended", count=count)
+        join_item = discord.ui.Button(
+            label=ended_label[:80],
+            style=discord.ButtonStyle.secondary,
+            custom_id=f"gw_ended:{giveaway}",
+            disabled=True,
+        )
+    else:
+        join_item = GiveawayJoinButton(
+            guild,
+            giveaway,
+            count=count,
+            lang=lang,
+            label=template.join_button_label if use_custom and template else None,
+            emoji=template.join_button_emoji if use_custom and template else None,
+        )
+    list_item = GiveawayListButton(
+        guild,
+        giveaway,
+        lang=lang,
+        label=template.list_button_label if use_custom and template else None,
+        emoji=template.list_button_emoji if use_custom and template else "📋",
+    )
+    return join_item, list_item
+
+
 def giveaway_view(
     guild: int,
     giveaway: int,
@@ -344,47 +405,16 @@ def giveaway_view(
     template: GiveawayTemplateConfig | None = None,
 ) -> discord.ui.View:
     view = discord.ui.View(timeout=None)
-    use_custom = template is not None and template.customized
-    if ended:
-        ended_label = (
-            f"{template.join_button_label} ({count})"
-            if use_custom and template is not None
-            else t(lang, "buttons.giveaway_ended", count=count)
-        )
-        ended_emoji = (
-            parse_button_emoji(template.join_button_emoji)
-            if use_custom and template is not None
-            else None
-        )
-        view.add_item(
-            discord.ui.Button(
-                label=ended_label[:80],
-                emoji=ended_emoji,
-                style=discord.ButtonStyle.secondary,
-                custom_id=f"gw:ended:{giveaway}",
-                disabled=True,
-            )
-        )
-    else:
-        view.add_item(
-            GiveawayJoinButton(
-                guild,
-                giveaway,
-                count=count,
-                lang=lang,
-                label=template.join_button_label if use_custom and template else None,
-                emoji=template.join_button_emoji if use_custom and template else None,
-            )
-        )
-    view.add_item(
-        GiveawayListButton(
-            guild,
-            giveaway,
-            lang=lang,
-            label=template.list_button_label if use_custom and template else None,
-            emoji=template.list_button_emoji if use_custom and template else "📋",
-        )
+    join_item, list_item = giveaway_button_items(
+        guild,
+        giveaway,
+        count=count,
+        ended=ended,
+        lang=lang,
+        template=template,
     )
+    view.add_item(join_item)
+    view.add_item(list_item)
     return view
 
 

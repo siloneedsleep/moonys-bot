@@ -39,7 +39,7 @@
   "buttons.appeal": "Kháng nghị Timeout",
   "buttons.server_unavailable": "Thao tác server này hiện không khả dụng.",
   "buttons.giveaway_join": "🎉 Tham gia ({count})",
-  "buttons.giveaway_ended": "🎉 Đã kết thúc ({count})",
+  "buttons.giveaway_ended": "🎊 Đã kết thúc ({count})",
   "buttons.giveaway_list": "Danh sách",
   "buttons.giveaway_unavailable": "Giveaway này hiện không khả dụng.",
   "buttons.choice_owner_only": "Chỉ thành viên được nhắc trong thông báo này mới có thể bấm nút.",

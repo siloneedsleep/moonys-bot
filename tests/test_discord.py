@@ -260,7 +260,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(gview.is_persistent())
         self.assertEqual(len(gview.children), 2)
         self.assertEqual(gview.children[0].item.label, "🎉 Tham gia (3)")
-        self.assertEqual(gview.children[0].item.custom_id, "gw:join:8888")
+        self.assertEqual(gview.children[0].item.custom_id, "gw_join:8888")
         self.assertEqual(gview.children[1].item.custom_id, "gw_list:8888")
         rview = rules_view(102)
         self.assertTrue(rview.is_persistent())
@@ -1052,9 +1052,10 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             # Re-running scheduler tick is idempotent (no double payout)
             self.assertEqual(await cog.process_due(), 0)
             fake_msg.edit.assert_awaited_once()
-            self.assertTrue(
-                fake_msg.edit.await_args.kwargs["view"].children[0].disabled
-            )
+            ended_view = fake_msg.edit.await_args.kwargs["view"]
+            self.assertTrue(ended_view.join_button.disabled)
+            self.assertEqual(ended_view.join_button.label, "🎊 Đã kết thúc (2)")
+            self.assertFalse(ended_view.list_button.disabled)
             announce.assert_awaited_once()
 
         ended = await self.bot.db.find(GiveawayData, guild.id, 88001)
@@ -1072,7 +1073,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
 
         # Verify GiveawayJoinButton custom_id pattern matches dynamic registration
         btn = GiveawayJoinButton(guild.id, 88001, count=2)
-        self.assertEqual(btn.item.custom_id, "gw:join:88001")
+        self.assertEqual(btn.item.custom_id, "gw_join:88001")
         self.assertEqual(btn.item.label, "🎉 Tham gia (2)")
 
     async def test_giveaway_commands_gcreate_glist_gend_greroll(self) -> None:
@@ -2145,8 +2146,9 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("`Đã kết thúc`", embed_ended.description)
         self.assertIn("**Người chiến thắng:** <@41>", embed_ended.description)
 
-        # 4. DynamicItem matches BOTH new gw:join:<id> AND legacy moonys:gjoin:<guild>:<id>
+        # 4. DynamicItem matches gw_join:<id>, gw:join:<id>, AND legacy moonys:gjoin:<guild>:<id>
         for raw_cid, exp_msg in (
+            ("gw_join:77001", 77001),
             ("gw:join:77001", 77001),
             ("moonys:gjoin:100:77001", 77001),
         ):
@@ -2191,14 +2193,14 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             await cog.on_raw_reaction_add(rx_add)
             saved = await self.bot.db.find(GiveawayData, guild.id, 77002)
             self.assertEqual(saved.entrants, {"41": 1})
-            btn_label = card_msg.edit.await_args.kwargs["view"].children[0].item.label
+            btn_label = card_msg.edit.await_args.kwargs["view"].join_button.label
             self.assertEqual(btn_label, "🎉 Tham gia (1)")
 
             # User 41 leaves via reaction remove
             await cog.on_raw_reaction_remove(rx_add)
             saved = await self.bot.db.find(GiveawayData, guild.id, 77002)
             self.assertEqual(saved.entrants, {})
-            btn_label = card_msg.edit.await_args.kwargs["view"].children[0].item.label
+            btn_label = card_msg.edit.await_args.kwargs["view"].join_button.label
             self.assertEqual(btn_label, "🎉 Tham gia (0)")
 
             # Uncached valid entrant (ID 55555 not in guild.members) is NOT dropped on finalize
@@ -2287,22 +2289,25 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
                 gw_mod.GiveawayConfigView,
             )
 
-        # Guild Owner opens live preview dashboard
+        # Guild Owner opens live preview dashboard (Components V2 LayoutView)
         owner_ctx = _make_ctx(guild_owner)
         await cog.gconfig.callback(cog, owner_ctx)
         send_kwargs = owner_ctx.send.await_args.kwargs
         self.assertTrue(send_kwargs["ephemeral"])
         panel_view = send_kwargs["view"]
         self.assertIsInstance(panel_view, gw_mod.GiveawayConfigView)
-        # Row 0 has 2 disabled preview buttons (Join & List)
-        row0 = [c for c in panel_view.children if c.row == 0]
+        self.assertIsInstance(panel_view, discord.ui.LayoutView)
+        # Embedded ActionRow inside Container has 2 disabled preview buttons (Join & List)
+        row0 = list(panel_view.action_row.children)
         self.assertEqual(len(row0), 2)
         self.assertTrue(all(c.disabled for c in row0))
 
         # Non-owner clicking panel button is rejected
         def _action_btn(action: str) -> discord.ui.Button:
             return next(
-                c for c in panel_view.children if getattr(c, "action", None) == action
+                c
+                for c in panel_view.walk_children()
+                if getattr(c, "action", None) == action
             )
 
         def _make_inter(user: discord.Member) -> MagicMock:
@@ -2332,10 +2337,10 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         header_modal.prize_template._value = "✶⋆.° {prize} ɞ ┼ .₊"
         sub_h = _make_inter(guild_owner)
         await header_modal.on_submit(sub_h)
-        h_edit = sub_h.response.edit_message.await_args.kwargs
-        self.assertEqual(h_edit["content"], "🌸 **Moonys Giveaway Live** 🌸")
-        self.assertEqual(h_edit["embed"].title, "✨ Giveaway started ✨")
-        self.assertIn("✶⋆.° Discord Nitro Boost ɞ ┼ .₊", h_edit["embed"].description)
+        h_view = sub_h.response.edit_message.await_args.kwargs["view"]
+        self.assertEqual(h_view.outside_text, "🌸 **Moonys Giveaway Live** 🌸")
+        self.assertIn("## ✨ Giveaway started ✨", h_view.full_text)
+        self.assertIn("### ✶⋆.° Discord Nitro Boost ɞ ┼ .₊", h_view.full_text)
 
         # 4. Modal 2: Icons & Detail Lines
         f_inter = _make_inter(guild_owner)
@@ -2349,10 +2354,10 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         fields_modal.footer_template._value = "{winners_count} winners • Moonys Custom"
         sub_f = _make_inter(guild_owner)
         await fields_modal.on_submit(sub_f)
-        f_embed = sub_f.response.edit_message.await_args.kwargs["embed"]
-        self.assertIn("💐 **Host:** <@99>", f_embed.description)
-        self.assertIn("🎟️ **Entries:** **2**", f_embed.description)
-        self.assertEqual(f_embed.footer.text, "1 winners • Moonys Custom")
+        f_view = sub_f.response.edit_message.await_args.kwargs["view"]
+        self.assertIn("💐 **Host:** <@99>", f_view.full_text)
+        self.assertIn("🎟️ **Entries:** **2**", f_view.full_text)
+        self.assertIn("-# 1 winners • Moonys Custom", f_view.full_text)
 
         # 5. Modal 3: GIF Banner, Thumbnail, Hex Color & Footer Icon
         m_inter = _make_inter(guild_owner)
@@ -2366,11 +2371,20 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         media_modal.footer_icon_url._value = "https://cdn.example.com/ficon.png"
         sub_m = _make_inter(guild_owner)
         await media_modal.on_submit(sub_m)
-        m_embed = sub_m.response.edit_message.await_args.kwargs["embed"]
-        self.assertEqual(m_embed.color, discord.Color(0xC8B6FF))
-        self.assertEqual(m_embed.image.url, "https://cdn.example.com/pastel.gif")
-        self.assertEqual(m_embed.thumbnail.url, "https://cdn.example.com/ribbon.png")
-        self.assertEqual(m_embed.footer.icon_url, "https://cdn.example.com/ficon.png")
+        m_view = sub_m.response.edit_message.await_args.kwargs["view"]
+        self.assertEqual(m_view.accent_color, 0xC8B6FF)
+        self.assertEqual(m_view.banner_url, "https://cdn.example.com/pastel.gif")
+        self.assertEqual(m_view.thumbnail_url, "https://cdn.example.com/ribbon.png")
+        self.assertTrue(
+            any(
+                isinstance(c, discord.ui.Section)
+                and isinstance(c.accessory, discord.ui.Thumbnail)
+                for c in m_view.walk_children()
+            )
+        )
+        self.assertTrue(
+            any(isinstance(c, discord.ui.MediaGallery) for c in m_view.walk_children())
+        )
 
         # Invalid hex rejected cleanly
         media_modal.embed_color._value = "not-a-color"
@@ -2397,8 +2411,8 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(cfg.giveaway_template.list_button_label, "Danh Sách")
 
-        # Row 0 preview buttons and real persistent giveaway_view reflect custom emojis & labels
-        new_row0 = [c for c in panel_view.children if c.row == 0]
+        # Preview buttons and real persistent GiveawayCardView reflect custom emojis & labels
+        new_row0 = list(panel_view.action_row.children)
         self.assertEqual(new_row0[0].label, "Tham Gia (2)")
         self.assertEqual(new_row0[0].emoji.id, 123456789012345678)
         self.assertEqual(new_row0[1].label, "Danh Sách")
@@ -2410,20 +2424,45 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(live_view.is_persistent())
         self.assertEqual(live_view.children[0].item.label, "Tham Gia (5)")
         self.assertEqual(live_view.children[0].item.emoji.id, 123456789012345678)
-        self.assertEqual(live_view.children[0].item.custom_id, "gw:join:77050")
+        self.assertEqual(live_view.children[0].item.custom_id, "gw_join:77050")
         self.assertEqual(live_view.children[1].item.label, "Danh Sách")
         self.assertEqual(live_view.children[1].item.emoji.id, 987654321098765432)
         self.assertEqual(live_view.children[1].item.custom_id, "gw_list:77050")
+
+        # Also verify GiveawayCardView fallback without Section/Thumbnail when no thumbnail or guild icon exists
+        card_no_thumb = gw_mod.render_giveaway_card(
+            GiveawayData(
+                guild_id=guild.id,
+                id=77051,
+                channel_id=201,
+                host_id=99,
+                prize="Clean Card",
+                winners_count=1,
+                ends_at=int(cog.clock()) + 1800,
+                created_at=int(cog.clock()),
+            ),
+            "vi",
+            guild=None,
+            template=GiveawayTemplateConfig(thumbnail_url=None, banner_url=None),
+        )
+        self.assertTrue(card_no_thumb.is_persistent())
+        self.assertIsNone(card_no_thumb.thumbnail_url)
+        self.assertFalse(
+            any(
+                isinstance(c, discord.ui.Section) for c in card_no_thumb.walk_children()
+            )
+        )
 
         # 7. Toggle Active <-> Ended preview state
         tog_inter = _make_inter(guild_owner)
         await _action_btn("toggle_state").callback(tog_inter)
         self.assertTrue(panel_view.preview_ended)
-        tog_kwargs = tog_inter.response.edit_message.await_args.kwargs
-        self.assertEqual(tog_kwargs["content"], "🌙 **Moonys Giveaway Ended** 🌙")
-        self.assertEqual(tog_kwargs["embed"].title, "✨ Giveaway ended ✨")
-        self.assertIn("`Finished`", tog_kwargs["embed"].description)
-        self.assertIn("🏆 **Winner(s):** <@99>", tog_kwargs["embed"].description)
+        tog_view = tog_inter.response.edit_message.await_args.kwargs["view"]
+        self.assertEqual(tog_view.outside_text, "🌙 **Moonys Giveaway Ended** 🌙")
+        self.assertIn("## ✨ Giveaway ended ✨", tog_view.full_text)
+        self.assertIn("`Finished`", tog_view.full_text)
+        self.assertIn("🏆 **Winner(s):** <@99>", tog_view.full_text)
+        self.assertEqual(tog_view.join_button.label, "🎊 Đã kết thúc (2)")
 
         # 8. Reset Defaults button restores default template
         reset_inter = _make_inter(guild_owner)
@@ -2433,9 +2472,13 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(reset_cfg.giveaway_template.customized)
         self.assertEqual(reset_cfg.giveaway_template.embed_color, "#6762D4")
 
-        # Timeout disables all controls
+        # Timeout disables all interactive controls
         await panel_view.on_timeout()
-        self.assertTrue(all(c.disabled for c in panel_view.children))
+        self.assertTrue(
+            all(
+                c.disabled for c in panel_view.walk_children() if hasattr(c, "disabled")
+            )
+        )
         panel_view.message.edit.assert_awaited()
 
         # 9. Persistent [List] button DynamicItem + handle_list + pagination
@@ -4437,7 +4480,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         await gw_cog.gconfig.callback(gw_cog, gc_ctx)
         gc_view = gc_ctx.send.await_args.kwargs["view"]
         preset_select = next(
-            c for c in gc_view.children if isinstance(c, discord.ui.Select)
+            c for c in gc_view.walk_children() if isinstance(c, discord.ui.Select)
         )
 
         def _make_gc_inter(user: discord.Member) -> MagicMock:
@@ -4460,13 +4503,15 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             (await self.bot.db.config(guild.id)).active_giveaway_preset, "nitro"
         )
         self.assertEqual(
-            sw_inter.response.edit_message.await_args.kwargs["embed"].color,
-            discord.Color(0xFF73FA),
+            sw_inter.response.edit_message.await_args.kwargs["view"].accent_color,
+            0xFF73FA,
         )
 
         # Save custom preset "vip" via modal
         save_btn = next(
-            c for c in gc_view.children if getattr(c, "action", None) == "save_preset"
+            c
+            for c in gc_view.walk_children()
+            if getattr(c, "action", None) == "save_preset"
         )
         sp_inter = _make_gc_inter(guild_owner)
         await save_btn.callback(sp_inter)
@@ -4500,18 +4545,18 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
                 "10m",
                 template="nitro",
             )
-            self.assertEqual(
-                mock_gw_send.await_args.kwargs["embed"].color, discord.Color(0xFF73FA)
-            )
-            self.assertIn(
-                "NITRO BOOST GIVEAWAY", mock_gw_send.await_args.kwargs["content"]
-            )
+            sent_card = mock_gw_send.await_args.kwargs["view"]
+            self.assertIsInstance(sent_card, gw_mod.GiveawayCardView)
+            self.assertEqual(sent_card.accent_color, 0xFF73FA)
+            self.assertIn("NITRO BOOST GIVEAWAY", sent_card.outside_text)
         saved_gw = await self.bot.db.find(GiveawayData, guild.id, 77999)
         self.assertEqual(saved_gw.template_name, "nitro")
 
         # Delete custom preset "vip" succeeds; deleting "default" is blocked
         del_btn = next(
-            c for c in gc_view.children if getattr(c, "action", None) == "delete_preset"
+            c
+            for c in gc_view.walk_children()
+            if getattr(c, "action", None) == "delete_preset"
         )
         await del_btn.callback(_make_gc_inter(guild_owner))
         self.assertNotIn("vip", (await self.bot.db.config(guild.id)).giveaway_presets)
