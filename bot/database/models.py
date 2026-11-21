@@ -211,6 +211,10 @@ class GuildConfig(Record):
     giveaway_presets: dict[str, GiveawayTemplateConfig] = field(default_factory=dict)
     active_giveaway_preset: str = "default"
     greeter: GreeterConfig = field(default_factory=GreeterConfig)
+    voice_stay_enabled: bool = False
+    voice_stay_channel_id: int | None = None
+    voice_stay_mute: bool = True
+    voice_stay_deaf: bool = True
 
     def __post_init__(self) -> None:
         self.language = normalize_lang(self.language)
@@ -260,6 +264,12 @@ class GuildConfig(Record):
             self.greeter = GreeterConfig(**cleaned_greeter)
         elif self.greeter is None:
             self.greeter = GreeterConfig()
+        self.voice_stay_enabled = bool(self.voice_stay_enabled)
+        self.voice_stay_channel_id = (
+            int(self.voice_stay_channel_id) if self.voice_stay_channel_id else None
+        )
+        self.voice_stay_mute = bool(self.voice_stay_mute)
+        self.voice_stay_deaf = bool(self.voice_stay_deaf)
 
 
 @dataclass(slots=True)

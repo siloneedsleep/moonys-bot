@@ -126,6 +126,8 @@ class Repository(ABC):
                     }
                 elif name == "active_giveaway_preset":
                     value = str(value or "default").strip().lower()
+                elif name == "voice_stay_channel_id":
+                    value = int(value) if value else None
                 setattr(config, name, value)
             await tx.put(config)
             return config

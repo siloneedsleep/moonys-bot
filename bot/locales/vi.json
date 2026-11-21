@@ -962,5 +962,21 @@
   "mod.purge_title": "🧹 Đã dọn tin nhắn",
   "mod.purge_filter_user": " của {user}",
   "mod.purge_done_body": "Đã xóa thành công **{count}** tin nhắn{filter_note} tại {channel}.",
-  "mod.purge_log_body": "• **Kênh:** {channel}\n• **Số lượng:** `{count}` tin nhắn{filter_note}\n• **Người xử lý:** {actor}"
+  "mod.purge_log_body": "• **Kênh:** {channel}\n• **Số lượng:** `{count}` tin nhắn{filter_note}\n• **Người xử lý:** {actor}",
+
+  "help.cmd.treoroom": "Treo Moonys BOT 24/7 trong phòng thoại kèm tự động kết nối lại khi rớt mạng.",
+  "help.cmd.roiroom": "Tắt chế độ treo phòng 24/7 và ngắt kết nối Moonys BOT khỏi phòng thoại.",
+
+  "voice.joined_title": "🔊 Đã bật treo phòng thoại 24/7",
+  "voice.joined_body": "Moonys BOT đã vào và khóa chế độ treo 24/7 tại phòng thoại:\n• **Phòng thoại:** {channel} (`{channel_id}`)\n• **Trạng thái Mic:** {mute}\n• **Trạng thái Loa:** {deaf}\n• **Tự động kết nối lại:** 🟢 **Đang bật 24/7** *(tự vào lại khi mất kết nối hoặc khởi động lại)*",
+  "voice.left_title": "🔇 Đã rời phòng thoại & tắt treo 24/7",
+  "voice.left_body": "Đã tắt chế độ treo phòng 24/7 và ngắt kết nối Moonys BOT khỏi {channel}.",
+  "voice.state_muted": "🔇 Đã tắt Mic (Mute)",
+  "voice.state_unmuted": "🎙️ Đang mở Mic",
+  "voice.state_deaf": "🔕 Đã tắt Loa (Deaf)",
+  "voice.state_undeaf": "🔊 Đang mở Loa",
+  "voice.unknown_channel": "phòng thoại hiện tại",
+  "voice.err.no_channel": "Hãy vào một phòng thoại trước hoặc chọn tham số `channel` để chỉ định phòng cần treo 24/7.",
+  "voice.err.no_permission": "Moonys BOT thiếu quyền **Xem kênh** hoặc **Kết nối (Connect)** tại {channel}.",
+  "voice.err.not_active": "Moonys BOT hiện không treo trong phòng thoại nào của máy chủ này."
 }

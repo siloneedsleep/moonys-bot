@@ -163,8 +163,8 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_command_inventory_and_setup_payloads(self) -> None:
-        self.assertEqual(len(self.bot.cogs), 13)
-        self.assertEqual(len(self.bot.tree.get_commands()), 50)
+        self.assertEqual(len(self.bot.cogs), 14)
+        self.assertEqual(len(self.bot.tree.get_commands()), 52)
         self.assertIsNone(self.bot.help_command)
         self.assertIn("bot.cogs.help", self.bot.extensions)
         self.assertIn("bot.cogs.admin", self.bot.extensions)
@@ -172,6 +172,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("bot.cogs.utility", self.bot.extensions)
         self.assertIn("bot.cogs.greeter", self.bot.extensions)
         self.assertIn("bot.cogs.moderation", self.bot.extensions)
+        self.assertIn("bot.cogs.voice_stay", self.bot.extensions)
         panel = self.bot.tree.get_command("setup")
         self.assertIsNone(self.bot.get_command("setup"))
         self.assertEqual(
@@ -199,6 +200,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             "ban",
             "clearwarns",
             "restore",
+            "roiroom",
             "gconfig",
             "gcreate",
             "gend",
@@ -213,6 +215,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             "serverinfo",
             "setbal",
             "sync",
+            "treoroom",
             "unban",
             "unmute",
             "warn",
@@ -3426,14 +3429,14 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         # 1. Default target guild is 1516046884609720350 and in-memory tree stays intact
         self.assertEqual(DEFAULT_TARGET_GUILD_ID, 1516046884609720350)
         self.assertEqual(self.bot.settings.target_guild_id, 1516046884609720350)
-        self.assertEqual(len(self.bot.tree.get_commands()), 50)
+        self.assertEqual(len(self.bot.tree.get_commands()), 52)
         self.assertEqual(
             len(
                 self.bot.tree.get_commands(
                     guild=discord.Object(id=DEFAULT_TARGET_GUILD_ID)
                 )
             ),
-            50,
+            52,
         )
 
         # 2. sync_target_guild copies global -> guild, syncs guild, clears global via HTTP without wiping self.tree
@@ -3451,13 +3454,13 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         ):
             target_id, synced = await self.bot.sync_target_guild()
             self.assertEqual(target_id, 1516046884609720350)
-            self.assertEqual(len(synced), 50)
+            self.assertEqual(len(synced), 52)
             mock_sync.assert_awaited_once_with(
                 guild=discord.Object(id=1516046884609720350)
             )
             mock_clear_global.assert_awaited_once_with(999888777, [])
             # In-memory global command tree MUST NOT be wiped
-            self.assertEqual(len(self.bot.tree.get_commands()), 50)
+            self.assertEqual(len(self.bot.tree.get_commands()), 52)
 
         # 3. /sync & !sync reject regular members and Guild Owners (Owner BOT only)
         def _make_ctx(author: discord.Member) -> MagicMock:
@@ -3492,9 +3495,9 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             mock_clear_global.assert_awaited_once_with(999888777, [])
             embed = ok_ctx.send.await_args.kwargs["embed"]
             self.assertIn("Đã đồng bộ lệnh Slash thành công", embed.title)
-            self.assertIn("50", embed.description)
+            self.assertIn("52", embed.description)
             self.assertIn("1516046884609720350", embed.description)
-            self.assertEqual(len(self.bot.tree.get_commands()), 50)
+            self.assertEqual(len(self.bot.tree.get_commands()), 52)
 
         # 5. /help displays sync under [Owner BOT] only for Owner BOT
         self.assertNotIn("sync", await help_cog._visible_commands(guild_owner))
@@ -4657,3 +4660,188 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("ban", await help_cog._visible_commands(member_a))
         self.assertIn("ban", await help_cog._visible_commands(mod_member))
         self.assertIn("purge", await help_cog._visible_commands(mod_member))
+
+    async def test_voice_stay_247_treoroom_roiroom_and_watchdog(self) -> None:
+        guild = self.guild
+        voice_cog = self.bot.get_cog("VoiceStay")
+        help_cog = self.bot.get_cog("Help")
+        guild_owner = guild.get_member(99)
+        member_regular = guild.get_member(41)
+        bot_member = guild.get_member(500)
+        self.bot._connection._guilds[guild.id] = guild
+
+        voice_ch1 = discord.VoiceChannel(
+            state=self.bot._connection,
+            guild=guild,
+            data={
+                "id": "250",
+                "type": 2,
+                "name": "Phòng Treo 1",
+                "position": 0,
+                "bitrate": 64000,
+                "user_limit": 0,
+                "permission_overwrites": [],
+            },
+        )
+        voice_ch2 = discord.VoiceChannel(
+            state=self.bot._connection,
+            guild=guild,
+            data={
+                "id": "251",
+                "type": 2,
+                "name": "Phòng Treo 2",
+                "position": 1,
+                "bitrate": 64000,
+                "user_limit": 0,
+                "permission_overwrites": [],
+            },
+        )
+        guild._add_channel(voice_ch1)
+        guild._add_channel(voice_ch2)
+
+        def _make_ctx(author: discord.Member) -> MagicMock:
+            ctx = MagicMock(spec=commands.Context)
+            ctx.bot = self.bot
+            ctx.guild = guild
+            ctx.channel = guild.get_channel(201)
+            ctx.author = author
+            ctx.interaction = None
+            ctx.send = AsyncMock(return_value=MagicMock(spec=discord.Message))
+            return ctx
+
+        # 1. Permissions & aliases check
+        treo_cmd = self.bot.get_command("treoroom")
+        roi_cmd = self.bot.get_command("roiroom")
+        self.assertEqual(set(treo_cmd.aliases), {"treo", "join247", "247"})
+        self.assertEqual(set(roi_cmd.aliases), {"roi", "leave247"})
+        with self.assertRaises(RankDenied) as r_err:
+            await voice_cog.treoroom.callback(
+                voice_cog, _make_ctx(member_regular), voice_ch1
+            )
+        self.assertEqual(r_err.exception.rank, "Owner Server")
+
+        # 2. Missing channel when caller is not in a voice channel raises clean Problem
+        with self.assertRaises(Problem):
+            await voice_cog.treoroom.callback(voice_cog, _make_ctx(guild_owner), None)
+
+        # 3. Caller in voice channel with channel=None auto-detects caller's channel & connects
+        fake_vc = MagicMock(spec=discord.VoiceClient)
+        fake_vc.is_connected.return_value = True
+        fake_vc.channel = voice_ch1
+        fake_vc.move_to = AsyncMock()
+        fake_vc.disconnect = AsyncMock()
+
+        allow_perms = discord.Permissions(view_channel=True, connect=True)
+        with (
+            patch.object(
+                discord.Member,
+                "voice",
+                new_callable=lambda: property(
+                    lambda _: SimpleNamespace(channel=voice_ch1)
+                ),
+            ),
+            patch.object(
+                discord.VoiceChannel, "permissions_for", return_value=allow_perms
+            ),
+            patch.object(
+                discord.VoiceChannel,
+                "connect",
+                AsyncMock(return_value=fake_vc),
+            ) as mock_connect,
+        ):
+            t_ctx = _make_ctx(guild_owner)
+            await voice_cog.treoroom.callback(
+                voice_cog, t_ctx, None, mute=True, deaf=True
+            )
+            mock_connect.assert_awaited_once_with(
+                self_mute=True, self_deaf=True, reconnect=True
+            )
+            embed = t_ctx.send.await_args.kwargs["embed"]
+            self.assertIn("Đã bật treo phòng thoại 24/7", embed.title)
+            self.assertIn("<#250>", embed.description)
+
+        cfg = await self.bot.db.config(guild.id)
+        self.assertTrue(cfg.voice_stay_enabled)
+        self.assertEqual(cfg.voice_stay_channel_id, 250)
+        self.assertTrue(cfg.voice_stay_mute)
+        self.assertTrue(cfg.voice_stay_deaf)
+
+        # 4. Running /treoroom on a second room while already connected moves & updates voice state
+        with (
+            patch.object(
+                discord.Guild,
+                "voice_client",
+                new_callable=lambda: property(lambda _: fake_vc),
+            ),
+            patch.object(
+                discord.VoiceChannel, "permissions_for", return_value=allow_perms
+            ),
+            patch.object(
+                discord.Guild, "change_voice_state", AsyncMock()
+            ) as mock_change_vs,
+        ):
+            await voice_cog.treoroom.callback(
+                voice_cog, _make_ctx(guild_owner), voice_ch2, mute=False, deaf=True
+            )
+            fake_vc.move_to.assert_awaited_once_with(voice_ch2)
+            mock_change_vs.assert_awaited_once_with(
+                channel=voice_ch2, self_mute=False, self_deaf=True
+            )
+            fake_vc.channel = voice_ch2
+
+        # 5. Auto-reconnect on_voice_state_update with backoff retry when disconnected unexpectedly
+        call_count = 0
+
+        async def _flaky_connect(*args: Any, **kwargs: Any) -> MagicMock:
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                raise TimeoutError("Temporary voice gateway timeout")
+            return fake_vc
+
+        before_vs = MagicMock(spec=discord.VoiceState)
+        before_vs.channel = voice_ch2
+        after_vs = MagicMock(spec=discord.VoiceState)
+        after_vs.channel = None
+
+        with (
+            patch("bot.cogs.voice_stay.asyncio.sleep", AsyncMock()),
+            patch.object(
+                discord.VoiceChannel, "permissions_for", return_value=allow_perms
+            ),
+            patch.object(
+                discord.VoiceChannel, "connect", side_effect=_flaky_connect
+            ) as mock_reconn,
+        ):
+            await voice_cog.on_voice_state_update(bot_member, before_vs, after_vs)
+            self.assertEqual(mock_reconn.call_count, 2)
+
+            # Background watchdog also reconnects if voice_client is None
+            reconnected = await voice_cog.check_all_guilds()
+            self.assertEqual(reconnected, 1)
+
+        # 6. /roiroom disables voice_stay_enabled first and disconnects voice_client
+        with patch.object(
+            discord.Guild,
+            "voice_client",
+            new_callable=lambda: property(lambda _: fake_vc),
+        ):
+            r_ctx = _make_ctx(guild_owner)
+            await voice_cog.roiroom.callback(voice_cog, r_ctx)
+            fake_vc.disconnect.assert_awaited_once_with(force=True)
+            left_embed = r_ctx.send.await_args.kwargs["embed"]
+            self.assertIn("Đã rời phòng thoại", left_embed.title)
+
+        cfg_after = await self.bot.db.config(guild.id)
+        self.assertFalse(cfg_after.voice_stay_enabled)
+        self.assertIsNone(cfg_after.voice_stay_channel_id)
+
+        # Calling /roiroom again when already off raises clean Problem
+        with self.assertRaises(Problem):
+            await voice_cog.roiroom.callback(voice_cog, _make_ctx(guild_owner))
+
+        # 7. /help shows /treoroom and /roiroom under [Owner Server]
+        self.assertNotIn("treoroom", await help_cog._visible_commands(member_regular))
+        owner_vis = await help_cog._visible_commands(guild_owner)
+        self.assertEqual(owner_vis["treoroom"].badge, "[Owner Server]")
+        self.assertEqual(owner_vis["roiroom"].badge, "[Owner Server]")

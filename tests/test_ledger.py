@@ -421,7 +421,13 @@ class LedgerTests(unittest.IsolatedAsyncioTestCase):
             customized=True,
         )
         await self.repo.configure(
-            96, giveaway_presets=presets, active_giveaway_preset="tet"
+            96,
+            giveaway_presets=presets,
+            active_giveaway_preset="tet",
+            voice_stay_enabled=True,
+            voice_stay_channel_id=777,
+            voice_stay_mute=False,
+            voice_stay_deaf=True,
         )
 
         await self.repo.close()
@@ -444,3 +450,7 @@ class LedgerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reloaded_cfg.active_giveaway_preset, "tet")
         self.assertIn("tet", reloaded_cfg.giveaway_presets)
         self.assertEqual(reloaded_cfg.giveaway_presets["tet"].embed_color, "#E63946")
+        self.assertTrue(reloaded_cfg.voice_stay_enabled)
+        self.assertEqual(reloaded_cfg.voice_stay_channel_id, 777)
+        self.assertFalse(reloaded_cfg.voice_stay_mute)
+        self.assertTrue(reloaded_cfg.voice_stay_deaf)

@@ -962,5 +962,21 @@
   "mod.purge_title": "🧹 Messages Purged",
   "mod.purge_filter_user": " from {user}",
   "mod.purge_done_body": "Deleted **{count}** message(s){filter_note} in {channel}.",
-  "mod.purge_log_body": "• **Channel:** {channel}\n• **Deleted:** `{count}` message(s){filter_note}\n• **Moderator:** {actor}"
+  "mod.purge_log_body": "• **Channel:** {channel}\n• **Deleted:** `{count}` message(s){filter_note}\n• **Moderator:** {actor}",
+
+  "help.cmd.treoroom": "Keep Moonys BOT connected to a voice channel 24/7 with auto-reconnect.",
+  "help.cmd.roiroom": "Disable 24/7 voice stay and disconnect Moonys BOT from the voice channel.",
+
+  "voice.joined_title": "🔊 24/7 Voice Stay Enabled",
+  "voice.joined_body": "Moonys BOT is now locked in 24/7 voice stay mode:\n• **Voice Channel:** {channel} (`{channel_id}`)\n• **Microphone:** {mute}\n• **Audio (Deafen):** {deaf}\n• **Auto-Reconnect:** 🟢 **Active 24/7** *(automatically rejoins after disconnects or restarts)*",
+  "voice.left_title": "🔇 Disconnected & Disabled 24/7 Voice Stay",
+  "voice.left_body": "Disabled 24/7 voice stay mode and disconnected Moonys BOT from {channel}.",
+  "voice.state_muted": "🔇 Muted",
+  "voice.state_unmuted": "🎙️ Unmuted",
+  "voice.state_deaf": "🔕 Deafened",
+  "voice.state_undeaf": "🔊 Undeafened",
+  "voice.unknown_channel": "the current voice channel",
+  "voice.err.no_channel": "Join a voice channel first or specify the `channel` parameter for 24/7 voice stay.",
+  "voice.err.no_permission": "Moonys BOT lacks **View Channel** or **Connect** permissions in {channel}.",
+  "voice.err.not_active": "Moonys BOT is not currently in a voice channel on this server."
 }
