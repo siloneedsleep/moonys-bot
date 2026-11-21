@@ -637,10 +637,18 @@ class Help(MoonCog):
         if command_name:
             query = command_name.strip().lower()
             if query.startswith("/"):
-                query = query[1:]
-            elif prefix and query.startswith(prefix.lower()):
-                query = query[len(prefix) :]
-            query = query.strip()
+                query = query[1:].strip()
+            elif (
+                prefix
+                and query not in all_commands
+                and query.startswith(prefix.lower())
+            ):
+                candidate = query[len(prefix) :].strip()
+                if candidate in all_commands or any(
+                    candidate in (a.lower() for a in info.aliases)
+                    for info in all_commands.values()
+                ):
+                    query = candidate
 
             found = all_commands.get(query)
             if found is None:

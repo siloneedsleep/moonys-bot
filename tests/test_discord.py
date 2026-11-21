@@ -3500,3 +3500,66 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             await gw_cog.glist.callback(gw_cog, _make_ctx(member_role))
         with self.assertRaises(RankDenied):
             await gw_cog.glist.callback(gw_cog, _make_ctx(member_user))
+
+    async def test_prefix_m_default_strips_legacy_m_question_and_help_lookup(
+        self,
+    ) -> None:
+        import os
+
+        with (
+            patch("bot.config.load_dotenv"),
+            patch.dict(os.environ, {"DISCORD_TOKEN": "tok"}, clear=True),
+        ):
+            self.assertEqual(Settings.load().prefix, "m")
+        with (
+            patch("bot.config.load_dotenv"),
+            patch.dict(
+                os.environ,
+                {"DISCORD_TOKEN": "tok", "COMMAND_PREFIX": "m?"},
+                clear=True,
+            ),
+        ):
+            self.assertEqual(Settings.load().prefix, "m")
+
+        m_bot = Moonys(Settings("offline", "m", "", "test", Path(":memory:"), None))
+        await m_bot.__aenter__()
+        self.addAsyncCleanup(m_bot.__aexit__, None, None, None)
+        with patch.object(m_bot.tree, "sync", AsyncMock(return_value=[])):
+            await m_bot.setup_hook()
+        m_bot._connection.user = discord.ClientUser(
+            state=m_bot._connection, data=user_data(500)
+        )
+
+        def _msg(content: str) -> MagicMock:
+            msg = MagicMock(spec=discord.Message)
+            msg.content = content
+            msg.author = self.guild.get_member(41)
+            msg.guild = self.guild
+            msg.channel = self.guild.get_channel(201)
+            return msg
+
+        for valid_text in ("m daily", "M daily", "mdaily", "mDAILY"):
+            ctx = await m_bot.get_context(_msg(valid_text))
+            self.assertIsNotNone(ctx.command, valid_text)
+            self.assertEqual(ctx.command.name, "daily")
+
+        for ignored_text in ("m?daily", "m? daily", "mọi người ơi"):
+            ctx = await m_bot.get_context(_msg(ignored_text))
+            self.assertIsNone(ctx.command, ignored_text)
+
+        # /help marry does not strip leading 'm', while /help m marry & /help mdaily resolve
+        help_cog = m_bot.get_cog("Help")
+        for query, expected in (
+            ("marry", "/marry"),
+            ("m marry", "/marry"),
+            ("mdaily", "/daily"),
+        ):
+            h_ctx = MagicMock(spec=commands.Context)
+            h_ctx.guild = self.guild
+            h_ctx.author = self.guild.get_member(41)
+            h_ctx.channel = self.guild.get_channel(201)
+            h_ctx.interaction = None
+            h_ctx.send = AsyncMock()
+            await help_cog.help_command.callback(help_cog, h_ctx, query)
+            embed = h_ctx.send.await_args.kwargs["embed"]
+            self.assertIn(expected, embed.title)

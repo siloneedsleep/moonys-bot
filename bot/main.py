@@ -33,6 +33,14 @@ class MoonysTree(app_commands.CommandTree):
         await failure(interaction, error)
 
 
+def _prefix_variants(prefix: str) -> tuple[str, ...]:
+    variants = [prefix]
+    for candidate in (prefix.lower(), prefix.upper()):
+        if candidate not in variants:
+            variants.append(candidate)
+    return tuple(variants)
+
+
 class Moonys(commands.Bot):
     db: Repository
     ledger: Ledger
@@ -51,7 +59,9 @@ class Moonys(commands.Bot):
         intents.message_content = True
         intents.moderation = True
         super().__init__(
-            command_prefix=settings.prefix,
+            command_prefix=_prefix_variants(settings.prefix),
+            case_insensitive=True,
+            strip_after_prefix=True,
             intents=intents,
             help_command=None,
             tree_cls=MoonysTree,
@@ -89,7 +99,9 @@ class Moonys(commands.Bot):
             await owner_cog.restore_presence()
 
     async def on_message(self, message: discord.Message) -> None:
-        if message.author.bot or not message.content.startswith(self.settings.prefix):
+        if message.author.bot or not message.content.lower().startswith(
+            self.settings.prefix.lower()
+        ):
             return
         if message.guild:
             config = await self.db.config(message.guild.id)

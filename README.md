@@ -41,7 +41,7 @@ Keep security logs and staff alerts in staff-visible channels. Use a regular tex
 | MoonCoin | `/bal`, `/daily`, `/work`, `/hunt`, `/shop`, `/buy`, `/rob`, `/coinflip`, `/leaderboard` |
 | Marriage | `/marry`, `/love`, `/couple-bank` (deposit or withdraw), `/home` (view or upgrade), `/divorce` |
 
-Each command in the table also accepts the configured prefix (default `!`). Setup is slash-only. Economy and marriage filters use the parent channel for threads. Administrators bypass channel filters. Module switches apply to everyone.
+Each command in the table also accepts the configured prefix (default `m`). Setup is slash-only. Economy and marriage filters use the parent channel for threads. Administrators bypass channel filters. Module switches apply to everyone.
 
 - **Panic** saves permission masks, channel overwrites, category sync state, and the verification level before editing Discord. It retains the snapshot after a partial failure. Fix the reported permission or hierarchy issue and repeat the same panic command. The unlock, logs, case, and appeal buttons survive restarts.
 - **Anti-scam** scans the honeypot and forwarded snapshots. High-risk posts trigger a ban and 24 hours of message cleanup. Plain posts trigger a 24-hour timeout and a DM appeal form. Staff review appeals and can lift timeouts in Discord.

@@ -4,6 +4,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+DEFAULT_PREFIX = "m"
 DEFAULT_TARGET_GUILD_ID = 1516046884609720350
 
 
@@ -33,9 +34,15 @@ class Settings:
             raise ValueError("Set DISCORD_TOKEN in .env before starting Moonys BOT.")
         dev_guild_raw = os.getenv("DEV_GUILD_ID", "").strip()
         owner_id_raw = os.getenv("OWNER_ID", "").strip()
+        prefix_raw = os.getenv("COMMAND_PREFIX", "").strip()
+        prefix = (
+            DEFAULT_PREFIX
+            if not prefix_raw or prefix_raw.lower() == "m?"
+            else prefix_raw
+        )
         return cls(
             token,
-            os.getenv("COMMAND_PREFIX") or "!",
+            prefix,
             os.getenv("MONGO_URI", "").strip(),
             os.getenv("MONGO_DATABASE") or "moonys",
             Path(os.getenv("SQLITE_PATH") or "data/moonys.sqlite3"),
