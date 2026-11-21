@@ -174,7 +174,6 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             panel.default_permissions, discord.Permissions(administrator=True)
         )
         for slash_only in (
-            "say",
             "rules",
             "embed",
             "presence",
@@ -200,6 +199,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             "glist",
             "help",
             "language",
+            "say",
             "sync",
         ):
             self.assertIsNotNone(self.bot.get_command(name))
@@ -1425,11 +1425,35 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             await self.bot.remove_cog("OwnerTestCog")
 
     async def test_say_command_plain_embed_reply_and_permissions(self) -> None:
+        from contextlib import asynccontextmanager
+
+        from bot.cogs.admin import parse_reply_target, typing_delay
+
         guild = self.guild
         channel = guild.get_channel(201)
         admin_cog = self.bot.get_cog("Admin")
         guild_owner = guild.get_member(99)
         regular = guild.get_member(41)
+
+        # Typing delay bounds & reply target parser (numeric ID + Discord message URL)
+        self.assertEqual(typing_delay("hi"), 0.8)
+        self.assertAlmostEqual(typing_delay("a" * 50), 2.0)
+        self.assertEqual(typing_delay("a" * 200), 3.5)
+        self.assertEqual(parse_reply_target("123456789"), (None, None, 123456789))
+        self.assertEqual(
+            parse_reply_target("https://discord.com/channels/100/201/987654321"),
+            (100, 201, 987654321),
+        )
+        with self.assertRaises(Problem):
+            parse_reply_target("not-a-valid-link")
+
+        typing_entered = 0
+
+        @asynccontextmanager
+        async def _fake_typing(_self: object) -> AsyncIterator[None]:
+            nonlocal typing_entered
+            typing_entered += 1
+            yield
 
         def make_interaction(user: discord.Member) -> MagicMock:
             inter = MagicMock(spec=discord.Interaction)
@@ -1437,73 +1461,131 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             inter.guild = guild
             inter.user = user
             inter.channel = channel
-            inter.response.is_done.return_value = True
+            inter.response.is_done.return_value = False
+            inter.response.defer = AsyncMock()
+            inter.edit_original_response = AsyncMock()
+            inter.delete_original_response = AsyncMock()
             inter.followup.send = AsyncMock()
             return inter
 
-        # Regular member denied with RankDenied("Owner Server")
+        # Regular member denied with RankDenied("Owner Server") on both slash & prefix say
         with self.assertRaises(RankDenied) as exc_info:
             await admin_cog.say.callback(
                 admin_cog, make_interaction(regular), "Hello world"
             )
         self.assertEqual(exc_info.exception.rank, "Owner Server")
 
+        reg_ctx = MagicMock(spec=commands.Context)
+        reg_ctx.guild, reg_ctx.channel, reg_ctx.author = guild, channel, regular
+        with self.assertRaises(RankDenied):
+            await admin_cog.say_prefix.callback(admin_cog, reg_ctx, message="hi")
+
         sent_msg = SimpleNamespace(
             jump_url=f"https://discord.com/channels/{guild.id}/{channel.id}/555"
         )
-        # 1. Plain text mode (default use_embed=False)
+        # 1. Plain text default (use_embed=False), \n -> newline, typing indicator & auto-deleted ephemeral ack
         inter1 = make_interaction(guild_owner)
-        with patch.object(
-            discord.TextChannel, "send", AsyncMock(return_value=sent_msg)
-        ) as send_mock:
-            await admin_cog.say.callback(admin_cog, inter1, "Chào mọi người!")
-            send_mock.assert_awaited_once()
-            self.assertEqual(send_mock.await_args.kwargs["content"], "Chào mọi người!")
-            self.assertNotIn("embed", send_mock.await_args.kwargs)
-            self.assertTrue(inter1.followup.send.await_args.kwargs["ephemeral"])
-            self.assertIsInstance(
-                inter1.followup.send.await_args.kwargs["embed"], discord.Embed
-            )
-
-        # 2. Embed mode with title + reply_to_message_id
-        inter2 = make_interaction(guild_owner)
-        ref_token = object()
-        target_msg = MagicMock()
-        target_msg.to_reference.return_value = ref_token
         with (
+            patch.object(discord.TextChannel, "typing", _fake_typing),
+            patch("bot.cogs.admin.asyncio.sleep", AsyncMock()) as sleep_mock,
+            patch.object(
+                discord.TextChannel, "send", AsyncMock(return_value=sent_msg)
+            ) as send_mock,
+        ):
+            await admin_cog.say.callback(
+                admin_cog, inter1, "Dòng 1\\nDòng 2 chào mọi người!"
+            )
+            send_mock.assert_awaited_once()
+            self.assertEqual(
+                send_mock.await_args.kwargs["content"],
+                "Dòng 1\nDòng 2 chào mọi người!",
+            )
+            self.assertNotIn("embed", send_mock.await_args.kwargs)
+            am = send_mock.await_args.kwargs["allowed_mentions"]
+            self.assertTrue(am.users)
+            self.assertTrue(am.roles)
+            self.assertFalse(am.everyone)
+            self.assertEqual(typing_entered, 1)
+            inter1.response.defer.assert_awaited_once_with(ephemeral=True)
+            inter1.edit_original_response.assert_awaited_once_with(content="✅ Đã gửi.")
+            inter1.delete_original_response.assert_awaited_once()
+            self.assertEqual(sleep_mock.await_args_list[-1].args, (2,))
+
+        # 2. Direct reply via full Discord link + mention_reply=False + attachment + use_embed=True
+        inter2 = make_interaction(guild_owner)
+        target_msg = MagicMock(spec=discord.Message)
+        target_msg.reply = AsyncMock(return_value=sent_msg)
+        fake_file = MagicMock(spec=discord.File)
+        fake_attachment = MagicMock(spec=discord.Attachment)
+        fake_attachment.to_file = AsyncMock(return_value=fake_file)
+
+        with (
+            patch.object(discord.TextChannel, "typing", _fake_typing),
+            patch("bot.cogs.admin.asyncio.sleep", AsyncMock()),
             patch.object(
                 discord.TextChannel,
                 "fetch_message",
                 AsyncMock(return_value=target_msg),
             ) as fetch_mock,
-            patch.object(
-                discord.TextChannel, "send", AsyncMock(return_value=sent_msg)
-            ) as send_mock,
         ):
             await admin_cog.say.callback(
                 admin_cog,
                 inter2,
                 "Thông báo bảo trì",
                 channel=channel,
+                reply_to=f"https://discord.com/channels/{guild.id}/{channel.id}/123456789",
+                mention_reply=False,
+                attachment=fake_attachment,
                 use_embed=True,
                 title="Thông báo",
-                reply_to_message_id="123456789",
             )
             fetch_mock.assert_awaited_once_with(123456789)
-            self.assertEqual(send_mock.await_args.kwargs["reference"], ref_token)
-            posted_embed = send_mock.await_args.kwargs["embed"]
-            self.assertEqual(posted_embed.title, "Thông báo")
-            self.assertEqual(posted_embed.description, "Thông báo bảo trì")
-            self.assertNotIn("content", send_mock.await_args.kwargs)
+            target_msg.reply.assert_awaited_once()
+            reply_kwargs = target_msg.reply.await_args.kwargs
+            self.assertFalse(reply_kwargs["mention_author"])
+            self.assertEqual(reply_kwargs["files"], [fake_file])
+            self.assertEqual(reply_kwargs["embed"].title, "Thông báo")
+            self.assertEqual(reply_kwargs["embed"].description, "Thông báo bảo trì")
+            self.assertNotIn("content", reply_kwargs)
 
-        # 3. Invalid reply ID raises Problem
+        # 3. Invalid reply link/ID raises Problem
         with self.assertRaises(Problem):
             await admin_cog.say.callback(
                 admin_cog,
                 make_interaction(guild_owner),
                 "Test",
-                reply_to_message_id="not-a-number",
+                reply_to="not-a-number",
             )
+
+        # 4. Seamless prefix `say`: deletes invoking message, forwards attachment & native reply reference
+        prefix_ctx = MagicMock(spec=commands.Context)
+        prefix_ctx.guild = guild
+        prefix_ctx.channel = channel
+        prefix_ctx.author = guild_owner
+        prefix_ctx.message = MagicMock(spec=discord.Message)
+        prefix_ctx.message.delete = AsyncMock()
+        prefix_ctx.message.attachments = [fake_attachment]
+        prefix_ctx.message.reference = SimpleNamespace(
+            resolved=target_msg, message_id=123456789
+        )
+        target_msg.reply.reset_mock()
+        fake_attachment.to_file.reset_mock()
+
+        with (
+            patch.object(discord.TextChannel, "typing", _fake_typing),
+            patch("bot.cogs.admin.asyncio.sleep", AsyncMock()),
+        ):
+            await admin_cog.say_prefix.callback(
+                admin_cog, prefix_ctx, message="Tới chơi đi\\nanh em ơi"
+            )
+            fake_attachment.to_file.assert_awaited_once()
+            prefix_ctx.message.delete.assert_awaited_once()
+            target_msg.reply.assert_awaited_once()
+            p_kwargs = target_msg.reply.await_args.kwargs
+            self.assertTrue(p_kwargs["mention_author"])
+            self.assertEqual(p_kwargs["content"], "Tới chơi đi\nanh em ơi")
+            self.assertEqual(p_kwargs["files"], [fake_file])
+            self.assertNotIn("embed", p_kwargs)
 
     async def test_locale_dictionary_parity_placeholders_and_fallback(self) -> None:
         import re
@@ -2958,14 +3040,20 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
 
             # /say with use_embed=True sets guild.icon.url as thumbnail automatically
             say_inter = _make_inter(guild_owner)
-            await admin_cog.say.callback(
-                admin_cog,
-                say_inter,
-                "Thông báo mới",
-                channel=channel,
-                use_embed=True,
-                title="Tin tức",
-            )
+            say_inter.edit_original_response = AsyncMock()
+            say_inter.delete_original_response = AsyncMock()
+            with (
+                patch.object(admin_cog, "_simulate_typing", AsyncMock()),
+                patch("bot.cogs.admin.asyncio.sleep", AsyncMock()),
+            ):
+                await admin_cog.say.callback(
+                    admin_cog,
+                    say_inter,
+                    "Thông báo mới",
+                    channel=channel,
+                    use_embed=True,
+                    title="Tin tức",
+                )
             say_embed = send_mock.await_args.kwargs["embed"]
             self.assertEqual(
                 say_embed.thumbnail.url, "https://cdn.example.com/server-icon.png"

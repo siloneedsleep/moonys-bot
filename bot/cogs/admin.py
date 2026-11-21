@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import re
 from typing import TYPE_CHECKING, Any
 
 import discord
@@ -16,7 +18,7 @@ from bot.utils.checks import (
     is_guild_owner,
     require_guild_owner,
 )
-from bot.utils.discord_io import Problem, acknowledge, api, log_event, respond
+from bot.utils.discord_io import Problem, acknowledge, api, attempt, log_event, respond
 from bot.utils.embed_factory import EmbedFactory, Tone
 from bot.utils.i18n import (
     SUPPORTED_LANGUAGES,
@@ -33,6 +35,24 @@ LANG_CHOICES = [
     app_commands.Choice(name="🇻🇳 Tiếng Việt (vi)", value="vi"),
     app_commands.Choice(name="🇬🇧 English (en)", value="en"),
 ]
+MESSAGE_LINK_RE = re.compile(
+    r"^https?://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/channels/(\d+)/(\d+)/(\d+)/?(?:\?.*)?$",
+    re.IGNORECASE,
+)
+
+
+def typing_delay(text: str) -> float:
+    return min(max(len(text) * 0.04, 0.8), 3.5)
+
+
+def parse_reply_target(raw: str) -> tuple[int | None, int | None, int]:
+    cleaned = raw.strip()
+    if cleaned.isdigit():
+        return None, None, int(cleaned)
+    match = MESSAGE_LINK_RE.fullmatch(cleaned)
+    if match:
+        return int(match.group(1)), int(match.group(2)), int(match.group(3))
+    raise Problem.from_key("say.err.reply_id")
 
 
 class Admin(MoonCog):
@@ -101,84 +121,217 @@ class Admin(MoonCog):
     ) -> None:
         await self._apply_language(interaction, lang)
 
-    @app_commands.command(
-        name="say",
-        description="Gửi tin nhắn văn bản hoặc Embed dưới danh nghĩa Moonys BOT.",
-    )
-    @app_commands.guild_only()
-    @app_commands.default_permissions(administrator=True)
-    @is_guild_owner()
-    @app_commands.describe(
-        message="Nội dung tin nhắn bot sẽ gửi",
-        channel="Kênh đích để gửi (mặc định là kênh hiện tại)",
-        use_embed="Bọc nội dung trong Embed có giao diện Moonys",
-        title="Tiêu đề Embed tùy chọn (dùng khi bật use_embed)",
-        reply_to_message_id="ID tin nhắn cần trả lời trong kênh đích (tùy chọn)",
-    )
-    async def say(
+    async def _simulate_typing(
         self,
-        interaction: discord.Interaction,
-        message: str,
-        channel: discord.TextChannel | None = None,
+        channel: discord.TextChannel | discord.Thread,
+        text: str,
+    ) -> None:
+        delay = typing_delay(text)
+        try:
+            async with channel.typing():
+                await asyncio.sleep(delay)
+        except discord.HTTPException:
+            await asyncio.sleep(delay)
+
+    async def _deliver_human_say(
+        self,
+        guild: discord.Guild,
+        target_channel: discord.TextChannel | discord.Thread,
+        content: str,
+        *,
+        lang: str,
         use_embed: bool = False,
         title: str | None = None,
-        reply_to_message_id: str | None = None,
-    ) -> None:
-        guild = guild_of(interaction)
-        await require_guild_owner(self.bot, guild, interaction.user)
-        lang = await guild_lang(self.bot, guild.id)
+        reply_msg: discord.Message | None = None,
+        reply_id: int | None = None,
+        mention_reply: bool = True,
+        files: list[discord.File] | None = None,
+    ) -> discord.Message:
+        me = guild.me
+        if me is not None:
+            perms = target_channel.permissions_for(me)
+            can_send = (
+                perms.send_messages_in_threads
+                if isinstance(target_channel, discord.Thread)
+                else perms.send_messages
+            )
+            if not (perms.view_channel and can_send):
+                raise Problem.from_key(
+                    "say.err.no_permission", channel=target_channel.mention
+                )
 
-        content = message.strip()
-        if not content:
-            raise Problem.from_key("say.err.empty")
-        limit = 4096 if use_embed else 2000
-        if len(content) > limit:
-            raise Problem.from_key("say.err.too_long", limit=limit)
-
-        target_channel = channel or interaction.channel
-        if not isinstance(target_channel, (discord.TextChannel, discord.Thread)):
-            raise Problem.from_key("say.err.channel_type")
-
-        reply_id: int | None = None
-        if reply_to_message_id is not None and reply_to_message_id.strip():
-            cleaned = reply_to_message_id.strip()
-            if not cleaned.isdigit():
-                raise Problem.from_key("say.err.reply_id")
-            reply_id = int(cleaned)
-
-        await acknowledge(interaction, private=True)
-
-        send_kwargs: dict[str, Any] = {
-            "allowed_mentions": discord.AllowedMentions(
-                everyone=False, roles=False, users=True, replied_user=True
-            ),
-        }
-        if reply_id is not None:
+        target_msg = reply_msg
+        if target_msg is None and reply_id is not None:
             target_msg = await api(
                 "Tải tin nhắn cần trả lời",
                 target_channel.fetch_message(reply_id),
             )
-            send_kwargs["reference"] = target_msg.to_reference(fail_if_not_exists=True)
 
+        send_kwargs: dict[str, Any] = {
+            "allowed_mentions": discord.AllowedMentions(
+                users=True,
+                roles=True,
+                everyone=False,
+                replied_user=mention_reply,
+            ),
+        }
         if use_embed:
             embed_title = title.strip()[:256] if title and title.strip() else ""
             embed = EmbedFactory.build(embed_title, content, Tone.BRAND, lang=lang)
             if guild.icon:
                 embed.set_thumbnail(url=guild.icon.url)
             send_kwargs["embed"] = embed
-        else:
+        elif content:
             send_kwargs["content"] = content
 
-        sent = await api(
-            "Gửi tin nhắn dưới danh nghĩa bot", target_channel.send(**send_kwargs)
+        if files:
+            send_kwargs["files"] = files
+
+        await self._simulate_typing(target_channel, content)
+
+        if target_msg is not None:
+            return await api(
+                "Trả lời tin nhắn dưới danh nghĩa bot",
+                target_msg.reply(mention_author=mention_reply, **send_kwargs),
+            )
+        return await api(
+            "Gửi tin nhắn dưới danh nghĩa bot",
+            target_channel.send(**send_kwargs),
         )
-        await respond(
-            interaction,
-            t(lang, "say.sent_title"),
-            t(lang, "say.sent_body", channel=target_channel.mention, url=sent.jump_url),
-            Tone.SUCCESS,
-            private=True,
+
+    @app_commands.command(
+        name="say",
+        description="Gửi tin nhắn tự nhiên như người thật (gõ phím, trả lời, ảnh/GIF) dưới danh nghĩa bot.",
+    )
+    @app_commands.guild_only()
+    @app_commands.default_permissions(administrator=True)
+    @is_guild_owner()
+    @app_commands.describe(
+        message="Nội dung tin nhắn (hỗ trợ \\n để xuống dòng)",
+        channel="Kênh đích để gửi (mặc định là kênh hiện tại)",
+        reply_to="ID hoặc link tin nhắn cần trả lời trực tiếp (tùy chọn)",
+        mention_reply="Nhắc tên người được trả lời khi reply (mặc định: Có)",
+        attachment="Ảnh, meme, video hoặc GIF gửi kèm (tùy chọn)",
+        use_embed="Bọc nội dung trong khung Embed (mặc định: Không)",
+        title="Tiêu đề Embed tùy chọn (chỉ dùng khi bật use_embed)",
+    )
+    async def say(
+        self,
+        interaction: discord.Interaction,
+        message: str = "",
+        channel: discord.TextChannel | None = None,
+        reply_to: str | None = None,
+        mention_reply: bool = True,
+        attachment: discord.Attachment | None = None,
+        use_embed: bool = False,
+        title: str | None = None,
+    ) -> None:
+        guild = guild_of(interaction)
+        await require_guild_owner(self.bot, guild, interaction.user)
+        lang = await guild_lang(self.bot, guild.id)
+
+        content = message.replace("\\n", "\n").strip()
+        if not content and attachment is None:
+            raise Problem.from_key("say.err.empty")
+        limit = 4096 if use_embed else 2000
+        if len(content) > limit:
+            raise Problem.from_key("say.err.too_long", limit=limit)
+
+        target_channel: Any = channel or interaction.channel
+        reply_id: int | None = None
+        if reply_to is not None and reply_to.strip():
+            link_guild_id, link_channel_id, reply_id = parse_reply_target(reply_to)
+            if link_guild_id is not None and link_guild_id != guild.id:
+                raise Problem.from_key("say.err.reply_id")
+            if link_channel_id is not None:
+                if channel is not None and channel.id != link_channel_id:
+                    raise Problem.from_key("say.err.reply_channel_mismatch")
+                if channel is None:
+                    resolved = guild.get_channel_or_thread(link_channel_id)
+                    if isinstance(resolved, (discord.TextChannel, discord.Thread)):
+                        target_channel = resolved
+
+        if not isinstance(target_channel, (discord.TextChannel, discord.Thread)):
+            raise Problem.from_key("say.err.channel_type")
+
+        if not interaction.response.is_done():
+            await api(
+                "Xác nhận lệnh /say",
+                interaction.response.defer(ephemeral=True),
+            )
+
+        files: list[discord.File] = []
+        if attachment is not None:
+            files.append(await api("Tải tệp đính kèm cho /say", attachment.to_file()))
+
+        await self._deliver_human_say(
+            guild,
+            target_channel,
+            content,
             lang=lang,
+            use_embed=use_embed,
+            title=title,
+            reply_id=reply_id,
+            mention_reply=mention_reply,
+            files=files or None,
+        )
+        await api(
+            "Xác nhận đã gửi /say",
+            interaction.edit_original_response(content=t(lang, "say.ephemeral_done")),
+        )
+        await asyncio.sleep(2)
+        await attempt(
+            "Xóa thông báo tạm /say",
+            interaction.delete_original_response(),
+        )
+
+    @commands.command(name="say")
+    @commands.guild_only()
+    @is_guild_owner()
+    async def say_prefix(
+        self, ctx: commands.Context[Any], *, message: str = ""
+    ) -> None:
+        """Gửi tin nhắn tự nhiên không để lại dấu vết lệnh dưới danh nghĩa Moonys BOT."""
+        guild = guild_of(ctx)
+        await require_guild_owner(self.bot, guild, ctx.author)
+        lang = await guild_lang(self.bot, guild.id)
+
+        content = message.replace("\\n", "\n").strip()
+        attachments = list(ctx.message.attachments)
+        if not content and not attachments:
+            raise Problem.from_key("say.err.empty")
+        if len(content) > 2000:
+            raise Problem.from_key("say.err.too_long", limit=2000)
+
+        target_channel = ctx.channel
+        if not isinstance(target_channel, (discord.TextChannel, discord.Thread)):
+            raise Problem.from_key("say.err.channel_type")
+
+        # Download attachments before deleting the invoking command message so CDN URLs stay valid.
+        files = [
+            await api("Tải tệp đính kèm cho lệnh say", att.to_file())
+            for att in attachments
+        ]
+        reply_msg: discord.Message | None = None
+        reply_id: int | None = None
+        ref = ctx.message.reference
+        if ref is not None:
+            if isinstance(ref.resolved, discord.Message):
+                reply_msg = ref.resolved
+            elif ref.message_id is not None:
+                reply_id = ref.message_id
+
+        await attempt("Xóa tin nhắn gọi lệnh say", ctx.message.delete())
+        await self._deliver_human_say(
+            guild,
+            target_channel,
+            content,
+            lang=lang,
+            use_embed=False,
+            reply_msg=reply_msg,
+            reply_id=reply_id,
+            mention_reply=True,
+            files=files or None,
         )
 
     @app_commands.command(
