@@ -721,13 +721,13 @@ class GiveawayConfigView(discord.ui.View):
         return header, embed
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        await require_guild_owner(self.cog.bot, self.guild, interaction.user)
+        await require_event_manager(self.cog.bot, self.guild, interaction.user)
         return True
 
     async def handle_action(
         self, interaction: discord.Interaction, action: str
     ) -> None:
-        await require_guild_owner(self.cog.bot, self.guild, interaction.user)
+        await require_event_manager(self.cog.bot, self.guild, interaction.user)
         if interaction.message is not None:
             self.message = interaction.message
         config = await self.cog.bot.db.config(self.guild.id)
@@ -780,7 +780,7 @@ class GiveawayConfigView(discord.ui.View):
     async def save_changes(
         self, interaction: discord.Interaction, **updates: Any
     ) -> None:
-        await require_guild_owner(self.cog.bot, self.guild, interaction.user)
+        await require_event_manager(self.cog.bot, self.guild, interaction.user)
         config = await self.cog.bot.db.config(self.guild.id)
         self.lang = config.language
         current_tpl = effective_template(config, self.lang)
@@ -1042,12 +1042,11 @@ class Giveaway(MoonCog):
             )
 
     @hybrid(name="gconfig")
-    @app_commands.default_permissions(administrator=True)
-    @is_guild_owner()
+    @is_event_manager()
     async def gconfig(self, ctx: commands.Context) -> None:
         """Tùy chỉnh giao diện Giveaway, emoji, GIF banner, màu sắc và nút bấm."""
         guild = guild_of(ctx)
-        await require_guild_owner(self.bot, guild, ctx.author)
+        await require_event_manager(self.bot, guild, ctx.author)
         config = await self.bot.db.config(guild.id)
         view = GiveawayConfigView(self, guild, ctx.author.id, config)
         header, embed = view.build_preview(config)

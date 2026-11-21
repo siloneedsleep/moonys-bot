@@ -2259,7 +2259,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         for denied in (member_regular, member_admin):
             with self.assertRaises(RankDenied) as err:
                 await cog.gconfig.callback(cog, _make_ctx(denied))
-            self.assertEqual(err.exception.rank, "Owner Server")
+            self.assertEqual(err.exception.rank, "Event Manager")
 
         # Owner BOT bypasses guild ownership check
         with patch.object(self.bot, "is_owner", AsyncMock(return_value=True)):
@@ -2519,14 +2519,14 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         await entrants_view.on_timeout()
         self.assertTrue(all(c.disabled for c in entrants_view.children))
 
-        # 10. /help shows /gconfig with [Owner Server] badge only to Owner Server & Owner BOT
+        # 10. /help shows /gconfig with [Event Manager] badge only to Event Manager, Owner Server & Owner BOT
         self.assertNotIn("gconfig", await help_cog._visible_commands(member_regular))
         self.assertNotIn("gconfig", await help_cog._visible_commands(member_admin))
         owner_vis = await help_cog._visible_commands(guild_owner)
-        self.assertEqual(owner_vis["gconfig"].badge, "[Owner Server]")
+        self.assertEqual(owner_vis["gconfig"].badge, "[Event Manager]")
         with patch.object(self.bot, "is_owner", AsyncMock(return_value=True)):
             bot_vis = await help_cog._visible_commands(bot_owner)
-            self.assertEqual(bot_vis["gconfig"].badge, "[Owner Server]")
+            self.assertEqual(bot_vis["gconfig"].badge, "[Event Manager]")
 
     async def test_zero_trust_whitelist_escalation_punishment_and_mass_mod(
         self,
@@ -3587,7 +3587,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("<@&102>", em_embed.description)
         self.assertIn("<@41>", em_embed.description)
 
-        # 4. Event Manager by user ID (41) AND by role ID (42) can run /gcreate & /glist, but NOT /gconfig
+        # 4. Event Manager by user ID (41) AND by role ID (42) can run /gcreate, /glist & /gconfig
         posted = MagicMock()
         posted.id = 99555
         posted.edit = AsyncMock()
@@ -3605,17 +3605,18 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             "Role EM Prize", glist_ctx.send.await_args.kwargs["embed"].description
         )
 
-        with self.assertRaises(RankDenied) as gc_err:
-            await gw_cog.gconfig.callback(gw_cog, _make_ctx(member_user))
-        self.assertEqual(gc_err.exception.rank, "Owner Server")
+        gconfig_ctx = _make_ctx(member_user)
+        await gw_cog.gconfig.callback(gw_cog, gconfig_ctx)
+        em_panel = gconfig_ctx.send.await_args.kwargs["view"]
+        self.assertTrue(await em_panel.interaction_check(_make_inter(member_user)))
+        self.assertTrue(await em_panel.interaction_check(_make_inter(member_role)))
 
-        # 5. /help displays [Event Manager] badge for gcreate/gend/greroll/glist and [Owner Server] for add/remove/list
+        # 5. /help displays [Event Manager] badge for gcreate/gend/greroll/glist/gconfig and [Owner Server] for add/remove/list
         vis_em = await help_cog._visible_commands(member_role)
-        for cmd_name in ("gcreate", "gend", "greroll", "glist"):
+        for cmd_name in ("gcreate", "gend", "greroll", "glist", "gconfig"):
             self.assertIn(cmd_name, vis_em)
             self.assertEqual(vis_em[cmd_name].badge, "[Event Manager]")
         for owner_cmd in (
-            "gconfig",
             "add-event-manager",
             "remove-event-manager",
             "event-managers",
@@ -3623,15 +3624,15 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(owner_cmd, vis_em)
 
         vis_owner = await help_cog._visible_commands(guild_owner)
+        self.assertEqual(vis_owner["gconfig"].badge, "[Event Manager]")
         for owner_cmd in (
-            "gconfig",
             "add-event-manager",
             "remove-event-manager",
             "event-managers",
         ):
             self.assertEqual(vis_owner[owner_cmd].badge, "[Owner Server]")
 
-        # 6. /remove-event-manager revokes access cleanly
+        # 6. /remove-event-manager revokes access cleanly (including /gconfig)
         rem_inter = _make_inter(guild_owner)
         rem_inter.response.is_done.return_value = True
         await gw_cog.remove_event_manager.callback(
@@ -3642,6 +3643,8 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cfg_after.event_manager_user_ids, [])
         with self.assertRaises(RankDenied):
             await gw_cog.glist.callback(gw_cog, _make_ctx(member_role))
+        with self.assertRaises(RankDenied):
+            await gw_cog.gconfig.callback(gw_cog, _make_ctx(member_user))
         with self.assertRaises(RankDenied):
             await gw_cog.glist.callback(gw_cog, _make_ctx(member_user))
 
