@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import re
 import time
 import uuid
 from datetime import timedelta
@@ -22,7 +24,7 @@ from bot.utils.checks import (
 from bot.utils.discord_io import Problem, acknowledge, api, log_event, respond
 from bot.utils.embed_factory import EmbedFactory, Tone
 from bot.utils.i18n import guild_lang, t
-from bot.utils.security_helpers import system_bot_ids
+from bot.utils.security_helpers import DEFAULT_BOT_OWNER_ID, system_bot_ids
 from bot.utils.time_parser import (
     MAX_TIMEOUT_SECONDS,
     format_duration,
@@ -33,6 +35,43 @@ if TYPE_CHECKING:
     from bot.main import Moonys
 
 DEFAULT_MOD_REASON = "Vi phạm nội quy máy chủ"
+VoiceTarget = discord.VoiceChannel | discord.StageChannel
+VOICE_TPALL_DELAY_SECONDS = 0.25
+_CHANNEL_REF_RE = re.compile(r"^(?:<#(\d{1,22})>|(\d{17,22}))$")
+
+
+def _resolve_voice_from_text(
+    guild: discord.Guild, raw: str | None
+) -> tuple[VoiceTarget | None, str | None]:
+    if not raw or not raw.strip():
+        return None, raw
+    cleaned = raw.strip()
+    parts = cleaned.split(maxsplit=1)
+    first = parts[0]
+    rest = parts[1].strip() if len(parts) > 1 else None
+
+    match = _CHANNEL_REF_RE.match(first)
+    if match:
+        cid_str = match.group(1) or match.group(2)
+        ch = guild.get_channel(int(cid_str))
+        if isinstance(ch, (discord.VoiceChannel, discord.StageChannel)):
+            return ch, rest
+
+    voice_rooms: list[VoiceTarget] = [
+        *guild.voice_channels,
+        *guild.stage_channels,
+    ]
+    full_slug = cleaned.lstrip("#").strip().lower()
+    for room in voice_rooms:
+        if room.name.lower() == full_slug:
+            return room, None
+
+    first_slug = first.lstrip("#").strip().lower()
+    for room in voice_rooms:
+        if room.name.lower() == first_slug:
+            return room, rest
+
+    return None, raw
 
 
 def _clean_reason(raw: str | None, lang: str) -> str:
@@ -601,6 +640,229 @@ class Moderation(MoonCog):
                     delete_after=6,
                 ),
             )
+
+    async def _ensure_voice_move_user_perm(
+        self, guild: discord.Guild, author: discord.Member
+    ) -> None:
+        if (
+            await check_guild_owner(self.bot, guild, author)
+            or author.guild_permissions.administrator
+            or author.guild_permissions.move_members
+        ):
+            return
+        raise Problem.from_key("voice_tp.err.user_permission")
+
+    @staticmethod
+    def _ensure_voice_move_bot_perm(
+        guild: discord.Guild, target_channel: VoiceTarget
+    ) -> None:
+        me = guild.me
+        if me is None or not me.guild_permissions.move_members:
+            raise Problem.from_key("voice_tp.err.bot_guild_permission")
+        perms = target_channel.permissions_for(me)
+        if not (perms.connect and perms.move_members):
+            raise Problem.from_key(
+                "voice_tp.err.bot_channel_permission",
+                channel=target_channel.mention,
+            )
+
+    async def _is_voice_target_protected(
+        self,
+        guild: discord.Guild,
+        author: discord.Member,
+        target: discord.Member,
+    ) -> bool:
+        if target.id == author.id:
+            return False
+        is_target_bot_owner = (
+            target.id == DEFAULT_BOT_OWNER_ID or await check_bot_owner(self.bot, target)
+        )
+        if is_target_bot_owner and not await check_bot_owner(self.bot, author):
+            return True
+        return target.id == guild.owner_id and not await check_guild_owner(
+            self.bot, guild, author
+        )
+
+    @staticmethod
+    def _require_in_voice(member: discord.Member, *, is_self: bool) -> VoiceTarget:
+        voice = member.voice
+        if voice is None or not isinstance(
+            voice.channel, (discord.VoiceChannel, discord.StageChannel)
+        ):
+            raise Problem.from_key(
+                "voice_tp.err.self_not_in_voice"
+                if is_self
+                else "voice_tp.err.member_not_in_voice",
+                user=member.mention,
+            )
+        return voice.channel
+
+    @hybrid(name="teleport", aliases=["tp", "move", "dichchuyen"])
+    @app_commands.default_permissions(move_members=True)
+    @app_commands.describe(
+        destination="Kênh thoại/Stage đích muốn dịch chuyển tới",
+        member="Thành viên cần di chuyển (hoặc bỏ trống destination để bay tới kênh của người này)",
+        reason="Lý do dịch chuyển (tùy chọn, lưu vào Audit Log)",
+    )
+    async def teleport(
+        self,
+        ctx: commands.Context[Any],
+        destination: discord.VoiceChannel | discord.StageChannel | None = None,
+        member: discord.Member | None = None,
+        *,
+        reason: str | None = None,
+    ) -> None:
+        """Dịch chuyển bạn hoặc thành viên sang kênh thoại khác nhanh chóng."""
+        guild = guild_of(ctx)
+        author = member_of(ctx)
+        lang = await guild_lang(self.bot, guild.id)
+        await self._ensure_voice_move_user_perm(guild, author)
+
+        # Prefix convenience: `mtp @User #voice-channel [reason]`
+        if (
+            ctx.interaction is None
+            and destination is None
+            and member is not None
+            and reason
+        ):
+            parsed_ch, remaining = _resolve_voice_from_text(guild, reason)
+            if parsed_ch is not None:
+                destination = parsed_ch
+                reason = remaining
+
+        if destination is None and member is None:
+            raise Problem.from_key("voice_tp.err.missing_target")
+
+        if destination is None and member is not None:
+            target_channel = self._require_in_voice(member, is_self=False)
+            target_member = author
+        else:
+            assert destination is not None
+            target_channel = destination
+            target_member = member or author
+
+        self._ensure_voice_move_bot_perm(guild, target_channel)
+        if await self._is_voice_target_protected(guild, author, target_member):
+            raise Problem.from_key("voice_tp.err.protected_owner")
+
+        old_channel = self._require_in_voice(
+            target_member, is_self=(target_member.id == author.id)
+        )
+        if old_channel.id == target_channel.id:
+            await respond(
+                ctx,
+                t(lang, "voice_tp.already_title"),
+                t(
+                    lang,
+                    "voice_tp.already_body",
+                    user=target_member.mention,
+                    channel=target_channel.mention,
+                ),
+                Tone.BRAND,
+                lang=lang,
+            )
+            return
+
+        clean_reason = (reason or "").strip()[:300] or t(lang, "voice_tp.no_reason")
+        audit_reason = f"Teleport bởi {author}: {clean_reason}"[:512]
+        try:
+            await target_member.move_to(target_channel, reason=audit_reason)
+        except discord.Forbidden as exc:
+            raise Problem.from_key(
+                "voice_tp.err.bot_channel_permission",
+                channel=target_channel.mention,
+            ) from exc
+        except discord.HTTPException as exc:
+            raise Problem.from_key(
+                "voice_tp.err.move_failed", detail=exc.text or str(exc)
+            ) from exc
+
+        await respond(
+            ctx,
+            t(lang, "voice_tp.success_title"),
+            t(
+                lang,
+                "voice_tp.success_body",
+                user=f"<@{target_member.id}>",
+                source=old_channel.mention,
+                destination=target_channel.mention,
+                actor=author.mention,
+                reason=clean_reason,
+            ),
+            Tone.SUCCESS,
+            lang=lang,
+        )
+
+    @hybrid(name="tpall", aliases=["teleportall", "moveall"])
+    @app_commands.default_permissions(move_members=True)
+    @app_commands.describe(
+        to_channel="Kênh thoại/Stage đích để chuyển toàn bộ thành viên tới",
+        from_channel="Kênh thoại nguồn (bỏ trống sẽ lấy phòng thoại bạn đang đứng)",
+    )
+    async def tpall(
+        self,
+        ctx: commands.Context[Any],
+        to_channel: discord.VoiceChannel | discord.StageChannel,
+        from_channel: discord.VoiceChannel | discord.StageChannel | None = None,
+    ) -> None:
+        """Di chuyển toàn bộ thành viên từ một kênh thoại sang kênh thoại khác."""
+        guild = guild_of(ctx)
+        author = member_of(ctx)
+        lang = await guild_lang(self.bot, guild.id)
+        await self._ensure_voice_move_user_perm(guild, author)
+
+        source_channel: VoiceTarget | None = from_channel
+        if source_channel is None:
+            voice = author.voice
+            if voice is not None and isinstance(
+                voice.channel, (discord.VoiceChannel, discord.StageChannel)
+            ):
+                source_channel = voice.channel
+        if source_channel is None:
+            raise Problem.from_key("voice_tp.err.source_required")
+
+        if source_channel.id == to_channel.id:
+            raise Problem.from_key("voice_tp.err.same_channel")
+
+        self._ensure_voice_move_bot_perm(guild, to_channel)
+        room_members = list(source_channel.members)
+        if not room_members:
+            raise Problem.from_key(
+                "voice_tp.err.source_empty", channel=source_channel.mention
+            )
+
+        await acknowledge(ctx)
+        moved = 0
+        failed = 0
+        audit_reason = f"Teleport All bởi {author}"[:512]
+        for index, target in enumerate(room_members):
+            if await self._is_voice_target_protected(guild, author, target):
+                failed += 1
+                continue
+            if index > 0:
+                await asyncio.sleep(VOICE_TPALL_DELAY_SECONDS)
+            try:
+                await target.move_to(to_channel, reason=audit_reason)
+                moved += 1
+            except (discord.Forbidden, discord.HTTPException):
+                failed += 1
+
+        await respond(
+            ctx,
+            t(lang, "voice_tp.all_title"),
+            t(
+                lang,
+                "voice_tp.all_body",
+                moved=moved,
+                failed=failed,
+                total=len(room_members),
+                source=source_channel.mention,
+                destination=to_channel.mention,
+                actor=author.mention,
+            ),
+            Tone.SUCCESS if moved > 0 else Tone.WARN,
+            lang=lang,
+        )
 
 
 async def setup(bot: Moonys) -> None:

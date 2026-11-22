@@ -18,7 +18,7 @@ Set `DISCORD_TOKEN` in `.env`. Enable **Server Members Intent** and **Message Co
 .\.venv\Scripts\python.exe -m bot.main
 ```
 
-On Linux or macOS, use `.venv/bin/python` and `cp .env.example .env`. Run one process per bot token. Slash commands sync to `DEV_GUILD_ID`, which defaults to `1516046884609720350`.
+On Linux or macOS, use `.venv/bin/python` and `cp .env.example .env`. Run one process per bot token. Slash commands sync to `1363104385135153192`.
 
 | Storage | Configuration |
 | --- | --- |

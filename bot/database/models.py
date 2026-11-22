@@ -166,6 +166,57 @@ _GREETER_FIELDS = frozenset(f.name for f in fields(GreeterConfig))
 
 
 @dataclass(slots=True)
+class BirthdayConfig:
+    enabled: bool = True
+    channel_id: int | None = None
+    birthday_role_id: int | None = None
+    reward_mooncoin: int = 5000
+    timezone: str = "Asia/Ho_Chi_Minh"
+    announce_hour: int = 0
+    ping_everyone: bool = False
+    outside_text: str = "🎂 Chúc mừng sinh nhật {user}!"
+    embed_title: str = "🎉 HAPPY BIRTHDAY {username}!"
+    embed_description: str = (
+        "Chúc {user} bước sang tuổi mới thật nhiều sức khỏe, niềm vui và may mắn "
+        "tại **{server}**! {age_text}\n\n"
+        "🎁 **Quà sinh nhật từ Moonys:** `+{reward}` MoonCoin"
+    )
+    embed_color: str = "#FFB7C5"
+    embed_banner_url: str | None = None
+
+    def __post_init__(self) -> None:
+        self.enabled = bool(self.enabled)
+        self.channel_id = int(self.channel_id) if self.channel_id else None
+        self.birthday_role_id = (
+            int(self.birthday_role_id) if self.birthday_role_id else None
+        )
+        try:
+            reward = int(self.reward_mooncoin)
+        except (TypeError, ValueError):
+            reward = 5000
+        self.reward_mooncoin = max(0, min(reward, 100_000_000_000))
+        self.timezone = (
+            str(self.timezone or "Asia/Ho_Chi_Minh").strip() or "Asia/Ho_Chi_Minh"
+        )
+        try:
+            hour = int(self.announce_hour)
+        except (TypeError, ValueError):
+            hour = 0
+        self.announce_hour = max(0, min(hour, 23))
+        self.ping_everyone = bool(self.ping_everyone)
+        self.outside_text = str(self.outside_text or "").strip()[:1500]
+        self.embed_title = str(self.embed_title or "").strip()[:256]
+        self.embed_description = str(self.embed_description or "").strip()[:3500]
+        raw_color = str(self.embed_color or "#FFB7C5").strip()
+        self.embed_color = raw_color or "#FFB7C5"
+        raw_banner = str(self.embed_banner_url).strip() if self.embed_banner_url else ""
+        self.embed_banner_url = raw_banner or None
+
+
+_BIRTHDAY_CONFIG_FIELDS = frozenset(f.name for f in fields(BirthdayConfig))
+
+
+@dataclass(slots=True)
 class Record:
     bucket: ClassVar[str]
     guild_id: int
@@ -211,6 +262,7 @@ class GuildConfig(Record):
     giveaway_presets: dict[str, GiveawayTemplateConfig] = field(default_factory=dict)
     active_giveaway_preset: str = "default"
     greeter: GreeterConfig = field(default_factory=GreeterConfig)
+    birthday: BirthdayConfig = field(default_factory=BirthdayConfig)
     voice_stay_enabled: bool = False
     voice_stay_channel_id: int | None = None
     voice_stay_mute: bool = True
@@ -280,6 +332,13 @@ class GuildConfig(Record):
             self.greeter = GreeterConfig(**cleaned_greeter)
         elif self.greeter is None:
             self.greeter = GreeterConfig()
+        if isinstance(self.birthday, dict):
+            cleaned_birthday = {
+                k: v for k, v in self.birthday.items() if k in _BIRTHDAY_CONFIG_FIELDS
+            }
+            self.birthday = BirthdayConfig(**cleaned_birthday)
+        elif self.birthday is None:
+            self.birthday = BirthdayConfig()
         self.voice_stay_enabled = bool(self.voice_stay_enabled)
         self.voice_stay_channel_id = (
             int(self.voice_stay_channel_id) if self.voice_stay_channel_id else None
@@ -581,3 +640,34 @@ class AutoResponderStore(Record):
                 if {"rule_id", "guild_id", "trigger"}.issubset(cleaned):
                     coerced.append(AutoResponderRule(**cleaned))
         self.rules = coerced
+
+
+@dataclass(slots=True)
+class UserBirthday(Record):
+    bucket: ClassVar[str] = "birthday"
+    user_id: int = 0
+    day: int = 1
+    month: int = 1
+    year: int | None = None
+    last_celebrated_year: int | None = None
+    active_birthday_role_until: int | None = None
+
+    def __post_init__(self) -> None:
+        self.guild_id = int(self.guild_id)
+        self.id = self.user_id = int(self.user_id or self.id)
+        self.day = int(self.day)
+        self.month = int(self.month)
+        self.year = int(self.year) if self.year else None
+        self.last_celebrated_year = (
+            int(self.last_celebrated_year) if self.last_celebrated_year else None
+        )
+        self.active_birthday_role_until = (
+            int(self.active_birthday_role_until)
+            if self.active_birthday_role_until
+            else None
+        )
+
+    @property
+    def rank(self) -> int:
+        # Store active_birthday_role_until in score so expired birthday roles can be fetched via due().
+        return int(self.active_birthday_role_until or 0)

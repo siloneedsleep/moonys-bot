@@ -415,9 +415,10 @@ class OAuthServer:
         self,
         guild: discord.Guild,
         record: VerifiedMemberToken,
-        role: discord.Role,
+        role: discord.Role | None = None,
         *,
         stop: asyncio.Event | None = None,
+        cross_server: bool = False,
     ) -> bool:
         db = self.bot.db
         user_id = record.user_id
@@ -428,29 +429,45 @@ class OAuthServer:
             try:
                 check_stopped(stop)
                 current = await db.verified_member(user_id)
-                if current is None or not current.allows_restore_to(guild.id):
+                if current is None:
+                    return False
+                if not cross_server and not current.allows_restore_to(guild.id):
                     return False
                 if await db.security_blacklist_entry(user_id) is not None:
                     return False
-                if current.expires_at <= time():
+                if current.expires_at <= time() + 60:
                     current = await self._refresh(current, stop)
-                if current is None or not current.allows_restore_to(guild.id):
+                if current is None:
+                    return False
+                if not cross_server and not current.allows_restore_to(guild.id):
                     return False
                 if await db.security_blacklist_entry(user_id) is not None:
                     return False
                 config = await db.config(guild.id)
-                if self._current_role(guild, config).id != role.id:
-                    raise OAuthError("Vai trò thành viên đã thay đổi.", status=409)
-                await self._join(guild, current, config, stop)
+                target_role = role
+                if not cross_server:
+                    current_role = self._current_role(guild, config)
+                    if target_role is None or current_role.id != target_role.id:
+                        raise OAuthError("Vai trò thành viên đã thay đổi.", status=409)
+                    target_role = current_role
+                added = await self._join(
+                    guild,
+                    current,
+                    config,
+                    stop,
+                    role=target_role,
+                    cross_server=cross_server,
+                )
                 if await db.security_blacklist_entry(user_id) is not None:
                     return False
-                await self._grant(
-                    guild,
-                    user_id,
-                    self._current_role(guild, config),
-                    wait_for_screening=True,
-                )
-                return True
+                if target_role is not None and not added:
+                    await self._grant(
+                        guild,
+                        user_id,
+                        target_role,
+                        wait_for_screening=True,
+                    )
+                return added
             except RestoreStopped:
                 return False
 
@@ -460,6 +477,9 @@ class OAuthServer:
         record: VerifiedMemberToken,
         config: GuildConfig,
         stop: asyncio.Event | None,
+        *,
+        role: discord.Role | None = None,
+        cross_server: bool = False,
     ) -> bool:
         bot_token = self.bot.settings.security_bot_token
         if not bot_token:
@@ -467,7 +487,8 @@ class OAuthServer:
         access_token = self._decrypt(record.access_token)
 
         def mark_restore() -> None:
-            self._current_role(guild, config)
+            if not cross_server:
+                self._current_role(guild, config)
             self.bot.locks.mark_member_restore(guild.id, record.user_id)
 
         try:
@@ -478,6 +499,7 @@ class OAuthServer:
                 access_token,
                 stop,
                 mark_restore,
+                role_ids=[role.id] if role is not None else None,
             )
         except RestoreStopped:
             self.bot.locks.clear_member_restore(guild.id, record.user_id)

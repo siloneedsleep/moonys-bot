@@ -343,7 +343,9 @@ class PullView(discord.ui.View):
         self.owner_id = owner_id
         self.stopped = asyncio.Event()
 
-    @discord.ui.button(label="Dừng", emoji="🛑", style=discord.ButtonStyle.danger)
+    @discord.ui.button(
+        label="Dừng kéo mem", emoji="🛑", style=discord.ButtonStyle.danger
+    )
     async def stop_pull(
         self, interaction: discord.Interaction, button: discord.ui.Button
     ) -> None:

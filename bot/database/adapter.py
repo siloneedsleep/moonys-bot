@@ -19,12 +19,14 @@ from bot.config import Settings
 from bot.database.models import (
     AutoResponderRule,
     AutoResponderStore,
+    BirthdayConfig,
     BotPresenceConfig,
     GiveawayTemplateConfig,
     GreeterConfig,
     GuildConfig,
     Record,
     SecurityBlacklist,
+    UserBirthday,
     VerifiedMemberToken,
 )
 from bot.utils.i18n import normalize_lang
@@ -124,6 +126,8 @@ class Repository(ABC):
                     value = list(dict.fromkeys(int(uid) for uid in value if uid))
                 elif name == "greeter" and isinstance(value, dict):
                     value = GreeterConfig(**value)
+                elif name == "birthday" and isinstance(value, dict):
+                    value = BirthdayConfig(**value)
                 elif name == "giveaway_presets" and isinstance(value, dict):
                     value = {
                         str(k).strip().lower(): (
@@ -326,6 +330,43 @@ class Repository(ABC):
         async with self._autoresponder_writer:
             deleted, updated = await self.run(remove)
             return deleted, deepcopy(updated)
+
+    async def user_birthday(self, guild: int, user_id: int) -> UserBirthday | None:
+        return await self.find(UserBirthday, guild, user_id)
+
+    async def save_user_birthday(self, record: UserBirthday) -> None:
+        await self.save(record)
+
+    async def delete_user_birthday(self, guild: int, user_id: int) -> bool:
+        async def remove(tx: Transaction) -> bool:
+            existing = await tx.find(UserBirthday, guild, user_id)
+            if existing is None:
+                return False
+            await tx.delete(existing)
+            return True
+
+        return await self.run(remove)
+
+    async def list_guild_birthdays(self, guild: int) -> list[UserBirthday]:
+        rows = await self.ranked(UserBirthday, guild, None)
+        return [UserBirthday(**row) for row in rows]
+
+    async def due_birthday_roles(self, cutoff: int) -> list[UserBirthday]:
+        rows = await self.due(UserBirthday, cutoff)
+        return [UserBirthday(**row) for row in rows]
+
+    async def claim_birthday_celebration(
+        self, guild: int, user_id: int, year: int
+    ) -> UserBirthday | None:
+        async def claim(tx: Transaction) -> UserBirthday | None:
+            record = await tx.find(UserBirthday, guild, user_id)
+            if record is None or record.last_celebrated_year == year:
+                return None
+            record.last_celebrated_year = year
+            await tx.put(record)
+            return record
+
+        return await self.run(claim)
 
 
 class SQLiteTransaction(Transaction):

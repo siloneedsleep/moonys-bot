@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from time import monotonic
 from typing import Any
@@ -53,6 +53,10 @@ async def _wait(delay: float, stop: asyncio.Event | None) -> None:
     except TimeoutError:
         return
     raise RestoreStopped
+
+
+async def wait_with_stop(delay: float, stop: asyncio.Event | None) -> None:
+    await _wait(delay, stop)
 
 
 def _retry_delay(header: str | None, body: dict[str, Any]) -> float:
@@ -215,13 +219,18 @@ class DiscordOAuth:
         access_token: str,
         stop: asyncio.Event | None,
         before_request: Callable[[], None],
+        *,
+        role_ids: Sequence[int] | None = None,
     ) -> bool:
+        body: dict[str, Any] = {"access_token": access_token}
+        if role_ids:
+            body["roles"] = [str(rid) for rid in role_ids]
         status, payload = await self._request(
             "PUT",
             f"/guilds/{guild_id}/members/{user_id}",
             bucket=f"guild:{guild_id}:join",
             headers={"Authorization": f"Bot {bot_token}"},
-            json={"access_token": access_token},
+            json=body,
             stop=stop,
             before_request=before_request,
         )

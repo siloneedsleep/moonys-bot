@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Sequence
-from time import monotonic
 from typing import TYPE_CHECKING
 
 import discord
@@ -47,6 +46,7 @@ from bot.utils.discord_io import (
     safe_guild_channels,
 )
 from bot.utils.embed_factory import EmbedFactory, Tone
+from bot.utils.guild_guard import build_migrate_notice_payload
 from bot.utils.security_helpers import (
     assignable,
     can_assign_security_member_role,
@@ -55,6 +55,7 @@ from bot.utils.security_helpers import (
     system_bot_ids,
     trusted_owner_ids,
 )
+from bot.web.discord_oauth import RestoreStopped, wait_with_stop
 from bot.web.oauth_server import OAuthError
 
 if TYPE_CHECKING:
@@ -90,6 +91,8 @@ LOG_TOPIC = "Nhật ký xác minh thành viên do Moonys Security quản lý."
 START_REASON = "Moonys Security: kích hoạt xác minh"
 WHITELIST_SYNC_REASON = "Moonys Security: đồng bộ danh sách miễn trừ khóa"
 ROLE_REASON = "Moonys Security: thành viên chưa xác minh"
+PULL_PACE_SECONDS = 1.1
+PULL_PROGRESS_INTERVAL = 5
 PIN_MESSAGES = 1 << 51  # Discord's flag predates its discord.py 2.7 binding.
 COMMON_LOG_CHANNEL_NAMES: tuple[str, ...] = (
     "nhật-ký-bảo-mật",
@@ -927,67 +930,115 @@ class SecurityVerify(commands.Cog):
 
     @is_guild_owner()
     @app_commands.command(
-        name="pull", description="Khôi phục thành viên đã cấp phép vào máy chủ"
+        name="pull",
+        description="Kéo toàn bộ thành viên đã xác minh từ DB sang máy chủ mới kèm tự động cấp role.",
     )
     @app_commands.guild_only()
-    @app_commands.describe(limit="Số tài khoản tối đa cần khôi phục")
+    @app_commands.describe(
+        role="Role tự động cấp ngay khi vào server mới (mặc định dùng Member Role đã cấu hình)",
+        limit="Giới hạn số lượng thành viên kéo trong lượt này (bỏ trống = kéo toàn bộ)",
+    )
     async def pull(
         self,
         interaction: discord.Interaction,
+        role: discord.Role | None = None,
         limit: app_commands.Range[int, 1] | None = None,
     ) -> None:
         guild = guild_of(interaction)
         lock = self.bot.locks.for_key(("security_pull", guild.id))
         if lock.locked():
-            raise Problem("Đang có một lượt khôi phục thành viên cho máy chủ này.")
+            raise Problem("Đang có một lượt kéo thành viên cho máy chủ này.")
         async with lock:
             await acknowledge(interaction, private=True)
             config = await self.bot.db.config(guild.id)
-            if not config.security_initialized or not config.security_verify_channel_id:
-                raise Problem("Hãy hoàn tất kích hoạt `/start` trước khi chạy `/pull`.")
-            role = await self.member_role(guild, config.security_member_role_id)
-            if guild.me is None or not guild.me.guild_permissions.create_instant_invite:
+            me = guild.me
+            if me is None or not me.guild_permissions.create_instant_invite:
                 raise Problem(
-                    "Moonys Security cần quyền Tạo lời mời để khôi phục thành viên."
+                    "Moonys Security cần quyền Tạo lời mời (Create Instant Invite) để kéo thành viên."
                 )
-            active_members = {
-                member.id
-                for member in await members(guild)
-                if role in member.roles or member.pending
-            }
-            candidates = await self.bot.db.list_verified_members(
-                destination_guild_id=guild.id,
-                limit=limit + len(active_members) if limit is not None else None,
+
+            target_role: discord.Role | None = None
+            if role is not None:
+                if (
+                    role.is_default()
+                    or role.managed
+                    or not role.is_assignable()
+                    or role >= me.top_role
+                ):
+                    raise Problem(
+                        "Role đã chọn không hợp lệ (không chọn `@everyone`, role bot, hoặc role cao hơn/bằng Moonys Security)."
+                    )
+                if not me.guild_permissions.manage_roles:
+                    raise Problem(
+                        "Moonys Security cần quyền Quản lý Vai trò (Manage Roles) để cấp role tự động khi kéo thành viên."
+                    )
+                target_role = role
+            elif config.security_member_role_id:
+                configured = guild.get_role(config.security_member_role_id)
+                if (
+                    configured is not None
+                    and not configured.is_default()
+                    and not configured.managed
+                    and configured.is_assignable()
+                    and configured < me.top_role
+                    and me.guild_permissions.manage_roles
+                ):
+                    target_role = configured
+
+            existing_ids = {member.id for member in await members(guild)}
+            candidates = await self.bot.db.list_verified_members()
+            already_in_initial = sum(
+                1 for record in candidates if record.user_id in existing_ids
             )
-            records = [
-                record for record in candidates if record.user_id not in active_members
-            ][:limit]
-            if not records:
+            pending = [
+                record for record in candidates if record.user_id not in existing_ids
+            ]
+            if limit is not None:
+                pending = pending[:limit]
+            if not pending:
                 await respond(
                     interaction,
-                    "Khôi phục thành viên",
-                    "Các tài khoản đã cấp phép đều đã có vai trò Member, hoặc chưa có tài khoản nào đủ điều kiện.",
+                    "Kéo thành viên sang nhà mới",
+                    (
+                        "Không còn thành viên đã xác minh nào cần kéo vào máy chủ này.\n"
+                        f"• ⏭️ **Đã có sẵn trong server:** **{already_in_initial}** tài khoản"
+                    ),
                     private=True,
                     lang="vi",
                 )
                 return
             await self.restore_with_progress(
-                interaction, guild, role, records, config.security_log_channel_id
+                interaction,
+                guild,
+                target_role,
+                pending,
+                config.security_log_channel_id,
+                already_in_initial=already_in_initial,
             )
 
     async def restore_with_progress(
         self,
         interaction: discord.Interaction,
         guild: discord.Guild,
-        role: discord.Role,
+        role: discord.Role | None,
         records: list[VerifiedMemberToken],
         log_channel_id: int | None,
+        *,
+        already_in_initial: int = 0,
     ) -> None:
         view = PullView(self, interaction.user.id)
         total = len(records)
-        completed = skipped = failed = 0
-        status = EmbedFactory.build(
-            "Đang khôi phục thành viên", f"Đã xử lý **0/{total}** tài khoản."
+        pulled_count = 0
+        already_in_count = already_in_initial
+        failed_count = 0
+        processed = 0
+        status = self.pull_status(
+            total=total,
+            pulled=pulled_count,
+            already_in=already_in_count,
+            failed=failed_count,
+            remaining=total,
+            role=role,
         )
         channel = guild.get_channel(log_channel_id or 0)
         actor = guild.get_member(interaction.user.id)
@@ -1002,7 +1053,8 @@ class SecurityVerify(commands.Cog):
         if isinstance(destination, discord.abc.Messageable):
             try:
                 progress = await api(
-                    "Đăng tiến độ khôi phục", destination.send(embed=status, view=view)
+                    "Đăng tiến độ kéo thành viên",
+                    destination.send(embed=status, view=view),
                 )
             except Problem as exc:
                 log.info("Moonys Security progress channel guild=%s: %s", guild.id, exc)
@@ -1011,59 +1063,84 @@ class SecurityVerify(commands.Cog):
                 "Gửi liên kết tiến độ",
                 interaction.edit_original_response(
                     embed=EmbedFactory.build(
-                        "Đang khôi phục thành viên",
-                        f"[Xem tiến độ và dừng lượt khôi phục]({progress.jump_url}).",
+                        "Đang kéo thành viên sang nhà mới",
+                        f"[Xem bảng tiến độ trực tiếp và dừng kéo mem]({progress.jump_url}).",
                     ),
                 ),
             )
         else:
             progress = await api(
-                "Đăng tiến độ khôi phục",
+                "Đăng tiến độ kéo thành viên",
                 interaction.edit_original_response(embed=status, view=view),
             )
-        updated_at = monotonic()
         try:
-            for record in records:
+            for index, record in enumerate(records):
                 if view.stopped.is_set():
                     break
+                if index > 0:
+                    try:
+                        await wait_with_stop(PULL_PACE_SECONDS, view.stopped)
+                    except RestoreStopped:
+                        break
                 try:
                     restored = await self.bot.oauth.restore_member(
-                        guild, record, role, stop=view.stopped
+                        guild,
+                        record,
+                        role,
+                        stop=view.stopped,
+                        cross_server=True,
                     )
                 except OAuthError as exc:
-                    failed += 1
+                    failed_count += 1
                     log.warning(
-                        "Moonys Security restore failed guild=%s user=%s: %s",
+                        "Moonys Security pull failed guild=%s user=%s: %s",
                         guild.id,
                         record.user_id,
                         exc,
                     )
                 else:
                     if restored:
-                        completed += 1
+                        pulled_count += 1
                     elif not view.stopped.is_set():
-                        skipped += 1
-                if monotonic() - updated_at >= 2:
-                    updated_at = monotonic()
+                        already_in_count += 1
+                processed += 1
+                remaining = max(0, total - processed)
+                if processed % PULL_PROGRESS_INTERVAL == 0 and remaining > 0:
                     await attempt(
-                        "Cập nhật tiến độ khôi phục",
+                        "Cập nhật tiến độ kéo thành viên",
                         progress.edit(
-                            embed=self.pull_status(total, completed, skipped, failed),
+                            embed=self.pull_status(
+                                total=total,
+                                pulled=pulled_count,
+                                already_in=already_in_count,
+                                failed=failed_count,
+                                remaining=remaining,
+                                role=role,
+                            ),
                         ),
                     )
         finally:
             view.stop()
+            remaining = max(0, total - processed)
             heading = (
-                "Đã dừng khôi phục thành viên"
+                "🛑 Đã dừng lượt kéo thành viên"
                 if view.stopped.is_set()
-                else "Đã xử lý lượt khôi phục"
+                else "✅ Hoàn tất kéo thành viên sang nhà mới"
             )
-            if completed + skipped + failed < total and not view.stopped.is_set():
-                heading = "Lượt khôi phục bị gián đoạn"
+            if remaining > 0 and not view.stopped.is_set():
+                heading = "⚠️ Lượt kéo thành viên bị gián đoạn"
             await attempt(
-                "Chốt tiến độ khôi phục",
+                "Chốt tiến độ kéo thành viên",
                 progress.edit(
-                    embed=self.pull_status(total, completed, skipped, failed, heading),
+                    embed=self.pull_status(
+                        total=total,
+                        pulled=pulled_count,
+                        already_in=already_in_count,
+                        failed=failed_count,
+                        remaining=remaining,
+                        heading=heading,
+                        role=role,
+                    ),
                     view=None,
                 ),
             )
@@ -1071,16 +1148,67 @@ class SecurityVerify(commands.Cog):
     @staticmethod
     def pull_status(
         total: int,
-        completed: int,
-        skipped: int,
+        pulled: int,
+        already_in: int,
         failed: int,
-        heading: str = "Đang khôi phục thành viên",
+        remaining: int | None = None,
+        heading: str = "🚀 Đang kéo thành viên sang nhà mới",
+        role: discord.Role | None = None,
     ) -> discord.Embed:
+        rem = remaining if remaining is not None else max(0, total - (pulled + failed))
+        role_line = (
+            f"\n• 🏷️ **Role tự động cấp:** {role.mention}" if role is not None else ""
+        )
         return EmbedFactory.build(
             heading,
-            f"Đã xử lý **{completed + skipped + failed}/{total}** tài khoản.\n"
-            f"Khôi phục **{completed}** · Bỏ qua **{skipped}** · Lỗi **{failed}**",
-            Tone.WARN if failed else Tone.BRAND,
+            (
+                f"• ✅ **Đã chuyển sang nhà mới:** **{pulled}**\n"
+                f"• ⏭️ **Đã có sẵn trong server:** **{already_in}**\n"
+                f"• ❌ **Token hết hạn / User chặn:** **{failed}**\n"
+                f"• ⏳ **Còn lại trong hàng đợi:** **{rem}**"
+                f"{role_line}"
+            ),
+            Tone.WARN if failed else Tone.SUCCESS if rem == 0 else Tone.BRAND,
+        )
+
+    @is_guild_owner()
+    @app_commands.command(
+        name="migrate-notice",
+        description="Đăng thông báo chuyển sang Server Moonys mới kèm nút tham gia 1-click.",
+    )
+    @app_commands.guild_only()
+    @app_commands.describe(
+        new_invite_url="Link mời Discord của Server Moonys mới (VD: https://discord.gg/...)",
+        channel="Kênh đăng thông báo (bỏ trống sẽ đăng tại kênh hiện tại)",
+    )
+    async def migrate_notice(
+        self,
+        interaction: discord.Interaction,
+        new_invite_url: str,
+        channel: discord.TextChannel | None = None,
+    ) -> None:
+        guild = guild_of(interaction)
+        target = channel or interaction.channel
+        if not isinstance(target, (discord.TextChannel, discord.Thread)):
+            raise Problem(
+                "Hãy chọn một kênh văn bản hợp lệ để đăng thông báo chuyển nhà."
+            )
+        _, embed, view = build_migrate_notice_payload(guild, new_invite_url, lang="vi")
+        sent = await api(
+            "Đăng thông báo chuyển nhà",
+            target.send(
+                embed=embed,
+                view=view,
+                allowed_mentions=discord.AllowedMentions.none(),
+            ),
+        )
+        await respond(
+            interaction,
+            "✅ Đã đăng Thông Báo Chuyển Nhà",
+            f"Thông báo đã được gửi tại {target.mention} ([Xem tin nhắn]({sent.jump_url})).",
+            Tone.SUCCESS,
+            private=True,
+            lang="vi",
         )
 
     @is_guild_owner()

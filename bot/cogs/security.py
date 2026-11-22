@@ -42,7 +42,10 @@ from bot.utils.checks import (
 )
 from bot.utils.discord_io import Problem, acknowledge, api, attempt, log_event, respond
 from bot.utils.embed_factory import EmbedFactory, Tone
-from bot.utils.guild_guard import handle_primary_guild_join
+from bot.utils.guild_guard import (
+    build_migrate_notice_payload,
+    handle_primary_guild_join,
+)
 from bot.utils.i18n import DEFAULT_LANGUAGE, guild_lang, t
 from bot.utils.security_helpers import (
     DANGEROUS_PERMISSIONS,
@@ -2030,6 +2033,49 @@ class Security(MoonCog):
                 count=len(offending),
                 action_status=action_status,
             ),
+        )
+
+    @hybrid(name="migrate-notice", aliases=["migratenotice", "chuyennha"])
+    @app_commands.default_permissions(administrator=True)
+    @is_guild_owner()
+    @app_commands.describe(
+        new_invite_url="Link mời Discord của Server Moonys mới (VD: https://discord.gg/...)",
+        channel="Kênh đăng thông báo (bỏ trống sẽ đăng tại kênh hiện tại)",
+    )
+    async def migrate_notice(
+        self,
+        ctx: commands.Context[Any],
+        new_invite_url: str,
+        channel: discord.TextChannel | None = None,
+    ) -> None:
+        """Đăng thông báo chuyển sang Server Moonys mới kèm nút tham gia 1-click."""
+        guild = guild_of(ctx)
+        await require_guild_owner(self.bot, guild, ctx.author)
+        lang = await guild_lang(self.bot, guild.id)
+        target = channel or ctx.channel
+        if not isinstance(target, (discord.TextChannel, discord.Thread)):
+            raise Problem.from_key("migrate.err.channel_type")
+        _, embed, view = build_migrate_notice_payload(guild, new_invite_url, lang=lang)
+        sent = await api(
+            "Đăng thông báo chuyển nhà",
+            target.send(
+                embed=embed,
+                view=view,
+                allowed_mentions=discord.AllowedMentions.none(),
+            ),
+        )
+        await respond(
+            ctx,
+            t(lang, "migrate.sent_title"),
+            t(
+                lang,
+                "migrate.sent_body",
+                channel=target.mention,
+                url=sent.jump_url,
+            ),
+            Tone.SUCCESS,
+            private=True,
+            lang=lang,
         )
 
 

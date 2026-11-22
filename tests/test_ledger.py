@@ -18,11 +18,13 @@ from bot.database.adapter import (
 )
 from bot.database.models import (
     AutoResponderRule,
+    BirthdayConfig,
     CoupleData,
     GiveawayData,
     GiveawayTemplateConfig,
     GuildConfig,
     ServerBackupSnapshot,
+    UserBirthday,
     UserEconomy,
 )
 from bot.services.ledger import Ledger
@@ -561,3 +563,85 @@ class LedgerTests(unittest.IsolatedAsyncioTestCase):
 
         updated = await self.repo.config(98)
         self.assertEqual(updated.security_exempt_channel_ids, [300, 205, 400])
+
+    async def test_birthday_config_and_user_birthday_persistence_and_due_roles(
+        self,
+    ) -> None:
+        custom_bd = BirthdayConfig(
+            enabled=True,
+            channel_id=501,
+            birthday_role_id=601,
+            reward_mooncoin=7500,
+            timezone="Asia/Ho_Chi_Minh",
+            announce_hour=8,
+            ping_everyone=True,
+            outside_text="🎂 Happy Birthday {user}!",
+            embed_title="🎉 Chúc mừng {username}!",
+            embed_description="Chúc mừng tại {server} {age_text} +{reward}",
+            embed_color="#FFD1DC",
+            embed_banner_url="https://cdn.example.com/bday.gif",
+        )
+        await self.repo.configure(99, birthday=custom_bd)
+
+        b1 = UserBirthday(
+            guild_id=99,
+            id=1001,
+            day=29,
+            month=2,
+            year=2000,
+            last_celebrated_year=None,
+            active_birthday_role_until=1_800_000_500,
+        )
+        b2 = UserBirthday(
+            guild_id=99,
+            id=1002,
+            day=15,
+            month=8,
+            year=None,
+            last_celebrated_year=2025,
+            active_birthday_role_until=1_800_090_000,
+        )
+        await self.repo.save_user_birthday(b1)
+        await self.repo.save_user_birthday(b2)
+
+        await self.repo.close()
+        self.repo = await open_repository(self.settings)
+
+        loaded_cfg = await self.repo.config(99)
+        self.assertIsInstance(loaded_cfg.birthday, BirthdayConfig)
+        self.assertEqual(loaded_cfg.birthday, custom_bd)
+
+        coerced = GuildConfig(
+            100,
+            birthday={  # type: ignore[arg-type]
+                "reward_mooncoin": -50,
+                "announce_hour": 99,
+                "unknown_future_key": "ignored",
+            },
+        )
+        self.assertEqual(coerced.birthday.reward_mooncoin, 0)
+        self.assertEqual(coerced.birthday.announce_hour, 23)
+
+        loaded_b1 = await self.repo.user_birthday(99, 1001)
+        self.assertEqual(loaded_b1, b1)
+        self.assertEqual(loaded_b1.user_id, 1001)
+
+        guild_rows = await self.repo.list_guild_birthdays(99)
+        self.assertEqual({r.user_id for r in guild_rows}, {1001, 1002})
+
+        due_early = await self.repo.due_birthday_roles(1_800_001_000)
+        self.assertEqual([r.user_id for r in due_early], [1001])
+
+        claimed = await self.repo.claim_birthday_celebration(99, 1001, 2026)
+        self.assertIsNotNone(claimed)
+        self.assertEqual(claimed.last_celebrated_year, 2026)
+        # Idempotent: claiming same calendar year again returns None
+        self.assertIsNone(await self.repo.claim_birthday_celebration(99, 1001, 2026))
+        # Next year succeeds
+        claimed_next = await self.repo.claim_birthday_celebration(99, 1001, 2027)
+        self.assertIsNotNone(claimed_next)
+        self.assertEqual(claimed_next.last_celebrated_year, 2027)
+
+        self.assertTrue(await self.repo.delete_user_birthday(99, 1002))
+        self.assertFalse(await self.repo.delete_user_birthday(99, 1002))
+        self.assertIsNone(await self.repo.user_birthday(99, 1002))

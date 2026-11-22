@@ -142,7 +142,7 @@ CORE_CATEGORIES: tuple[CategorySpec, ...] = (
         key="utility",
         label_key="help.cat.utility.label",
         desc_key="help.cat.utility.desc",
-        cogs=("Utility",),
+        cogs=("Utility", "Birthday", "EmojiStealer"),
         tone=Tone.BRAND,
     ),
     CategorySpec(

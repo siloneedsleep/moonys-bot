@@ -6,7 +6,9 @@ from urllib.parse import urlsplit
 from dotenv import load_dotenv
 
 DEFAULT_PREFIX = "m!"
-DEFAULT_TARGET_GUILD_ID = 1516046884609720350
+ALLOWED_GUILD_ID = 1363104385135153192
+DEFAULT_TARGET_GUILD_ID = ALLOWED_GUILD_ID
+ALLOWED_GUILD_IDS: frozenset[int] = frozenset({ALLOWED_GUILD_ID})
 DEFAULT_SECURITY_REDIRECT_URI = "https://moonys.siloneedsleep.xyz/callback"
 
 
@@ -35,7 +37,11 @@ class Settings:
 
     @property
     def target_guild_id(self) -> int:
-        return int(self.dev_guild or DEFAULT_TARGET_GUILD_ID)
+        return ALLOWED_GUILD_ID
+
+    @property
+    def allowed_guild_ids(self) -> frozenset[int]:
+        return ALLOWED_GUILD_IDS
 
     @classmethod
     def load(cls) -> "Settings":

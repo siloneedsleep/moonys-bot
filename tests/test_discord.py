@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Self
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
@@ -163,13 +163,15 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_command_inventory_and_setup_payloads(self) -> None:
-        self.assertEqual(len(self.bot.cogs), 15)
-        self.assertEqual(len(self.bot.tree.get_commands()), 55)
+        self.assertEqual(len(self.bot.cogs), 17)
+        self.assertEqual(len(self.bot.tree.get_commands()), 65)
         self.assertIsNone(self.bot.help_command)
         self.assertIn("bot.cogs.help", self.bot.extensions)
         self.assertIn("bot.cogs.admin", self.bot.extensions)
         self.assertIn("bot.cogs.owner", self.bot.extensions)
         self.assertIn("bot.cogs.utility", self.bot.extensions)
+        self.assertIn("bot.cogs.birthday", self.bot.extensions)
+        self.assertIn("bot.cogs.emoji_stealer", self.bot.extensions)
         self.assertIn("bot.cogs.greeter", self.bot.extensions)
         self.assertIn("bot.cogs.moderation", self.bot.extensions)
         self.assertIn("bot.cogs.voice_stay", self.bot.extensions)
@@ -200,6 +202,11 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             "autores",
             "backup",
             "ban",
+            "birthday",
+            "birthday-config",
+            "birthday-list",
+            "birthday-remove",
+            "birthday-set",
             "clearwarns",
             "restore",
             "roiroom",
@@ -212,13 +219,18 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             "invite-security",
             "kick",
             "language",
+            "migrate-notice",
             "mute",
             "purge",
             "say",
             "security",
             "serverinfo",
             "setbal",
+            "steal",
+            "steal-sticker",
             "sync",
+            "teleport",
+            "tpall",
             "treoroom",
             "unban",
             "unmute",
@@ -3514,17 +3526,17 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         bot_owner.guild = guild
         bot_owner.guild_permissions = discord.Permissions.none()
 
-        # 1. Default target guild is 1516046884609720350 and in-memory tree stays intact
-        self.assertEqual(DEFAULT_TARGET_GUILD_ID, 1516046884609720350)
-        self.assertEqual(self.bot.settings.target_guild_id, 1516046884609720350)
-        self.assertEqual(len(self.bot.tree.get_commands()), 55)
+        # 1. Default target guild is 1363104385135153192 and in-memory tree stays intact
+        self.assertEqual(DEFAULT_TARGET_GUILD_ID, 1363104385135153192)
+        self.assertEqual(self.bot.settings.target_guild_id, 1363104385135153192)
+        self.assertEqual(len(self.bot.tree.get_commands()), 65)
         self.assertEqual(
             len(
                 self.bot.tree.get_commands(
                     guild=discord.Object(id=DEFAULT_TARGET_GUILD_ID)
                 )
             ),
-            55,
+            65,
         )
 
         # 2. sync_target_guild copies global -> guild, syncs guild, clears global via HTTP without wiping self.tree
@@ -3541,14 +3553,14 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             ) as mock_clear_global,
         ):
             target_id, synced = await self.bot.sync_target_guild()
-            self.assertEqual(target_id, 1516046884609720350)
-            self.assertEqual(len(synced), 55)
+            self.assertEqual(target_id, 1363104385135153192)
+            self.assertEqual(len(synced), 65)
             mock_sync.assert_awaited_once_with(
-                guild=discord.Object(id=1516046884609720350)
+                guild=discord.Object(id=1363104385135153192)
             )
             mock_clear_global.assert_awaited_once_with(999888777, [])
             # In-memory global command tree MUST NOT be wiped
-            self.assertEqual(len(self.bot.tree.get_commands()), 55)
+            self.assertEqual(len(self.bot.tree.get_commands()), 65)
 
         # 3. /sync & !sync reject regular members and Guild Owners (Owner BOT only)
         def _make_ctx(author: discord.Member) -> MagicMock:
@@ -3565,7 +3577,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
                 await owner_cog.sync.callback(owner_cog, _make_ctx(denied))
             self.assertEqual(err.exception.rank, "Owner BOT")
 
-        # 4. Owner BOT runs /sync -> syncs guild 1516046884609720350, clears global via HTTP, replies with Vietnamese Embed
+        # 4. Owner BOT runs /sync -> syncs guild 1363104385135153192, clears global via HTTP, replies with Vietnamese Embed
         with (
             patch.object(Moonys, "application_id", property(lambda _: 999888777)),
             patch.object(
@@ -3578,14 +3590,14 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             ok_ctx = _make_ctx(bot_owner)
             await owner_cog.sync.callback(owner_cog, ok_ctx)
             mock_sync.assert_awaited_once_with(
-                guild=discord.Object(id=1516046884609720350)
+                guild=discord.Object(id=1363104385135153192)
             )
             mock_clear_global.assert_awaited_once_with(999888777, [])
             embed = ok_ctx.send.await_args.kwargs["embed"]
             self.assertIn("Đã đồng bộ lệnh Slash thành công", embed.title)
-            self.assertIn("55", embed.description)
-            self.assertIn("1516046884609720350", embed.description)
-            self.assertEqual(len(self.bot.tree.get_commands()), 55)
+            self.assertIn("65", embed.description)
+            self.assertIn("1363104385135153192", embed.description)
+            self.assertEqual(len(self.bot.tree.get_commands()), 65)
 
         # 5. /help displays sync under [Owner BOT] only for Owner BOT
         self.assertNotIn("sync", await help_cog._visible_commands(guild_owner))
@@ -6530,3 +6542,1342 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             "Đang Hoạt Động",
             present_ctx.send.await_args.kwargs["embed"].title,
         )
+
+    async def test_birthday_commands_scheduler_leap_year_role_cleanup_and_v2_config(
+        self,
+    ) -> None:
+        from dataclasses import replace as dc_replace
+
+        from bot.database.models import UserBirthday
+        from bot.main import _prefix_variants
+        from bot.ui.birthday_v2 import (
+            BirthdayActionButton,
+            BirthdayChannelSelect,
+            BirthdayConfigView,
+            BirthdayMessageModal,
+            BirthdayRewardScheduleModal,
+            BirthdayRoleSelect,
+        )
+        from bot.utils.birthday_helper import (
+            build_birthday_celebration_payload,
+            zodiac_sign,
+        )
+
+        guild = self.guild
+        birthday_cog = self.bot.get_cog("Birthday")
+        self.assertIsNotNone(birthday_cog)
+        help_cog = self.bot.get_cog("Help")
+        guild_owner = guild.get_member(99)
+        member_a = guild.get_member(41)
+        member_b = guild.get_member(42)
+        bot_member = guild.get_member(500)
+        bday_role = guild.get_role(103)
+        announce_channel = guild.get_channel(201)
+
+        # 1. Verify hybrid aliases and compact 'm' prefix resolution
+        self.assertIn("m", _prefix_variants("m!"))
+        for alias, expected_name in (
+            ("bd", "birthday"),
+            ("checkbd", "birthday"),
+            ("bdset", "birthday-set"),
+            ("setbirthday", "birthday-set"),
+            ("sinhnhat", "birthday-set"),
+            ("bdlist", "birthday-list"),
+            ("upcomingbd", "birthday-list"),
+            ("bdremove", "birthday-remove"),
+            ("delbd", "birthday-remove"),
+            ("bdconfig", "birthday-config"),
+            ("cfgbirthday", "birthday-config"),
+        ):
+            cmd = self.bot.get_command(alias)
+            self.assertIsNotNone(cmd, f"Missing alias {alias}")
+            self.assertEqual(cmd.name, expected_name)
+
+        # Controllable UTC clock (starts 2025-02-28 01:59 UTC = 2025-02-28 08:59 UTC+7)
+        now_box = [datetime(2025, 2, 28, 1, 59, 0, tzinfo=UTC)]
+        birthday_cog.clock = lambda: now_box[0]
+
+        def _make_ctx(user: discord.Member, *, slash: bool = False) -> MagicMock:
+            ctx = MagicMock(spec=commands.Context)
+            ctx.bot = self.bot
+            ctx.guild = guild
+            ctx.author = user
+            ctx.send = AsyncMock(return_value=MagicMock(edit=AsyncMock()))
+            if slash:
+                inter = MagicMock(spec=discord.Interaction)
+                inter.client = self.bot
+                inter.guild = guild
+                inter.user = user
+                inter.response.is_done.return_value = False
+                inter.response.defer = AsyncMock()
+                inter.edit_original_response = AsyncMock(
+                    return_value=MagicMock(edit=AsyncMock())
+                )
+                ctx.interaction = inter
+            else:
+                ctx.interaction = None
+            return ctx
+
+        def _make_inter(user: discord.Member) -> MagicMock:
+            inter = MagicMock(spec=discord.Interaction)
+            inter.client = self.bot
+            inter.guild = guild
+            inter.user = user
+            inter.response.is_done.return_value = False
+            inter.response.edit_message = AsyncMock()
+            inter.response.send_modal = AsyncMock()
+            inter.edit_original_response = AsyncMock()
+            return inter
+
+        # 2. /birthday-config Components V2 panel: owner-only, selects, modals, toggle, test (no coin)
+        with self.assertRaises(RankDenied):
+            await birthday_cog.birthday_config.callback(
+                birthday_cog, _make_ctx(member_a, slash=True)
+            )
+
+        cfg_ctx = _make_ctx(guild_owner, slash=True)
+        await birthday_cog.birthday_config.callback(birthday_cog, cfg_ctx)
+        panel = cfg_ctx.interaction.edit_original_response.await_args.kwargs["view"]
+        self.assertIsInstance(panel, BirthdayConfigView)
+        self.assertLessEqual(len(list(panel.walk_children())), 40)
+        self.assertEqual(
+            panel.to_components()[0]["type"], discord.ComponentType.container.value
+        )
+
+        # Reject @everyone as birthday role, accept assignable role 103
+        with self.assertRaises(Problem):
+            await panel.set_role(_make_inter(guild_owner), guild.default_role)
+        role_inter = _make_inter(guild_owner)
+        await panel.set_role(role_inter, bday_role)
+        panel = role_inter.response.edit_message.await_args.kwargs["view"]
+        self.assertEqual(
+            (await self.bot.db.config(guild.id)).birthday.birthday_role_id, 103
+        )
+
+        # Select announcement channel 201
+        ch_inter = _make_inter(guild_owner)
+        await panel.set_channel(ch_inter, announce_channel.id)
+        panel = ch_inter.response.edit_message.await_args.kwargs["view"]
+        self.assertEqual((await self.bot.db.config(guild.id)).birthday.channel_id, 201)
+
+        # Verify ChannelSelect & RoleSelect items exist inside Container
+        self.assertTrue(
+            any(isinstance(c, BirthdayChannelSelect) for c in panel.walk_children())
+        )
+        self.assertTrue(
+            any(isinstance(c, BirthdayRoleSelect) for c in panel.walk_children())
+        )
+
+        def _panel_btn(
+            current_panel: BirthdayConfigView, action: str
+        ) -> BirthdayActionButton:
+            for item in current_panel.walk_children():
+                if isinstance(item, BirthdayActionButton) and item.action == action:
+                    return item
+            raise AssertionError(f"Missing BirthdayActionButton({action})")
+
+        # Toggle enabled off -> on
+        tog_inter = _make_inter(guild_owner)
+        await _panel_btn(panel, "toggle").callback(tog_inter)
+        panel = tog_inter.response.edit_message.await_args.kwargs["view"]
+        self.assertFalse((await self.bot.db.config(guild.id)).birthday.enabled)
+        tog_inter2 = _make_inter(guild_owner)
+        await _panel_btn(panel, "toggle").callback(tog_inter2)
+        panel = tog_inter2.response.edit_message.await_args.kwargs["view"]
+        self.assertTrue((await self.bot.db.config(guild.id)).birthday.enabled)
+
+        # Open & submit Reward/Schedule Modal (reward=6500, hour=9, ping=no)
+        rm_inter = _make_inter(guild_owner)
+        await _panel_btn(panel, "reward").callback(rm_inter)
+        rm_modal = rm_inter.response.send_modal.await_args.args[0]
+        self.assertIsInstance(rm_modal, BirthdayRewardScheduleModal)
+
+        rm_modal.reward_input._value = "6500"
+        rm_modal.hour_input._value = "25"
+        rm_modal.ping_input._value = "no"
+        with self.assertRaises(Problem):
+            await rm_modal.on_submit(_make_inter(guild_owner))
+
+        rm_modal.hour_input._value = "9"
+        rm_modal.ping_input._value = "maybe"
+        with self.assertRaises(Problem):
+            await rm_modal.on_submit(_make_inter(guild_owner))
+
+        rm_modal.ping_input._value = "no"
+        rm_submit_inter = _make_inter(guild_owner)
+        await rm_modal.on_submit(rm_submit_inter)
+        panel = rm_submit_inter.response.edit_message.await_args.kwargs["view"]
+        bd_cfg = (await self.bot.db.config(guild.id)).birthday
+        self.assertEqual(bd_cfg.reward_mooncoin, 6500)
+        self.assertEqual(bd_cfg.announce_hour, 9)
+        self.assertFalse(bd_cfg.ping_everyone)
+
+        # Open & submit Message/Banner Modal
+        mm_inter = _make_inter(guild_owner)
+        await _panel_btn(panel, "message").callback(mm_inter)
+        mm_modal = mm_inter.response.send_modal.await_args.args[0]
+        self.assertIsInstance(mm_modal, BirthdayMessageModal)
+        mm_modal.outside_input._value = "🎂 CMSN {user} tại {server}!"
+        mm_modal.title_input._value = "🎉 HPBD {username}!"
+        mm_modal.desc_input._value = (
+            "Chúc {user} vui vẻ! {age_text}\nQuà: +{reward} MoonCoin"
+        )
+        mm_modal.color_input._value = "#FFB7C5"
+        mm_modal.banner_input._value = "https://cdn.example.com/party.gif"
+        mm_submit_inter = _make_inter(guild_owner)
+        await mm_modal.on_submit(mm_submit_inter)
+        panel = mm_submit_inter.response.edit_message.await_args.kwargs["view"]
+        bd_cfg = (await self.bot.db.config(guild.id)).birthday
+        self.assertEqual(bd_cfg.embed_banner_url, "https://cdn.example.com/party.gif")
+
+        # Test send button: posts preview embed to channel 201 WITHOUT crediting MoonCoin
+        owner_bal_before = (
+            await self.bot.db.get(UserEconomy, guild.id, guild_owner.id)
+        ).balance
+        test_inter = _make_inter(guild_owner)
+        fake_sent = MagicMock(jump_url="https://discord.com/channels/100/201/999")
+        with patch.object(
+            discord.TextChannel, "send", AsyncMock(return_value=fake_sent)
+        ) as test_send:
+            await _panel_btn(panel, "test").callback(test_inter)
+            test_send.assert_awaited_once()
+            sent_embed = test_send.await_args.kwargs["embed"]
+            self.assertIn("HPBD", sent_embed.title)
+            self.assertEqual(sent_embed.image.url, "https://cdn.example.com/party.gif")
+            self.assertIn("6,500", sent_embed.description)
+        panel = test_inter.response.edit_message.await_args.kwargs["view"]
+        owner_bal_after = (
+            await self.bot.db.get(UserEconomy, guild.id, guild_owner.id)
+        ).balance
+        self.assertEqual(owner_bal_before, owner_bal_after)
+
+        # Panel timeout disables controls
+        await panel.on_timeout()
+        self.assertTrue(
+            all(
+                c.disabled
+                for c in panel.walk_children()
+                if isinstance(
+                    c,
+                    (
+                        discord.ui.Button,
+                        discord.ui.ChannelSelect,
+                        discord.ui.RoleSelect,
+                    ),
+                )
+            )
+        )
+
+        # 3. /birthday-set validation & leap-year Feb 29 registration
+        with self.assertRaises(Problem):
+            await birthday_cog.birthday_set.callback(
+                birthday_cog, _make_ctx(member_a), 31, 2, None
+            )
+        with self.assertRaises(Problem):
+            await birthday_cog.birthday_set.callback(
+                birthday_cog, _make_ctx(member_a), 10, 5, 1940
+            )
+        with self.assertRaises(Problem):
+            await birthday_cog.birthday_set.callback(
+                birthday_cog, _make_ctx(member_a), 10, 5, 2023
+            )
+
+        # Member A registers leap-year birthday 29/02/2000 (turning 25 on 2025-02-28!)
+        set_a_ctx = _make_ctx(member_a)
+        await birthday_cog.birthday_set.callback(birthday_cog, set_a_ctx, 29, 2, 2000)
+        set_embed = set_a_ctx.send.await_args.kwargs["embed"]
+        self.assertIn("29/02/2000", set_embed.description)
+        self.assertIn("Song Ngư", set_embed.description)
+        self.assertIn("6,500", set_embed.description)
+        self.assertIn("<@&103>", set_embed.description)
+        self.assertIn("<t:", set_embed.description)
+
+        # Member B registers 15/03 without birth year
+        await birthday_cog.birthday_set.callback(
+            birthday_cog, _make_ctx(member_b), 15, 3, None
+        )
+
+        # 4. /birthday [user] lookup, zodiac, age & bot rejection
+        with self.assertRaises(Problem):
+            await birthday_cog.birthday_info.callback(
+                birthday_cog, _make_ctx(member_a), bot_member
+            )
+        info_ctx = _make_ctx(member_b)
+        await birthday_cog.birthday_info.callback(birthday_cog, info_ctx, member_a)
+        info_embed = info_ctx.send.await_args.kwargs["embed"]
+        self.assertIn("29/02/2000", info_embed.description)
+        self.assertIn("Song Ngư", info_embed.description)
+        self.assertIn("**25** tuổi", info_embed.description)
+        self.assertEqual(zodiac_sign(20, 1, "vi"), "♒ Bảo Bình")
+        self.assertEqual(zodiac_sign(20, 1, "en"), "♒ Aquarius")
+        ev_text, _, ev_allowed = build_birthday_celebration_payload(
+            guild,
+            member_a,
+            dc_replace(bd_cfg, ping_everyone=True),
+            age=25,
+            lang="vi",
+        )
+        self.assertTrue(ev_text.startswith("@everyone "))
+        self.assertTrue(ev_allowed.everyone)
+
+        # 5. /birthday-list caps at 10 sorted by nearest upcoming date
+        for extra_uid in range(501, 511):
+            await self.bot.db.save_user_birthday(
+                UserBirthday(guild_id=guild.id, id=extra_uid, day=1, month=12)
+            )
+        list_ctx = _make_ctx(member_a)
+        await birthday_cog.birthday_list.callback(birthday_cog, list_ctx)
+        list_embed = list_ctx.send.await_args.kwargs["embed"]
+        self.assertIn("10/12", list_embed.description)
+        # Member A (today = Feb 28 celebrating Feb 29) is ranked #1
+        first_line = list_embed.description.splitlines()[0]
+        self.assertIn(f"<@{member_a.id}>", first_line)
+        self.assertIn("Hôm nay", first_line)
+        # Remove extra dummy rows so scheduler test stays clean
+        for extra_uid in range(501, 511):
+            await self.bot.db.delete_user_birthday(guild.id, extra_uid)
+
+        # 6. Automated Scheduler: announce_hour gate, leap-year Feb 28 trigger, coin + role + embed + idempotency
+        with (
+            patch.object(Moonys, "guilds", property(lambda _: [guild])),
+            patch.object(self.bot, "get_guild", return_value=guild),
+            patch.object(discord.Member, "add_roles", AsyncMock()) as add_roles_mock,
+            patch.object(discord.TextChannel, "send", AsyncMock()) as chan_send_mock,
+        ):
+            # At 08:59 UTC+7 (< announce_hour=9), nothing triggers yet
+            self.assertEqual(await birthday_cog.process_birthdays(), 0)
+            add_roles_mock.assert_not_awaited()
+            chan_send_mock.assert_not_awaited()
+
+            # Advance to 2025-02-28 02:00 UTC = 09:00 UTC+7 -> triggers for Member A (Feb 29)!
+            now_box[0] = datetime(2025, 2, 28, 2, 0, 0, tzinfo=UTC)
+            self.assertEqual(await birthday_cog.process_birthdays(), 1)
+            add_roles_mock.assert_awaited_once()
+            self.assertEqual(add_roles_mock.await_args.args[0].id, 103)
+            chan_send_mock.assert_awaited_once()
+            sent_content = chan_send_mock.await_args.kwargs["content"]
+            sent_embed = chan_send_mock.await_args.kwargs["embed"]
+            sent_allowed = chan_send_mock.await_args.kwargs["allowed_mentions"]
+            self.assertIn(member_a.mention, sent_content)
+            self.assertNotIn("@everyone", sent_content)
+            self.assertFalse(sent_allowed.everyone)
+            self.assertIn("Chính thức tròn **25** tuổi", sent_embed.description)
+            self.assertIn("6,500", sent_embed.description)
+            self.assertEqual(sent_embed.image.url, "https://cdn.example.com/party.gif")
+
+            # Verify MoonCoin wallet credited & active_birthday_role_until set to +24h
+            wallet_a = await self.bot.db.get(UserEconomy, guild.id, member_a.id)
+            self.assertEqual(wallet_a.balance, 6500)
+            rec_a = await self.bot.db.user_birthday(guild.id, member_a.id)
+            self.assertEqual(rec_a.last_celebrated_year, 2025)
+            self.assertEqual(
+                rec_a.active_birthday_role_until,
+                int(now_box[0].timestamp()) + 86400,
+            )
+
+            # Second scheduler tick same year is strictly idempotent
+            self.assertEqual(await birthday_cog.process_birthdays(), 0)
+            self.assertEqual(
+                (await self.bot.db.get(UserEconomy, guild.id, member_a.id)).balance,
+                6500,
+            )
+
+            # Anti-farming: editing birthday after celebrating in 2025 preserves last_celebrated_year=2025
+            await birthday_cog.birthday_set.callback(
+                birthday_cog, _make_ctx(member_a), 1, 3, 2000
+            )
+            rec_after_edit = await self.bot.db.user_birthday(guild.id, member_a.id)
+            self.assertEqual(rec_after_edit.last_celebrated_year, 2025)
+            now_box[0] = datetime(2025, 3, 1, 2, 0, 0, tzinfo=UTC)
+            self.assertEqual(await birthday_cog.process_birthdays(), 0)
+
+        # 7. 24-Hour Birthday Role Expiry Cleanup (now_box[0] is +24h = 2025-03-01 02:00 UTC)
+        member_a._roles.add(103)
+        with (
+            patch.object(self.bot, "get_guild", return_value=guild),
+            patch.object(discord.Member, "remove_roles", AsyncMock()) as remove_mock,
+        ):
+            self.assertEqual(await birthday_cog.cleanup_expired_roles(), 1)
+            remove_mock.assert_awaited_once()
+            self.assertEqual(remove_mock.await_args.args[0].id, 103)
+            rec_cleaned = await self.bot.db.user_birthday(guild.id, member_a.id)
+            self.assertIsNone(rec_cleaned.active_birthday_role_until)
+
+        # 8. /birthday-remove deletes DB record & strips active birthday role
+        member_b._roles.add(103)
+        rm_b_ctx = _make_ctx(member_b)
+        with patch.object(discord.Member, "remove_roles", AsyncMock()) as rm_role_b:
+            await birthday_cog.birthday_remove.callback(birthday_cog, rm_b_ctx)
+            rm_role_b.assert_awaited_once()
+            self.assertEqual(rm_role_b.await_args.args[0].id, 103)
+        self.assertIsNone(await self.bot.db.user_birthday(guild.id, member_b.id))
+        self.assertIn("<@&103>", rm_b_ctx.send.await_args.kwargs["embed"].description)
+
+        # Removing again reports missing cleanly
+        rm_b_again = _make_ctx(member_b)
+        await birthday_cog.birthday_remove.callback(birthday_cog, rm_b_again)
+        self.assertIn(
+            "chưa đăng ký", rm_b_again.send.await_args.kwargs["embed"].description
+        )
+
+        # 9. /help visibility: regular members see user birthday commands only; Owner sees /birthday-config
+        reg_help_ctx = _make_ctx(member_a)
+        reg_help_ctx.channel = announce_channel
+        await help_cog.help_command.callback(help_cog, reg_help_ctx, None)
+        reg_view = reg_help_ctx.send.await_args.kwargs["view"]
+        reg_select = reg_view.children[0]
+        reg_select._values = ["utility"]
+        reg_inter = _make_inter(member_a)
+        reg_inter.message = reg_view.message
+        await reg_select.callback(reg_inter)
+        reg_util_embed = reg_inter.response.edit_message.await_args.kwargs["embed"]
+        for user_cmd in (
+            "birthday",
+            "birthday-set",
+            "birthday-list",
+            "birthday-remove",
+        ):
+            self.assertIn(f"`/{user_cmd}`", reg_util_embed.description)
+        self.assertNotIn("`/birthday-config`", reg_util_embed.description)
+
+        owner_help_ctx = _make_ctx(guild_owner)
+        owner_help_ctx.channel = announce_channel
+        await help_cog.help_command.callback(help_cog, owner_help_ctx, None)
+        owner_view = owner_help_ctx.send.await_args.kwargs["view"]
+        owner_select = owner_view.children[0]
+        owner_select._values = ["utility"]
+        owner_inter = _make_inter(guild_owner)
+        owner_inter.message = owner_view.message
+        await owner_select.callback(owner_inter)
+        owner_util_embed = owner_inter.response.edit_message.await_args.kwargs["embed"]
+        self.assertIn("`/birthday-config`", owner_util_embed.description)
+        self.assertIn("[Owner Server]", owner_util_embed.description)
+
+    async def test_emoji_and_sticker_stealer_commands_batch_reply_slots_and_help(
+        self,
+    ) -> None:
+        from bot.cogs.emoji_stealer import (
+            BATCH_STEAL_DELAY_SECONDS,
+            EMOJI_MAX_BYTES,
+            STICKER_MAX_BYTES,
+            detect_image_format,
+            download_bounded_asset,
+            parse_custom_emojis,
+            sanitize_emoji_name,
+            sanitize_sticker_name,
+        )
+
+        guild = self.guild
+        stealer = self.bot.get_cog("EmojiStealer")
+        self.assertIsNotNone(stealer)
+        help_cog = self.bot.get_cog("Help")
+        guild_owner = guild.get_member(99)
+        member_regular = guild.get_member(41)
+        channel = guild.get_channel(201)
+
+        png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+        gif_bytes = b"GIF89a" + b"\x00" * 64
+
+        # 1. Helper unit tests: name sanitization, emoji parsing, format detection & bounded download
+        self.assertEqual(sanitize_emoji_name("  My Cute-Emoji!!  "), "My_Cute_Emoji")
+        self.assertEqual(sanitize_emoji_name("!!!"), "moonys_emoji")
+        self.assertEqual(sanitize_emoji_name("a"), "moonys_emoji")
+        self.assertEqual(len(sanitize_emoji_name("x" * 50)), 32)
+        self.assertEqual(sanitize_sticker_name("✨✨"), "moonys_sticker")
+        self.assertEqual(len(sanitize_sticker_name("y" * 50)), 30)
+
+        parsed = parse_custom_emojis(
+            "<:pepe_hi:123456789012345678> <a:dance:223456789012345678> <:pepe_hi:123456789012345678>"
+        )
+        self.assertEqual(len(parsed), 2)
+        self.assertFalse(parsed[0].animated)
+        self.assertEqual(
+            parsed[0].url, "https://cdn.discordapp.com/emojis/123456789012345678.png"
+        )
+        self.assertTrue(parsed[1].animated)
+        self.assertEqual(
+            parsed[1].url, "https://cdn.discordapp.com/emojis/223456789012345678.gif"
+        )
+        self.assertEqual(detect_image_format(png_bytes), "png")
+        self.assertEqual(detect_image_format(gif_bytes), "gif")
+        self.assertIsNone(detect_image_format(b"<html>not an image</html>"))
+
+        # Bounded download rejects > 256 KB and non-image payloads
+        class _FakeResp:
+            def __init__(
+                self, status: int, body: bytes, headers: dict[str, str] | None = None
+            ) -> None:
+                self.status = status
+                self._body = body
+                self.headers = headers or {}
+                self.content = self
+
+            async def __aenter__(self) -> Self:
+                return self
+
+            async def __aexit__(self, *_: object) -> None:
+                return None
+
+            async def iter_chunked(self, size: int) -> AsyncIterator[bytes]:
+                for i in range(0, len(self._body), size):
+                    yield self._body[i : i + size]
+
+        fake_session = MagicMock()
+        fake_session.closed = False
+        fake_session.get = MagicMock(
+            return_value=_FakeResp(200, b"\x89PNG\r\n\x1a\n" + b"a" * EMOJI_MAX_BYTES)
+        )
+        with self.assertRaises(Problem) as too_big:
+            await download_bounded_asset(
+                fake_session,
+                "https://cdn.example.com/big.png",
+                max_bytes=EMOJI_MAX_BYTES,
+            )
+        self.assertEqual(too_big.exception.key, "steal.err.file_too_large")
+
+        fake_session.get = MagicMock(return_value=_FakeResp(200, b"<html>nope</html>"))
+        with self.assertRaises(Problem) as bad_img:
+            await download_bounded_asset(
+                fake_session, "https://cdn.example.com/x.png", max_bytes=EMOJI_MAX_BYTES
+            )
+        self.assertEqual(bad_img.exception.key, "steal.err.invalid_image")
+
+        # 2. Aliases & compact prefix checks
+        for alias, expected in (
+            ("steal", "steal"),
+            ("cuopemoji", "steal"),
+            ("addemoji", "steal"),
+            ("stealemoji", "steal"),
+            ("steal-sticker", "steal-sticker"),
+            ("stealsticker", "steal-sticker"),
+            ("cuopsticker", "steal-sticker"),
+            ("addsticker", "steal-sticker"),
+        ):
+            cmd = self.bot.get_command(alias)
+            self.assertIsNotNone(cmd, f"Missing alias {alias}")
+            self.assertEqual(cmd.name, expected)
+
+        def _make_ctx(
+            user: discord.Member,
+            *,
+            content: str = "",
+            attachments: list[Any] | None = None,
+            reference: Any = None,
+            slash: bool = False,
+        ) -> MagicMock:
+            ctx = MagicMock(spec=commands.Context)
+            ctx.bot = self.bot
+            ctx.guild = guild
+            ctx.author = user
+            ctx.channel = channel
+            ctx.send = AsyncMock(return_value=MagicMock(edit=AsyncMock()))
+            msg = MagicMock(spec=discord.Message)
+            msg.content = content
+            msg.attachments = attachments or []
+            msg.reference = reference
+            ctx.message = msg
+            if slash:
+                inter = MagicMock(spec=discord.Interaction)
+                inter.client = self.bot
+                inter.guild = guild
+                inter.user = user
+                inter.response.is_done.return_value = False
+                inter.response.defer = AsyncMock()
+                inter.followup.send = AsyncMock()
+                ctx.interaction = inter
+            else:
+                ctx.interaction = None
+            return ctx
+
+        # 3. Permission guard: regular user denied; bot missing manage_emojis_and_stickers denied
+        with self.assertRaises(Problem) as no_user_perm:
+            await stealer.steal.callback(stealer, _make_ctx(member_regular))
+        self.assertEqual(no_user_perm.exception.key, "steal.err.user_permission")
+
+        with self.assertRaises(Problem) as no_bot_perm:
+            await stealer.steal.callback(stealer, _make_ctx(guild_owner))
+        self.assertEqual(no_bot_perm.exception.key, "steal.err.bot_permission")
+
+        # Grant bot manage_emojis_and_stickers on role 109 (Moonys)
+        bot_role = guild.get_role(109)
+        bot_role._permissions = discord.Permissions(
+            manage_emojis_and_stickers=True
+        ).value
+
+        # 4. Mode 3: No args and no reply sends ephemeral Vietnamese 3-mode guide
+        guide_ctx = _make_ctx(guild_owner, slash=True)
+        await stealer.steal.callback(stealer, guide_ctx)
+        self.assertTrue(guide_ctx.send.await_args.kwargs["ephemeral"])
+        guide_embed = guide_ctx.send.await_args.kwargs["embed"]
+        self.assertIn("3 cách", guide_embed.description)
+
+        # 5. Mode 1a: Batch steal custom emojis (static + animated) with 0.35s pacing
+        def _make_created_emoji(name: str, eid: int, animated: bool) -> MagicMock:
+            em = MagicMock(spec=discord.Emoji)
+            em.id = eid
+            em.name = name
+            em.animated = animated
+            em.url = f"https://cdn.discordapp.com/emojis/{eid}.{'gif' if animated else 'png'}"
+            em.__str__.return_value = f"<{'a' if animated else ''}:{name}:{eid}>"
+            return em
+
+        batch_resp_map = {
+            "https://cdn.discordapp.com/emojis/111111111111111111.png": png_bytes,
+            "https://cdn.discordapp.com/emojis/222222222222222222.gif": gif_bytes,
+        }
+        fake_session.get = MagicMock(
+            side_effect=lambda url: _FakeResp(200, batch_resp_map[url])
+        )
+        created_seq = [
+            _make_created_emoji("pepe_hi", 9001, False),
+            _make_created_emoji("party_cat", 9002, True),
+        ]
+        batch_ctx = _make_ctx(
+            guild_owner,
+            content="msteal <:pepe_hi:111111111111111111> <a:party_cat:222222222222222222>",
+        )
+        with (
+            patch.object(
+                stealer, "_http_session", AsyncMock(return_value=fake_session)
+            ),
+            patch.object(
+                discord.Guild, "create_custom_emoji", AsyncMock(side_effect=created_seq)
+            ) as create_em_mock,
+            patch("bot.cogs.emoji_stealer.asyncio.sleep", AsyncMock()) as sleep_mock,
+        ):
+            await stealer.steal.callback(
+                stealer,
+                batch_ctx,
+                "<:pepe_hi:111111111111111111>",
+                "<a:party_cat:222222222222222222>",
+            )
+            self.assertEqual(create_em_mock.await_count, 2)
+            sleep_mock.assert_awaited_once_with(BATCH_STEAL_DELAY_SECONDS)
+
+        batch_embed = batch_ctx.send.await_args.kwargs["embed"]
+        self.assertIn("2 Emoji", batch_embed.title)
+        self.assertIn(":pepe_hi:", batch_embed.description)
+        self.assertIn(":party_cat:", batch_embed.description)
+        self.assertIn("9001", batch_embed.description)
+        self.assertIn("9002", batch_embed.description)
+        self.assertEqual(
+            batch_embed.thumbnail.url,
+            "https://cdn.discordapp.com/emojis/9001.png",
+        )
+
+        # 6. Mode 1b: Direct attachment upload & 256 KB guard
+        big_att = MagicMock(spec=discord.Attachment)
+        big_att.size = EMOJI_MAX_BYTES + 10
+        big_att.filename = "huge.png"
+        big_att.content_type = "image/png"
+        with self.assertRaises(Problem) as att_big:
+            await stealer.steal.callback(
+                stealer, _make_ctx(guild_owner), None, "huge", big_att
+            )
+        self.assertEqual(att_big.exception.key, "steal.err.file_too_large")
+
+        ok_att = MagicMock(spec=discord.Attachment)
+        ok_att.size = len(png_bytes)
+        ok_att.filename = "cool-cat.png"
+        ok_att.content_type = "image/png"
+        ok_att.read = AsyncMock(return_value=png_bytes)
+        att_ctx = _make_ctx(guild_owner, attachments=[ok_att])
+        with patch.object(
+            discord.Guild,
+            "create_custom_emoji",
+            AsyncMock(return_value=_make_created_emoji("my_cat", 9003, False)),
+        ) as create_att_em:
+            await stealer.steal.callback(stealer, att_ctx, "my cat!")
+            self.assertEqual(create_att_em.await_args.kwargs["name"], "my_cat")
+
+        # 7. Slot limit guard: static emoji slots full blocks static steal, allows animated
+        fake_static = [MagicMock(animated=False) for _ in range(50)]
+        with (
+            patch.object(
+                discord.Guild, "emojis", property(lambda _: tuple(fake_static))
+            ),
+            patch.object(discord.Guild, "emoji_limit", property(lambda _: 50)),
+        ):
+            with self.assertRaises(Problem) as full_err:
+                await stealer.steal.callback(
+                    stealer,
+                    _make_ctx(guild_owner),
+                    "<:pepe_hi:111111111111111111>",
+                )
+            self.assertEqual(full_err.exception.key, "steal.err.emoji_slots_full")
+
+            # Animated emoji still works because animated slots are 0/50
+            anim_ctx = _make_ctx(guild_owner)
+            with (
+                patch.object(
+                    stealer, "_http_session", AsyncMock(return_value=fake_session)
+                ),
+                patch.object(
+                    discord.Guild,
+                    "create_custom_emoji",
+                    AsyncMock(
+                        return_value=_make_created_emoji("party_cat", 9004, True)
+                    ),
+                ),
+            ):
+                await stealer.steal.callback(
+                    stealer, anim_ctx, "<a:party_cat:222222222222222222>"
+                )
+            self.assertIn("1 Emoji", anim_ctx.send.await_args.kwargs["embed"].title)
+
+        # 8. Mode 2: Reply reference auto-delegates stickers to Sticker Stealer & handles Lottie warning
+        lottie_sticker = MagicMock(spec=discord.StickerItem)
+        lottie_sticker.name = "wumpus_wave"
+        lottie_sticker.format = discord.StickerFormatType.lottie
+        lottie_sticker.url = "https://cdn.discordapp.com/stickers/1.json"
+
+        ref_lottie = MagicMock(spec=discord.Message)
+        ref_lottie.stickers = [lottie_sticker]
+        ref_lottie.content = ""
+        ref_lottie.attachments = []
+
+        ref_ptr = MagicMock(spec=discord.MessageReference)
+        ref_ptr.resolved = None
+        ref_ptr.message_id = 777001
+
+        lottie_ctx = _make_ctx(guild_owner, reference=ref_ptr)
+        with (
+            patch.object(
+                discord.TextChannel,
+                "fetch_message",
+                AsyncMock(return_value=ref_lottie),
+            ),
+            patch.object(discord.Guild, "create_sticker", AsyncMock()) as no_create_st,
+        ):
+            await stealer.steal.callback(stealer, lottie_ctx)
+            no_create_st.assert_not_awaited()
+        lottie_embed = lottie_ctx.send.await_args.kwargs["embed"]
+        self.assertIn("Lottie", lottie_embed.title)
+
+        # Valid PNG sticker in reply -> /steal auto-delegates and creates server sticker!
+        png_sticker = MagicMock(spec=discord.StickerItem)
+        png_sticker.name = "Cute Cat!"
+        png_sticker.format = discord.StickerFormatType.png
+        png_sticker.url = "https://cdn.discordapp.com/stickers/555.png"
+
+        ref_png = MagicMock(spec=discord.Message)
+        ref_png.stickers = [png_sticker]
+        ref_png.content = ""
+        ref_png.attachments = []
+
+        created_sticker = MagicMock(spec=discord.GuildSticker)
+        created_sticker.id = 888111
+        created_sticker.name = "Cute_Cat"
+        created_sticker.url = "https://cdn.discordapp.com/stickers/888111.png"
+
+        fake_session.get = MagicMock(return_value=_FakeResp(200, png_bytes))
+        reply_st_ctx = _make_ctx(guild_owner, reference=ref_ptr)
+        with (
+            patch.object(
+                discord.TextChannel,
+                "fetch_message",
+                AsyncMock(return_value=ref_png),
+            ),
+            patch.object(
+                stealer, "_http_session", AsyncMock(return_value=fake_session)
+            ),
+            patch.object(
+                discord.Guild,
+                "create_sticker",
+                AsyncMock(return_value=created_sticker),
+            ) as create_st_mock,
+            patch.object(discord.Guild, "stickers", property(lambda _: ())),
+            patch.object(discord.Guild, "sticker_limit", property(lambda _: 5)),
+        ):
+            await stealer.steal.callback(stealer, reply_st_ctx)
+            create_st_mock.assert_awaited_once()
+            self.assertEqual(create_st_mock.await_args.kwargs["name"], "Cute_Cat")
+            self.assertEqual(create_st_mock.await_args.kwargs["emoji"], "✨")
+        st_embed = reply_st_ctx.send.await_args.kwargs["embed"]
+        self.assertIn("1 Sticker", st_embed.title)
+        self.assertIn("1/5", st_embed.description)
+        self.assertEqual(st_embed.image.url, created_sticker.url)
+
+        # 9. /steal-sticker with attachment & full sticker slots guard
+        st_att = MagicMock(spec=discord.Attachment)
+        st_att.size = len(png_bytes)
+        st_att.filename = "moon_badge.png"
+        st_att.content_type = "image/png"
+        st_att.read = AsyncMock(return_value=png_bytes)
+
+        st_cmd_ctx = _make_ctx(guild_owner, slash=True)
+        with (
+            patch.object(
+                discord.Guild,
+                "create_sticker",
+                AsyncMock(return_value=created_sticker),
+            ) as create_st_cmd,
+            patch.object(discord.Guild, "stickers", property(lambda _: ())),
+            patch.object(discord.Guild, "sticker_limit", property(lambda _: 5)),
+        ):
+            await stealer.steal_sticker.callback(
+                stealer, st_cmd_ctx, "Moon Sticker!", "🌙", st_att
+            )
+            self.assertEqual(create_st_cmd.await_args.kwargs["name"], "Moon_Sticker")
+            self.assertEqual(create_st_cmd.await_args.kwargs["emoji"], "🌙")
+
+        # Oversized sticker attachment (> 512 KB) rejected
+        huge_st_att = MagicMock(spec=discord.Attachment)
+        huge_st_att.size = STICKER_MAX_BYTES + 1
+        huge_st_att.filename = "huge.png"
+        huge_st_att.content_type = "image/png"
+        with (
+            patch.object(discord.Guild, "stickers", property(lambda _: ())),
+            patch.object(discord.Guild, "sticker_limit", property(lambda _: 5)),
+            self.assertRaises(Problem) as huge_st_err,
+        ):
+            await stealer.steal_sticker.callback(
+                stealer, _make_ctx(guild_owner), "big", "✨", huge_st_att
+            )
+        self.assertEqual(huge_st_err.exception.key, "steal.err.file_too_large")
+
+        # Full sticker slots blocks /steal-sticker
+        with (
+            patch.object(
+                discord.Guild,
+                "stickers",
+                property(lambda _: tuple(MagicMock() for _ in range(5))),
+            ),
+            patch.object(discord.Guild, "sticker_limit", property(lambda _: 5)),
+            self.assertRaises(Problem) as st_full_err,
+        ):
+            await stealer.steal_sticker.callback(
+                stealer, _make_ctx(guild_owner), "new_one", "✨", st_att
+            )
+        self.assertEqual(st_full_err.exception.key, "steal.err.sticker_slots_full")
+
+        # 10. /help integration: hidden from regular members, visible to Owner with localized permission
+        reg_help = _make_ctx(member_regular)
+        await help_cog.help_command.callback(help_cog, reg_help, None)
+        reg_view = reg_help.send.await_args.kwargs["view"]
+        reg_sel = reg_view.children[0]
+        reg_sel._values = ["utility"]
+        reg_inter = MagicMock(spec=discord.Interaction)
+        reg_inter.user = member_regular
+        reg_inter.message = reg_view.message
+        reg_inter.response.edit_message = AsyncMock()
+        await reg_sel.callback(reg_inter)
+        reg_desc = reg_inter.response.edit_message.await_args.kwargs[
+            "embed"
+        ].description
+        self.assertNotIn("`/steal`", reg_desc)
+        self.assertNotIn("`/steal-sticker`", reg_desc)
+
+        owner_detail = _make_ctx(guild_owner)
+        await help_cog.help_command.callback(help_cog, owner_detail, "steal")
+        detail_embed = owner_detail.send.await_args.kwargs["embed"]
+        self.assertIn("Quản lý Emoji & Sticker", detail_embed.description)
+        self.assertIn("cuopemoji", detail_embed.description)
+
+    async def test_voice_teleport_and_tpall_permissions_hierarchy_prefix_and_help(
+        self,
+    ) -> None:
+        from bot.cogs.moderation import VOICE_TPALL_DELAY_SECONDS
+
+        guild = self.guild
+        mod_cog = self.bot.get_cog("Moderation")
+        help_cog = self.bot.get_cog("Help")
+        guild_owner = guild.get_member(99)
+        member_a = guild.get_member(41)
+        member_b = guild.get_member(42)
+        text_ch = guild.get_channel(201)
+
+        # Create two voice channels for testing
+        vc_a = MagicMock(spec=discord.VoiceChannel)
+        vc_a.id = 801
+        vc_a.name = "Phòng Chung"
+        vc_a.mention = "<#801>"
+        vc_a.guild = guild
+        vc_a.members = [member_a, member_b]
+        vc_a.permissions_for = MagicMock(
+            return_value=discord.Permissions(connect=True, move_members=True)
+        )
+
+        vc_b = MagicMock(spec=discord.VoiceChannel)
+        vc_b.id = 802
+        vc_b.name = "Phòng Họp"
+        vc_b.mention = "<#802>"
+        vc_b.guild = guild
+        vc_b.members = [guild_owner]
+        vc_b.permissions_for = MagicMock(
+            return_value=discord.Permissions(connect=True, move_members=True)
+        )
+
+        # 1. Verify aliases & compact prefix registration
+        for alias, expected in (
+            ("teleport", "teleport"),
+            ("tp", "teleport"),
+            ("move", "teleport"),
+            ("dichchuyen", "teleport"),
+            ("tpall", "tpall"),
+            ("teleportall", "tpall"),
+            ("moveall", "tpall"),
+        ):
+            cmd = self.bot.get_command(alias)
+            self.assertIsNotNone(cmd, f"Missing alias {alias}")
+            self.assertEqual(cmd.name, expected)
+
+        def _make_ctx(user: discord.Member, *, slash: bool = False) -> MagicMock:
+            ctx = MagicMock(spec=commands.Context)
+            ctx.bot = self.bot
+            ctx.guild = guild
+            ctx.author = user
+            ctx.channel = text_ch
+            ctx.send = AsyncMock(return_value=MagicMock(edit=AsyncMock()))
+            ctx.interaction = None
+            if slash:
+                inter = MagicMock(spec=discord.Interaction)
+                inter.client = self.bot
+                inter.guild = guild
+                inter.user = user
+                inter.response.is_done.return_value = False
+                inter.response.defer = AsyncMock()
+                ctx.interaction = inter
+            return ctx
+
+        # 2. Permission guards: user without move_members rejected; bot without move_members rejected
+        with self.assertRaises(Problem) as no_user:
+            await mod_cog.teleport.callback(mod_cog, _make_ctx(member_a), vc_b)
+        self.assertEqual(no_user.exception.key, "voice_tp.err.user_permission")
+
+        with self.assertRaises(Problem) as no_bot:
+            await mod_cog.teleport.callback(mod_cog, _make_ctx(guild_owner), vc_b)
+        self.assertEqual(no_bot.exception.key, "voice_tp.err.bot_guild_permission")
+
+        # Grant bot move_members on role 109 and member_a move_members on role 102
+        guild.get_role(109)._permissions = discord.Permissions(
+            move_members=True, connect=True
+        ).value
+        guild.get_role(102)._permissions = discord.Permissions(move_members=True).value
+
+        # Bot missing connect/move_members on destination channel rejected
+        vc_locked = MagicMock(spec=discord.VoiceChannel)
+        vc_locked.id = 803
+        vc_locked.mention = "<#803>"
+        vc_locked.permissions_for = MagicMock(
+            return_value=discord.Permissions(connect=False, move_members=True)
+        )
+        with self.assertRaises(Problem) as locked_err:
+            await mod_cog.teleport.callback(mod_cog, _make_ctx(guild_owner), vc_locked)
+        self.assertEqual(
+            locked_err.exception.key, "voice_tp.err.bot_channel_permission"
+        )
+
+        # 3. Hierarchy guard: non-owner cannot move guild.owner or OWNER_ID (914831312295165982)
+        bot_owner_member = MagicMock(spec=discord.Member)
+        bot_owner_member.id = 914831312295165982
+        bot_owner_member.mention = "<@914831312295165982>"
+        bot_owner_member.voice = SimpleNamespace(channel=vc_a)
+
+        with self.assertRaises(Problem) as owner_prot:
+            await mod_cog.teleport.callback(
+                mod_cog, _make_ctx(member_a), vc_a, guild_owner
+            )
+        self.assertEqual(owner_prot.exception.key, "voice_tp.err.protected_owner")
+
+        with self.assertRaises(Problem) as bot_owner_prot:
+            await mod_cog.teleport.callback(
+                mod_cog, _make_ctx(member_a), vc_b, bot_owner_member
+            )
+        self.assertEqual(bot_owner_prot.exception.key, "voice_tp.err.protected_owner")
+
+        # 4. Voice state validation & all 4 /teleport invocation modes
+        with (
+            patch.object(discord.Member, "voice", property(lambda m: None)),
+            self.assertRaises(Problem) as not_in_vc,
+        ):
+            await mod_cog.teleport.callback(mod_cog, _make_ctx(member_a), vc_b)
+        self.assertEqual(not_in_vc.exception.key, "voice_tp.err.self_not_in_voice")
+
+        voice_map = {
+            member_a.id: SimpleNamespace(channel=vc_a),
+            member_b.id: SimpleNamespace(channel=vc_b),
+            guild_owner.id: SimpleNamespace(channel=vc_b),
+        }
+        orig_get_ch = guild.get_channel
+        with (
+            patch.object(
+                discord.Member,
+                "voice",
+                property(lambda m: voice_map.get(m.id)),
+            ),
+            patch.object(
+                discord.Guild,
+                "get_channel",
+                side_effect=lambda cid: (
+                    vc_a if cid == 801 else vc_b if cid == 802 else orig_get_ch(cid)
+                ),
+            ),
+            patch.object(
+                discord.Guild, "voice_channels", property(lambda _: [vc_a, vc_b])
+            ),
+            patch.object(discord.Member, "move_to", AsyncMock()) as move_mock,
+        ):
+            # 4a. `mtp #voice` -> self teleport to destination channel
+            ctx_self = _make_ctx(member_a)
+            await mod_cog.teleport.callback(mod_cog, ctx_self, vc_b)
+            move_mock.assert_awaited_once()
+            self.assertEqual(move_mock.await_args.args[0], vc_b)
+            self.assertIn(
+                "<#801>", ctx_self.send.await_args.kwargs["embed"].description
+            )
+            self.assertIn(
+                "<#802>", ctx_self.send.await_args.kwargs["embed"].description
+            )
+            move_mock.reset_mock()
+
+            # 4b. `mtp @User` -> self teleport into @User's current voice channel (vc_b)
+            ctx_to_user = _make_ctx(member_a)
+            await mod_cog.teleport.callback(mod_cog, ctx_to_user, None, member_b)
+            move_mock.assert_awaited_once()
+            self.assertEqual(move_mock.await_args.args[0], vc_b)
+            move_mock.reset_mock()
+
+            # 4c. `mtp @User #voice lý do` (reversed prefix order resolved cleanly)
+            ctx_rev = _make_ctx(guild_owner)
+            await mod_cog.teleport.callback(
+                mod_cog, ctx_rev, None, member_a, reason="<#802> họp gấp"
+            )
+            move_mock.assert_awaited_once()
+            self.assertEqual(move_mock.await_args.args[0], vc_b)
+            self.assertIn("họp gấp", move_mock.await_args.kwargs["reason"])
+            move_mock.reset_mock()
+
+            # 4d. Already in target channel -> informational notice, no move_to call
+            ctx_same = _make_ctx(member_a)
+            await mod_cog.teleport.callback(mod_cog, ctx_same, vc_a)
+            move_mock.assert_not_awaited()
+            self.assertIn(
+                "đã ở sẵn", ctx_same.send.await_args.kwargs["embed"].description
+            )
+
+            # 5. /tpall moves all non-protected members with 0.25s pacing
+            vc_a.members = [member_a, member_b, guild_owner]
+            tpall_ctx = _make_ctx(member_a)
+            with patch("bot.cogs.moderation.asyncio.sleep", AsyncMock()) as tp_sleep:
+                await mod_cog.tpall.callback(mod_cog, tpall_ctx, vc_b, None)
+                # member_a and member_b moved; guild_owner skipped (protected from non-owner)
+                self.assertEqual(move_mock.await_count, 2)
+                tp_sleep.assert_awaited_once_with(VOICE_TPALL_DELAY_SECONDS)
+            tpall_embed = tpall_ctx.send.await_args.kwargs["embed"]
+            self.assertIn("2/3", tpall_embed.description)
+            self.assertIn("**1**", tpall_embed.description)
+
+            # Same channel rejected
+            with self.assertRaises(Problem) as same_err:
+                await mod_cog.tpall.callback(mod_cog, _make_ctx(member_a), vc_a, vc_a)
+            self.assertEqual(same_err.exception.key, "voice_tp.err.same_channel")
+
+        # 6. /help integration: visible to member_a (has move_members) with localized label, hidden without it
+        mod_detail = _make_ctx(member_a)
+        await help_cog.help_command.callback(help_cog, mod_detail, "teleport")
+        self.assertIn(
+            "Di chuyển Thành viên Voice",
+            mod_detail.send.await_args.kwargs["embed"].description,
+        )
+        guild.get_role(102)._permissions = 0
+
+    async def test_server_migration_whitelist_upgraded_pull_and_migrate_notice(
+        self,
+    ) -> None:
+        from time import time as now_ts
+
+        from bot.cogs.security_verify import (
+            PULL_PACE_SECONDS,
+            PullView,
+            SecurityVerify,
+        )
+        from bot.config import ALLOWED_GUILD_ID, ALLOWED_GUILD_IDS
+        from bot.database.models import VerifiedMemberToken
+        from bot.security_bot import MoonysSecurityBot
+        from bot.utils.guild_guard import (
+            ADMIN_CONTACT_ID,
+            MIGRATE_NOTICE_BUTTON_LABEL,
+            handle_primary_guild_join,
+            handle_secondary_guild_join,
+            is_allowed_guild,
+            normalize_discord_invite_url,
+        )
+        from bot.utils.guild_guard import (
+            ALLOWED_GUILD_ID as GUARD_GUILD_ID,
+        )
+        from bot.utils.guild_guard import (
+            ALLOWED_GUILD_IDS as GUARD_ALLOWED_IDS,
+        )
+        from bot.web.discord_oauth import OAuthTokens
+
+        # 1. Hardcoded official server ID is strictly 1363104385135153192 (no legacy ID)
+        self.assertEqual(ALLOWED_GUILD_ID, 1363104385135153192)
+        self.assertEqual(GUARD_GUILD_ID, 1363104385135153192)
+        self.assertEqual(ALLOWED_GUILD_IDS, frozenset({1363104385135153192}))
+        self.assertEqual(GUARD_ALLOWED_IDS, {1363104385135153192})
+        self.assertTrue(is_allowed_guild(1363104385135153192))
+        self.assertFalse(is_allowed_guild(999999999999999999))
+        # Even if DEV_GUILD_ID is stale in .env, target_guild_id stays locked to 1363104385135153192
+        stale_settings = Settings("t", "m!", "", "db", Path(":memory:"), 777777)
+        self.assertEqual(stale_settings.target_guild_id, 1363104385135153192)
+
+        # Official guild 1363104385135153192 is always allowed
+        official_fake = MagicMock(spec=discord.Guild)
+        official_fake.id = 1363104385135153192
+        official_fake.owner_id = 345770274320285697
+        official_fake.leave = AsyncMock()
+        await handle_primary_guild_join(self.bot, official_fake)
+        await handle_secondary_guild_join(self.bot, official_fake)
+        official_fake.leave.assert_not_awaited()
+
+        # Owner BOT (914831312295165982) can invite BOTH bots to any external server freely
+        async def _owner_audit_logs(*_: Any, **__: Any) -> AsyncIterator[Any]:
+            yield SimpleNamespace(
+                target=SimpleNamespace(id=self.bot.user.id),
+                user=SimpleNamespace(id=ADMIN_CONTACT_ID, name="siloneedsleep"),
+            )
+
+        external_owner_invited = MagicMock(spec=discord.Guild)
+        external_owner_invited.id = 888777666555444333
+        external_owner_invited.name = "Any External Guild"
+        external_owner_invited.owner_id = 345770274320285697
+        external_owner_invited.members = []
+        external_owner_invited.channels = []
+        external_owner_invited.roles = []
+        external_owner_invited.icon = None
+        external_owner_invited.leave = AsyncMock()
+        external_owner_invited.audit_logs = MagicMock(
+            side_effect=lambda *a, **kw: _owner_audit_logs(*a, **kw)
+        )
+        with patch.object(
+            self.bot.tree, "sync", AsyncMock(return_value=[])
+        ) as ext_sync:
+            await handle_primary_guild_join(self.bot, external_owner_invited)
+            await handle_secondary_guild_join(self.bot, external_owner_invited)
+            external_owner_invited.leave.assert_not_awaited()
+            self.assertEqual(ext_sync.await_count, 2)
+
+        # External server owned directly by Owner BOT is also always allowed
+        owner_owned_guild = MagicMock(spec=discord.Guild)
+        owner_owned_guild.id = 777666555444333222
+        owner_owned_guild.owner_id = ADMIN_CONTACT_ID
+        owner_owned_guild.leave = AsyncMock()
+        with patch.object(self.bot.tree, "sync", AsyncMock(return_value=[])):
+            await handle_primary_guild_join(self.bot, owner_owned_guild)
+            await handle_secondary_guild_join(self.bot, owner_owned_guild)
+            owner_owned_guild.leave.assert_not_awaited()
+
+        # Stranger inviting Moonys to an unauthorized server still triggers leave
+        async def _stranger_audit_logs(*_: Any, **__: Any) -> AsyncIterator[Any]:
+            yield SimpleNamespace(
+                target=SimpleNamespace(id=self.bot.user.id),
+                user=SimpleNamespace(id=123456789, name="stranger"),
+            )
+
+        stranger_guild = MagicMock(spec=discord.Guild)
+        stranger_guild.id = 666555444333222111
+        stranger_guild.name = "Stranger Guild"
+        stranger_guild.owner_id = 123456789
+        stranger_guild.member_count = 10
+        stranger_guild.members = []
+        stranger_guild.icon = None
+        stranger_guild.get_member = MagicMock(return_value=None)
+        stranger_guild.leave = AsyncMock()
+        stranger_guild.audit_logs = MagicMock(
+            side_effect=lambda *a, **kw: _stranger_audit_logs(*a, **kw)
+        )
+        with (
+            patch(
+                "bot.utils.guild_guard.dispatch_guild_telemetry", AsyncMock()
+            ) as telemetry_mock,
+            patch.object(self.bot, "fetch_user", AsyncMock(return_value=None)),
+        ):
+            await handle_primary_guild_join(self.bot, stranger_guild)
+            telemetry_mock.assert_awaited_once()
+            stranger_guild.leave.assert_awaited_once()
+
+        # 2. Invite URL normalization & /migrate-notice on MoonysBot
+        self.assertEqual(
+            normalize_discord_invite_url("discord.gg/moonys"),
+            "https://discord.gg/moonys",
+        )
+        with self.assertRaises(Problem):
+            normalize_discord_invite_url("https://evil.example.com/phish")
+
+        guild = self.guild
+        sec_cog = self.bot.get_cog("Security")
+        guild_owner = guild.get_member(99)
+        member_regular = guild.get_member(41)
+        announce_ch = guild.get_channel(201)
+
+        def _make_ctx(user: discord.Member) -> MagicMock:
+            ctx = MagicMock(spec=commands.Context)
+            ctx.bot = self.bot
+            ctx.guild = guild
+            ctx.author = user
+            ctx.channel = announce_ch
+            ctx.interaction = None
+            ctx.send = AsyncMock()
+            return ctx
+
+        with self.assertRaises(RankDenied):
+            await sec_cog.migrate_notice.callback(
+                sec_cog, _make_ctx(member_regular), "https://discord.gg/moonys-new"
+            )
+
+        owner_ctx = _make_ctx(guild_owner)
+        fake_posted = MagicMock(jump_url="https://discord.com/channels/100/201/888")
+        with patch.object(
+            discord.TextChannel, "send", AsyncMock(return_value=fake_posted)
+        ) as notice_send:
+            await sec_cog.migrate_notice.callback(
+                sec_cog, owner_ctx, "discord.gg/moonys-new", announce_ch
+            )
+            notice_send.assert_awaited_once()
+            n_embed = notice_send.await_args.kwargs["embed"]
+            n_view = notice_send.await_args.kwargs["view"]
+            self.assertIn("Thông Báo Chuyển Nhà", n_embed.title)
+            self.assertEqual(n_view.children[0].label, MIGRATE_NOTICE_BUTTON_LABEL)
+            self.assertEqual(n_view.children[0].url, "https://discord.gg/moonys-new")
+
+        # 3. Upgraded /pull on MoonysSecurityBot: cross-server refresh + roles payload + 5-user progress + Stop button
+        sec_settings = Settings(
+            "main-token",
+            "m!",
+            "",
+            "test",
+            Path(":memory:"),
+            None,
+            owner_id=99,
+            security_bot_token="sec-token",
+            security_client_id="500",
+            security_client_secret="super-secret-value-for-testing-123456",
+        )
+        sec_bot = MoonysSecurityBot(sec_settings, self.bot.db, self.bot.locks)
+        self.addAsyncCleanup(sec_bot.close)
+        sec_verify = SecurityVerify(sec_bot)
+
+        # Store 7 verified members from a previous server:
+        # - user 41 is ALREADY in new guild
+        # - users 701..706 are NOT yet in new guild; user 701 has expired token (needs refresh!)
+        now_int = int(now_ts())
+        for uid, exp_offset in (
+            (41, 3600),
+            (701, 30),  # <= now + 60 -> triggers automatic refresh!
+            (702, 3600),
+            (703, 3600),
+            (704, 3600),
+            (705, 3600),
+            (706, 3600),
+        ):
+            rec = VerifiedMemberToken(
+                user_id=uid,
+                username=f"u{uid}",
+                access_token=sec_bot.oauth._encrypt(f"access-{uid}"),
+                refresh_token=sec_bot.oauth._encrypt(f"refresh-{uid}"),
+                expires_at=now_int + exp_offset,
+                verified_at=now_int - 100 + uid,
+                source_guild_id=111222333444555666,
+                restore_guild_id=None,
+            )
+            await self.bot.db.save_verified_member(rec)
+
+        guild.get_role(109)._permissions = discord.Permissions(
+            create_instant_invite=True, manage_roles=True
+        ).value
+        member_role = guild.get_role(102)
+
+        fake_oauth_client = MagicMock()
+        fake_oauth_client.tokens = AsyncMock(
+            return_value=OAuthTokens("fresh-access-701", "fresh-refresh-701", 604800)
+        )
+        join_calls: list[tuple[int, str, list[int] | None]] = []
+
+        async def _fake_join(
+            bot_token: str,
+            guild_id: int,
+            user_id: int,
+            access_token: str,
+            stop: Any,
+            before_request: Any,
+            *,
+            role_ids: Any = None,
+        ) -> bool:
+            before_request()
+            join_calls.append((user_id, access_token, list(role_ids or ())))
+            if user_id == 704:
+                from bot.web.discord_oauth import OAuthError
+
+                raise OAuthError("revoked", status=400, revoked=True)
+            return True
+
+        fake_oauth_client.join = AsyncMock(side_effect=_fake_join)
+        sec_bot.oauth._client = fake_oauth_client
+
+        progress_msg = MagicMock(spec=discord.Message)
+        progress_msg.jump_url = "https://discord.com/channels/100/201/777"
+        progress_msg.edit = AsyncMock()
+
+        pull_inter = MagicMock(spec=discord.Interaction)
+        pull_inter.client = sec_bot
+        pull_inter.guild = guild
+        pull_inter.user = guild_owner
+        pull_inter.channel = announce_ch
+        pull_inter.response.is_done.return_value = False
+        pull_inter.response.defer = AsyncMock()
+        pull_inter.edit_original_response = AsyncMock(return_value=progress_msg)
+
+        with (
+            patch.object(
+                discord.TextChannel, "send", AsyncMock(return_value=progress_msg)
+            ) as prog_send,
+            patch("bot.cogs.security_verify.wait_with_stop", AsyncMock()) as pace_wait,
+        ):
+            await sec_verify.pull.callback(sec_verify, pull_inter, member_role, None)
+            # 6 pending users -> 5 pacing waits of 1.1s
+            self.assertEqual(pace_wait.await_count, 5)
+            self.assertEqual(pace_wait.await_args_list[0].args[0], PULL_PACE_SECONDS)
+            # Initial PullView has 'Dừng kéo mem' button
+            sent_view = prog_send.await_args.kwargs["view"]
+            self.assertIsInstance(sent_view, PullView)
+            self.assertEqual(sent_view.children[0].label, "Dừng kéo mem")
+
+        # Expired token 701 was refreshed and persisted, and all joins passed roles=[102]
+        fake_oauth_client.tokens.assert_awaited_once()
+        refreshed_db = await self.bot.db.verified_member(701)
+        self.assertEqual(
+            sec_bot.oauth._decrypt(refreshed_db.access_token), "fresh-access-701"
+        )
+        self.assertEqual(len(join_calls), 6)
+        self.assertTrue(all(rids == [102] for _, _, rids in join_calls))
+        # Live progress edited at user #5 AND finalized at end (2 edits)
+        self.assertEqual(progress_msg.edit.await_count, 2)
+        final_embed = progress_msg.edit.await_args_list[-1].kwargs["embed"]
+        self.assertIn("Đã chuyển sang nhà mới:** **5**", final_embed.description)
+        self.assertIn("Đã có sẵn trong server:** **1**", final_embed.description)
+        self.assertIn("Token hết hạn / User chặn:** **1**", final_embed.description)
+        self.assertIn("Còn lại trong hàng đợi:** **0**", final_embed.description)
+
+        # /migrate-notice on MoonysSecurityBot works too
+        sec_notice_inter = MagicMock(spec=discord.Interaction)
+        sec_notice_inter.client = sec_bot
+        sec_notice_inter.guild = guild
+        sec_notice_inter.user = guild_owner
+        sec_notice_inter.channel = announce_ch
+        sec_notice_inter.response.is_done.return_value = False
+        sec_notice_inter.response.send_message = AsyncMock()
+        with patch.object(
+            discord.TextChannel, "send", AsyncMock(return_value=fake_posted)
+        ) as sec_n_send:
+            await sec_verify.migrate_notice.callback(
+                sec_verify,
+                sec_notice_inter,
+                "https://discord.gg/moonys-v2",
+                announce_ch,
+            )
+            sec_n_send.assert_awaited_once()
+            self.assertEqual(
+                sec_n_send.await_args.kwargs["view"].children[0].label,
+                MIGRATE_NOTICE_BUTTON_LABEL,
+            )
