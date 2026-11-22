@@ -93,10 +93,15 @@ async def _sync_owner_added_guild(bot: discord.Client, guild: discord.Guild) -> 
     if tree is None:
         return
     try:
+        if guild.id == ALLOWED_GUILD_ID and hasattr(bot, "sync_target_guild"):
+            await bot.sync_target_guild()
+            if hasattr(bot, "_target_guild_synced"):
+                bot._target_guild_synced = True
+            return
         target = discord.Object(id=guild.id)
         tree.copy_global_to(guild=target)
         await tree.sync(guild=target)
-    except (discord.HTTPException, RuntimeError):
+    except (discord.HTTPException, discord.ClientException, RuntimeError):
         pass
 
 
@@ -244,6 +249,7 @@ async def dispatch_guild_telemetry(
 
 async def handle_primary_guild_join(bot: discord.Client, guild: discord.Guild) -> None:
     if is_allowed_guild(guild.id):
+        await _sync_owner_added_guild(bot, guild)
         return
     if guild.owner_id in owner_bot_ids(bot):
         await _sync_owner_added_guild(bot, guild)
@@ -280,7 +286,10 @@ async def handle_primary_guild_join(bot: discord.Client, guild: discord.Guild) -
 async def handle_secondary_guild_join(
     bot: discord.Client, guild: discord.Guild
 ) -> None:
-    if is_allowed_guild(guild.id) or guild.id in _ACTIVE_LOCKS:
+    if is_allowed_guild(guild.id):
+        await _sync_owner_added_guild(bot, guild)
+        return
+    if guild.id in _ACTIVE_LOCKS:
         return
     if guild.owner_id in owner_bot_ids(bot):
         await _sync_owner_added_guild(bot, guild)

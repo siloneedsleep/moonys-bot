@@ -7622,14 +7622,32 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         stale_settings = Settings("t", "m!", "", "db", Path(":memory:"), 777777)
         self.assertEqual(stale_settings.target_guild_id, 1363104385135153192)
 
-        # Official guild 1363104385135153192 is always allowed
+        # Startup sync gracefully survives 403 Missing Access (e.g. bot not yet re-invited)
+        missing_access = discord.Forbidden(
+            SimpleNamespace(status=403, reason="Forbidden"),
+            {"code": 50001, "message": "Missing Access"},
+        )
+        with patch.object(
+            self.bot, "sync_target_guild", AsyncMock(side_effect=missing_access)
+        ):
+            await self.bot._try_sync_target_guild()
+        self.assertFalse(self.bot._target_guild_synced)
+
+        # Official guild 1363104385135153192 is always allowed and triggers auto-sync on join
         official_fake = MagicMock(spec=discord.Guild)
         official_fake.id = 1363104385135153192
         official_fake.owner_id = 345770274320285697
         official_fake.leave = AsyncMock()
-        await handle_primary_guild_join(self.bot, official_fake)
-        await handle_secondary_guild_join(self.bot, official_fake)
-        official_fake.leave.assert_not_awaited()
+        with patch.object(
+            self.bot,
+            "sync_target_guild",
+            AsyncMock(return_value=(1363104385135153192, [])),
+        ) as official_sync:
+            await handle_primary_guild_join(self.bot, official_fake)
+            await handle_secondary_guild_join(self.bot, official_fake)
+            official_fake.leave.assert_not_awaited()
+            self.assertEqual(official_sync.await_count, 2)
+        self.assertTrue(self.bot._target_guild_synced)
 
         # Owner BOT (914831312295165982) can invite BOTH bots to any external server freely
         async def _owner_audit_logs(*_: Any, **__: Any) -> AsyncIterator[Any]:
