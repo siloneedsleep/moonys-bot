@@ -8320,10 +8320,10 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             patch("bot.cogs.utility.asyncio.sleep", AsyncMock()),
         ):
             await mig_cog.aio_restore.callback(
-                mig_cog, restore_ctx, str(target_guild.id), None, True, None
+                mig_cog, restore_ctx, str(target_guild.id), None
             )
 
-        # 4. Assert Whitelist, Wipe, Anchor cleanup, Rebuild, Verify activation, Pull & Report!
+        # 4. Assert Whitelist, Wipe, Anchor cleanup, Rebuild, Verify activation, NO pull & Report!
         self.assertTrue(is_allowed_guild(target_guild.id))
         old_target_ch.delete.assert_awaited_once()
         old_target_cat.delete.assert_awaited_once()
@@ -8373,8 +8373,9 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         )
         created_panel_msg.pin.assert_awaited_once()
 
-        # Pull passed new mapped role 9101
-        self.assertEqual(join_payload_roles, [[9101]])
+        # /aio restore does NOT pull members automatically (pull is handled manually via /pull)
+        fake_oauth.join.assert_not_awaited()
+        self.assertEqual(join_payload_roles, [])
 
         # Final report posted in restored log channel (7102) AND sent via Owner DM
         new_log_ch.send.assert_awaited_once()

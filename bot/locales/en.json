@@ -1250,10 +1250,10 @@
 
   "help.cmd.aio": "Persistent server frame backup, full old-chat/channel wipe, and clean All-in-One restore (`/aio backup`, `/aio restore`).",
   "help.cmd.aio_backup": "Save a persistent server frame snapshot (Roles, Categories, Channels, Overwrites & all Bot Configs) to DB.",
-  "help.cmd.aio_restore": "Wipe old channels/chat/roles on target server, rebuild frame from backup, auto-activate Verify & pull members.",
+  "help.cmd.aio_restore": "Wipe old channels/chat/roles on target server, rebuild frame from backup & auto-activate Verify.",
 
   "aio.guide.title": "🚀 All-in-One Server Frame Backup & Restore (`/aio`)",
-  "aio.guide.body": "**Owner BOT** only:\n• `/aio backup [source_guild_id]` — Persist all Roles, Categories, Channels, Overwrites & Bot Configs to DB.\n• `/aio restore <target_guild_id> [source_guild_id]` — Whitelist target guild, wipe all old chat/channels/roles, rebuild the frame, remap IDs, pin Verify & pull OAuth2 members.",
+  "aio.guide.body": "**Owner BOT** only:\n• `/aio backup [source_guild_id]` — Persist all Roles, Categories, Channels, Overwrites & Bot Configs to DB.\n• `/aio restore <target_guild_id> [source_guild_id]` — Whitelist target guild, wipe all old chat/channels/roles, rebuild the frame, remap IDs & auto-pin Verify.",
   "aio.backup.title": "💾 Server Frame Backup Saved (`/aio backup`)",
   "aio.backup.body": "• **Source Server:** **{guild_name}** (`{guild_id}`)\n• **Roles:** **{roles}** • **Categories:** **{categories}** • **Channels:** **{channels}**\n• **AutoResponder:** **{autores}** rule(s) • **Bot & Security Verify Configs:** ✅ Captured\n• **Saved At:** <t:{ts}:F>\n\nRun `/aio restore <target_guild_id>` anytime to wipe & rebuild this frame.",
   "aio.report.title": "🚀 All-in-One Server Frame Restore Complete (`/aio`)",
@@ -1268,10 +1268,7 @@
   "aio.report.verify_active_partial": "⚠️ Verification activated (please check pin permissions or Member Role)",
   "aio.report.verify_done": "### 🛡️ Moonys Security Verify\n• **Status:** {status}\n• **Verify Channel:** {verify_channel} • **Member Role:** {member_role}\n• **Log Channel:** {log_channel} • **Lock Exemptions:** **{exempt_count}**",
   "aio.report.verify_warn": "### 🛡️ Moonys Security Verify\n• ⚠️ {note}",
-  "aio.report.pull_done": "### 👥 OAuth2 Member Pull\n• **Auto-assigned Role:** {role}\n• ✅ Pulled: **{pulled}** • ⏭️ Already present: **{already_in}** • ❌ Failed: **{failed}**",
-  "aio.report.pull_note": "### 👥 OAuth2 Member Pull\n• ⚠️ {note}",
   "aio.report.botnick": "### 🤖 Bot Nickname Sync (`.gg/moonys`)\n• ✅ Renamed: **{updated}** bot(s) • ⚠️ Skipped (higher role): **{skipped}** bot(s)",
-  "aio.report.no_role": "*None*",
   "aio.err.invalid_guild_id": "Invalid server ID. Provide a numeric Discord server ID (or `here`).",
   "aio.err.same_guild": "Source and destination servers cannot be the same.",
   "aio.err.no_source": "Source server `{guild_id}` is not accessible and no saved frame backup exists in DB for it.",

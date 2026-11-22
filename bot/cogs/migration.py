@@ -123,25 +123,6 @@ def _format_aio_report(result: AioMigrationResult, lang: str) -> tuple[str, Tone
     elif v.attempted:
         sections.append(t(lang, "aio.report.verify_warn", note=v.note))
 
-    p = result.pull
-    if p.attempted:
-        if p.note:
-            sections.append(t(lang, "aio.report.pull_note", note=p.note))
-        else:
-            role_text = (
-                f"<@&{p.role_id}>" if p.role_id else t(lang, "aio.report.no_role")
-            )
-            sections.append(
-                t(
-                    lang,
-                    "aio.report.pull_done",
-                    pulled=p.pulled,
-                    already_in=p.already_in,
-                    failed=p.failed,
-                    role=role_text,
-                )
-            )
-
     if result.bots_renamed > 0 or result.bots_nick_skipped > 0:
         sections.append(
             t(
@@ -156,7 +137,6 @@ def _format_aio_report(result: AioMigrationResult, lang: str) -> tuple[str, Tone
         w.errors
         or (result.structure and result.structure.errors)
         or (v.attempted and not v.activated)
-        or (p.attempted and (p.failed > 0 or p.note))
     )
     return "\n\n".join(sections), Tone.WARN if has_warnings else Tone.SUCCESS
 
@@ -167,8 +147,6 @@ class Migration(MoonCog):
         ctx: commands.Context[Any],
         target_guild_id: str,
         source_guild_id: str | None = None,
-        pull_members: bool = True,
-        pull_limit: int | None = None,
     ) -> None:
         await require_bot_owner(self.bot, ctx.author)
         current_guild_id = ctx.guild.id if ctx.guild is not None else None
@@ -200,8 +178,6 @@ class Migration(MoonCog):
                 target_guild,
                 source_guild_id=src_id,
                 owner_user=ctx.author,
-                pull_members=pull_members,
-                pull_limit=pull_limit,
             )
             body, tone = _format_aio_report(result, lang)
             report_embed = EmbedFactory.build(
@@ -309,29 +285,23 @@ class Migration(MoonCog):
     @hybrid_subcommand(
         aio,
         name="restore",
-        description="Xóa sạch chat/kênh/role cũ và khôi phục toàn bộ khung, Verify & kéo mem.",
+        description="Xóa sạch chat/kênh/role cũ và khôi phục toàn bộ khung & Verify.",
     )
     @app_commands.describe(
         target_guild_id="ID server đích cần xóa cũ và khôi phục khung (hoặc 'here')",
         source_guild_id="ID server nguồn (bỏ trống sẽ dùng bản sao lưu khung mới nhất trong DB)",
-        pull_members="Tự động kéo thành viên đã xác minh OAuth2 kèm Role Member mới (mặc định: Bật)",
-        pull_limit="Giới hạn số thành viên kéo trong lượt này (bỏ trống = toàn bộ)",
     )
     async def aio_restore(
         self,
         ctx: commands.Context[Any],
         target_guild_id: str,
         source_guild_id: str | None = None,
-        pull_members: bool = True,
-        pull_limit: app_commands.Range[int, 1] | None = None,
     ) -> None:
-        """Xóa sạch server đích và khôi phục toàn bộ khung + Verify + kéo mem."""
+        """Xóa sạch server đích và khôi phục toàn bộ khung + cấu hình BOT + Verify."""
         await self._execute_restore(
             ctx,
             target_guild_id,
             source_guild_id,
-            pull_members=pull_members,
-            pull_limit=pull_limit,
         )
 
 

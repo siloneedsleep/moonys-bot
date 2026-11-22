@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING, Any
 import discord
 
 from bot.cogs.security_verify import (
-    PULL_PACE_SECONDS,
     SecurityVerify,
     find_existing_verify_channel,
 )
@@ -44,8 +43,6 @@ from bot.utils.discord_io import (
 )
 from bot.utils.embed_factory import EmbedFactory, Tone
 from bot.utils.guild_guard import ADMIN_CONTACT_ID, allow_guild_id
-from bot.utils.security_helpers import members
-from bot.web.oauth_server import OAuthError
 
 if TYPE_CHECKING:
     from bot.main import Moonys
@@ -105,16 +102,6 @@ class VerifyActivationResult:
 
 
 @dataclass(frozen=True, slots=True)
-class PullMigrationResult:
-    attempted: bool
-    pulled: int = 0
-    already_in: int = 0
-    failed: int = 0
-    role_id: int | None = None
-    note: str = ""
-
-
-@dataclass(frozen=True, slots=True)
 class AioMigrationResult:
     source_guild_id: int
     source_guild_name: str
@@ -128,7 +115,6 @@ class AioMigrationResult:
     autores_cloned: int
     remapped_config: GuildConfig
     verify: VerifyActivationResult
-    pull: PullMigrationResult
     slash_synced: bool = False
     anchor_cleaned: bool = True
     bots_renamed: int = 0
@@ -421,7 +407,7 @@ async def _create_anchor_channel(
             "• Bước 1/4: ⏳ Xóa toàn bộ kênh, tin nhắn & role cũ…\n"
             "• Bước 2/4: ⚪ Tái tạo Role, Danh mục & Kênh kèm quyền\n"
             "• Bước 3/4: ⚪ Khôi phục cấu hình BOT & Moonys Security Verify\n"
-            "• Bước 4/4: ⚪ Kéo thành viên OAuth2 & Đồng bộ lệnh Slash"
+            "• Bước 4/4: ⚪ Đồng bộ lệnh Slash & biệt danh Bot (.gg/moonys)"
         ),
         Tone.WARN,
         lang="vi",
@@ -978,72 +964,6 @@ async def activate_cloned_verify_system(
     )
 
 
-async def coordinate_aio_pull_members(
-    bot: Moonys,
-    target_guild: discord.Guild,
-    member_role_id: int | None,
-    *,
-    limit: int | None = None,
-    pace_seconds: float = PULL_PACE_SECONDS,
-) -> PullMigrationResult:
-    security_bot = getattr(bot, "security_bot", None)
-    if security_bot is None:
-        return PullMigrationResult(
-            attempted=True,
-            role_id=member_role_id,
-            note="Moonys Security Bot chưa chạy cùng tiến trình — hãy dùng `/pull` trên Moonys Security.",
-        )
-
-    sec_guild = security_bot.get_guild(target_guild.id)
-    if sec_guild is None:
-        return PullMigrationResult(
-            attempted=True,
-            role_id=member_role_id,
-            note="Moonys Security Bot chưa có mặt trong server mới.",
-        )
-
-    sec_role = sec_guild.get_role(member_role_id) if member_role_id else None
-    existing_ids = {m.id for m in await members(sec_guild)}
-    candidates = await bot.db.list_verified_members()
-    already_in = sum(1 for rec in candidates if rec.user_id in existing_ids)
-    pending = [rec for rec in candidates if rec.user_id not in existing_ids]
-    if limit is not None:
-        pending = pending[:limit]
-
-    pulled = 0
-    failed = 0
-    for idx, record in enumerate(pending):
-        if idx > 0 and pace_seconds > 0:
-            await asyncio.sleep(pace_seconds)
-        try:
-            added = await security_bot.oauth.restore_member(
-                sec_guild,
-                record,
-                sec_role,
-                cross_server=True,
-            )
-            if added:
-                pulled += 1
-            else:
-                already_in += 1
-        except OAuthError as exc:
-            failed += 1
-            log.warning(
-                "AIO pull failed guild=%s user=%s: %s",
-                target_guild.id,
-                record.user_id,
-                exc,
-            )
-
-    return PullMigrationResult(
-        attempted=True,
-        pulled=pulled,
-        already_in=already_in,
-        failed=failed,
-        role_id=sec_role.id if sec_role is not None else member_role_id,
-    )
-
-
 async def _sync_slash_to_target(bot: Moonys, target_guild_id: int) -> bool:
     synced_ok = False
     target_obj = discord.Object(id=target_guild_id)
@@ -1104,11 +1024,8 @@ async def run_aio_restore(
     *,
     source_guild_id: int | None = None,
     owner_user: discord.abc.User | None = None,
-    pull_members: bool = True,
-    pull_limit: int | None = None,
     wipe_pacing: float = WIPE_PACE_SECONDS,
     rebuild_pacing: float = REBUILD_PACE_SECONDS,
-    pull_pacing: float = PULL_PACE_SECONDS,
     botnick_pacing: float = BOT_NICK_PACE_SECONDS,
 ) -> AioMigrationResult:
     if source_guild_id is not None and source_guild_id == target_guild.id:
@@ -1156,7 +1073,7 @@ async def run_aio_restore(
                             f"• Bước 1/4: ✅ Đã xóa **{wipe_summary.channels_deleted}** kênh/danh mục & **{wipe_summary.roles_deleted}** role cũ\n"
                             "• Bước 2/4: ⏳ Đang tái tạo Role, Danh mục & Kênh kèm quyền…\n"
                             "• Bước 3/4: ⚪ Khôi phục cấu hình BOT & Moonys Security Verify\n"
-                            "• Bước 4/4: ⚪ Kéo thành viên OAuth2 & Đồng bộ lệnh Slash"
+                            "• Bước 4/4: ⚪ Đồng bộ lệnh Slash & biệt danh Bot (.gg/moonys)"
                         ),
                         Tone.BRAND,
                         lang="vi",
@@ -1206,28 +1123,11 @@ async def run_aio_restore(
         if auto_cog is not None and hasattr(auto_cog, "invalidate_cache"):
             auto_cog.invalidate_cache(target_guild.id)
 
-        # 7. Auto-activate & pin Moonys Security Verify panel in restored verify channel
         verify_result = await activate_cloned_verify_system(
             bot, target_guild, remapped_cfg
         )
         remapped_cfg = await bot.db.config(target_guild.id)
 
-        # 8. Pull verified OAuth2 members with new mapped security_member_role_id
-        pull_result = (
-            await coordinate_aio_pull_members(
-                bot,
-                target_guild,
-                remapped_cfg.security_member_role_id,
-                limit=pull_limit,
-                pace_seconds=pull_pacing,
-            )
-            if pull_members
-            else PullMigrationResult(
-                attempted=False, role_id=remapped_cfg.security_member_role_id
-            )
-        )
-
-        # 9. Sync slash commands to target_guild
         slash_synced = await _sync_slash_to_target(bot, target_guild.id)
 
         bots_renamed, bots_nick_skipped = await enforce_bot_nicknames(
@@ -1256,7 +1156,6 @@ async def run_aio_restore(
         autores_cloned=autores_cloned,
         remapped_config=remapped_cfg,
         verify=verify_result,
-        pull=pull_result,
         slash_synced=slash_synced,
         anchor_cleaned=anchor_cleaned,
         bots_renamed=bots_renamed,
