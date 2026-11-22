@@ -34,6 +34,7 @@ from bot.utils.checks import (
 )
 from bot.utils.discord_io import Problem, acknowledge, api, attempt, log_event, respond
 from bot.utils.embed_factory import EmbedFactory, Tone
+from bot.utils.guild_guard import handle_primary_guild_join
 from bot.utils.i18n import DEFAULT_LANGUAGE, guild_lang, t
 from bot.utils.security_helpers import (
     DANGEROUS_PERMISSIONS,
@@ -881,6 +882,10 @@ class Security(MoonCog):
                     )
                 except Problem as exc:
                     log.warning("Panic recovery in %s: %s", guild.id, exc)
+
+    @commands.Cog.listener()
+    async def on_guild_join(self, guild: discord.Guild) -> None:
+        await handle_primary_guild_join(self.bot, guild)
 
     async def _guard_bot_addition(
         self, member: discord.Member, config: GuildConfig

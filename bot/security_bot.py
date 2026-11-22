@@ -7,6 +7,7 @@ from discord.ext import commands
 from bot.config import Settings
 from bot.database.adapter import Repository
 from bot.utils.command_tree import MoonysTree, sync_guild_commands
+from bot.utils.guild_guard import handle_secondary_guild_join
 from bot.utils.security_helpers import Locks
 from bot.web.oauth_server import OAuthServer
 
@@ -38,3 +39,6 @@ class MoonysSecurityBot(commands.Bot):
             )
         await self.load_extension("bot.cogs.security_verify")
         await self.sync_target_guild()
+
+    async def on_guild_join(self, guild: discord.Guild) -> None:
+        await handle_secondary_guild_join(self, guild)
