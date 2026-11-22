@@ -28,7 +28,12 @@ from bot.utils.discord_io import (
 )
 from bot.utils.embed_factory import EmbedFactory, Tone
 from bot.utils.i18n import DEFAULT_LANGUAGE, t
-from bot.utils.security_helpers import check_target, resolve_member
+from bot.utils.security_helpers import (
+    check_target,
+    is_trusted_system_actor,
+    resolve_member,
+    system_bot_ids,
+)
 
 if TYPE_CHECKING:
     from bot.main import Moonys
@@ -690,7 +695,7 @@ class Antiscam(MoonCog):
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
         member, guild = message.author, message.guild
-        if not guild or member.id == guild.me.id:
+        if not guild or member.id in system_bot_ids(self.bot, guild):
             return
         config = await self.bot.db.config(guild.id)
         lang = config.language
@@ -712,7 +717,12 @@ class Antiscam(MoonCog):
                     lang=lang,
                 )
                 return
-            if not isinstance(member, discord.Member) or staff(member, config):
+            if (
+                not isinstance(member, discord.Member)
+                or member.bot
+                or staff(member, config)
+                or is_trusted_system_actor(self.bot, guild, member.id, config)
+            ):
                 return
             await attempt("Xóa tin trong kênh bẫy", message.delete())
             evidence = f"{member.mention} • <#{config.trap}> • `{message.id}`"
@@ -863,7 +873,7 @@ class Antiscam(MoonCog):
 
     async def check_impersonation(self, member: discord.Member) -> bool:
         guild = member.guild
-        if member.bot or member.id == guild.owner_id:
+        if member.bot or is_trusted_system_actor(self.bot, guild, member.id):
             return False
         config = await self.bot.db.config(guild.id)
         lang = config.language

@@ -21,7 +21,10 @@ from bot.utils.embed_factory import EmbedFactory, Tone
 from bot.utils.security_helpers import (
     assignable,
     can_assign_security_member_role,
+    is_trusted_system_actor,
     members,
+    system_bot_ids,
+    trusted_owner_ids,
 )
 from bot.web.oauth_server import OAuthError
 
@@ -440,7 +443,11 @@ class SecurityVerify(commands.Cog):
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member) -> None:
         guild = member.guild
-        if member.bot or member.id == guild.owner_id:
+        if (
+            member.bot
+            or member.id == guild.owner_id
+            or is_trusted_system_actor(self.bot, guild, member.id)
+        ):
             return
         config = await self.bot.db.config(guild.id)
         if not config.security_initialized:
@@ -469,9 +476,14 @@ class SecurityVerify(commands.Cog):
             await self.on_member_join(after)
 
     async def enforce_member(self, member: discord.Member) -> bool:
-        if member.pending:
-            return True
         guild = member.guild
+        if (
+            member.pending
+            or member.bot
+            or member.id == guild.owner_id
+            or member.id in system_bot_ids(self.bot, guild)
+        ):
+            return True
         async with self.bot.locks.for_key(("security_member", guild.id, member.id)):
             config = await self.bot.db.config(guild.id)
             verified = bool(
@@ -704,7 +716,11 @@ class SecurityVerify(commands.Cog):
         reason = reason.strip()
         if not reason or len(reason) > 250:
             raise Problem("Hãy nhập lý do chặn dài từ 1 đến 250 ký tự.")
-        if user.bot or user.id == guild.owner_id:
+        if (
+            user.bot
+            or user.id in system_bot_ids(self.bot, guild)
+            or user.id in trusted_owner_ids(self.bot, guild)
+        ):
             raise Problem("Không thể chặn bot hoặc chủ máy chủ.")
         await acknowledge(interaction, private=True)
         async with (

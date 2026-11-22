@@ -21,6 +21,14 @@ from bot.database.models import (
 )
 from bot.services.backup import capture_server_backup, restore_server_backup
 from bot.services.lockdown import Channel, Lockdown
+from bot.ui.security_panel_v2 import (
+    SecurityPanelView,
+    SecurityStats,
+    UnbanState,
+    build_bot_invite_url,
+    format_add_bot_notice,
+    parse_bot_id,
+)
 from bot.ui.views import IncidentButton, incident_view
 from bot.utils.checks import (
     MoonCog,
@@ -34,7 +42,6 @@ from bot.utils.checks import (
 )
 from bot.utils.discord_io import Problem, acknowledge, api, attempt, log_event, respond
 from bot.utils.embed_factory import EmbedFactory, Tone
-from bot.utils.guild_guard import handle_primary_guild_join
 from bot.utils.i18n import DEFAULT_LANGUAGE, guild_lang, t
 from bot.utils.security_helpers import (
     DANGEROUS_PERMISSIONS,
@@ -42,9 +49,12 @@ from bot.utils.security_helpers import (
     Velocity,
     assess_member_threat,
     check_target,
+    is_trusted_system_actor,
     members,
     replace_roles,
     resolve_member,
+    system_bot_ids,
+    trusted_owner_ids,
 )
 
 if TYPE_CHECKING:
@@ -63,6 +73,17 @@ FLOOD_MESSAGE_THRESHOLD = 3
 FLOOD_UNIQUE_MENTIONS = 5
 AUDIT_RECENT_SECONDS = 30.0
 AUDIT_RETRY_DELAYS: tuple[float, ...] = (0.0, 0.4, 1.0)
+
+
+def _audit_actor_id(entry: discord.AuditLogEntry | None) -> int | None:
+    if entry is None:
+        return None
+    user_id = getattr(entry, "user_id", None)
+    if isinstance(user_id, int):
+        return user_id
+    user = getattr(entry, "user", None)
+    uid = getattr(user, "id", None)
+    return uid if isinstance(uid, int) else None
 
 
 def _webhook_matches_channel(entry: discord.AuditLogEntry, channel_id: int) -> bool:
@@ -290,6 +311,22 @@ class Security(MoonCog):
         await self.bot.db.save(snapshot)
         return snapshot
 
+    def _security_bot_id(self) -> int | None:
+        raw = getattr(self.bot.settings, "security_client_id", None)
+        if isinstance(raw, int):
+            return raw
+        if isinstance(raw, str):
+            stripped = raw.strip()
+            if stripped.isascii() and stripped.isdecimal():
+                return int(stripped)
+        return None
+
+    def _protected_bot_ids(self, guild: discord.Guild) -> set[int]:
+        return system_bot_ids(self.bot, guild)
+
+    def _owner_ids(self, guild: discord.Guild) -> set[int]:
+        return trusted_owner_ids(self.bot, guild)
+
     async def is_nuke_exempt(
         self,
         guild: discord.Guild,
@@ -297,16 +334,7 @@ class Security(MoonCog):
         config: GuildConfig,
     ) -> bool:
         uid = actor if isinstance(actor, int) else actor.id
-        bot_ids = {guild.me.id} if guild.me else set()
-        if self.bot.user is not None:
-            bot_ids.add(self.bot.user.id)
-        if (
-            uid == guild.owner_id
-            or uid in bot_ids
-            or uid in config.whitelisted_user_ids
-        ):
-            return True
-        if self.bot.settings.owner_id is not None and uid == self.bot.settings.owner_id:
+        if is_trusted_system_actor(self.bot, guild, uid, config):
             return True
         user_obj = (
             actor
@@ -319,12 +347,7 @@ class Security(MoonCog):
         self, guild: discord.Guild, inviter: discord.abc.User | int
     ) -> bool:
         uid = inviter if isinstance(inviter, int) else inviter.id
-        bot_ids = {guild.me.id} if guild.me else set()
-        if self.bot.user is not None:
-            bot_ids.add(self.bot.user.id)
-        if uid == guild.owner_id or uid in bot_ids:
-            return True
-        if self.bot.settings.owner_id is not None and uid == self.bot.settings.owner_id:
+        if is_trusted_system_actor(self.bot, guild, uid):
             return True
         user_obj = (
             inviter
@@ -351,6 +374,10 @@ class Security(MoonCog):
         force_ban: bool = False,
     ) -> str:
         lang = config.language
+        if actor.id in self._protected_bot_ids(guild) or actor.id in self._owner_ids(
+            guild
+        ):
+            return t(lang, "security.outside_hierarchy")
         if force_ban or config.anti_nuke_punishment == "ban":
             try:
                 check_target(actor)
@@ -631,6 +658,140 @@ class Security(MoonCog):
             lang=lang,
         )
 
+    def companion_security_bot_id(self) -> int | None:
+        return self._security_bot_id()
+
+    async def security_stats_snapshot(self, guild_id: int) -> SecurityStats:
+        own_count, eligible_count, blocked = await asyncio.gather(
+            self.bot.db.count_verified_members(source_guild_id=guild_id),
+            self.bot.db.count_verified_members(destination_guild_id=guild_id),
+            self.bot.db.count_security_blacklist(),
+        )
+        return SecurityStats(
+            own_verified=own_count,
+            eligible_restore=eligible_count,
+            blacklisted=blocked,
+        )
+
+    async def prepare_trusted_bot(
+        self, guild: discord.Guild, bot_id: int
+    ) -> tuple[GuildConfig, bool, UnbanState]:
+        self_ids = {guild.me.id} if guild.me else set()
+        if self.bot.user is not None:
+            self_ids.add(self.bot.user.id)
+        if bot_id in self_ids:
+            raise Problem.from_key("secpanel.err.self_bot")
+
+        existing_member = guild.get_member(bot_id)
+        if existing_member is not None and not existing_member.bot:
+            raise Problem.from_key("secpanel.err.not_a_bot")
+        cached_user = self.bot.get_user(bot_id)
+        if cached_user is not None and not cached_user.bot:
+            raise Problem.from_key("secpanel.err.not_a_bot")
+
+        async with self.bot.locks.for_key(("security_panel", guild.id)):
+            config = await self.bot.db.config(guild.id)
+            added = bot_id not in config.trusted_bot_ids
+            if added:
+                config = await self.bot.db.configure(
+                    guild.id, trusted_bot_ids=[*config.trusted_bot_ids, bot_id]
+                )
+
+        unban_state: UnbanState
+        if existing_member is not None:
+            unban_state = "in_guild"
+        else:
+            try:
+                await guild.unban(
+                    discord.Object(id=bot_id),
+                    reason="Moonys /security: gỡ Ban để mời Bot tin cậy vào server",
+                )
+                unban_state = "unbanned"
+            except discord.NotFound:
+                unban_state = "not_banned"
+            except (
+                discord.Forbidden,
+                discord.HTTPException,
+                AttributeError,
+                RuntimeError,
+            ):
+                unban_state = "unban_failed"
+        return config, added, unban_state
+
+    async def remove_trusted_bot(
+        self, guild: discord.Guild, bot_id: int
+    ) -> tuple[GuildConfig, bool]:
+        async with self.bot.locks.for_key(("security_panel", guild.id)):
+            config = await self.bot.db.config(guild.id)
+            if bot_id not in config.trusted_bot_ids:
+                return config, False
+            updated = await self.bot.db.configure(
+                guild.id,
+                trusted_bot_ids=[
+                    bid for bid in config.trusted_bot_ids if bid != bot_id
+                ],
+            )
+            return updated, True
+
+    @hybrid(name="security", aliases=["sec", "secbot"])
+    @app_commands.default_permissions(administrator=True)
+    @app_commands.describe(
+        bot_id="ID Bot, @mention hoặc Link mời OAuth2 để whitelist, gỡ ban & lấy link mời (tùy chọn)"
+    )
+    @is_guild_owner()
+    async def security_panel(
+        self, ctx: commands.Context[Any], bot_id: str | None = None
+    ) -> None:
+        """Mở bảng cấu hình Moonys Security Bot & thêm Bot tin cậy (Components V2)."""
+        guild = guild_of(ctx)
+        await require_guild_owner(self.bot, guild, ctx.author)
+        parsed_bot_id = parse_bot_id(bot_id) if bot_id and bot_id.strip() else None
+
+        if ctx.interaction is not None:
+            await api(
+                "Mở bảng Moonys Security",
+                ctx.interaction.response.defer(ephemeral=True, thinking=True),
+            )
+
+        last_added_bot: tuple[int, str] | None = None
+        notice = ""
+        if parsed_bot_id is not None:
+            config, added, unban_state = await self.prepare_trusted_bot(
+                guild, parsed_bot_id
+            )
+            invite_url = build_bot_invite_url(parsed_bot_id, guild, perm_mode="admin")
+            last_added_bot = (parsed_bot_id, invite_url)
+            notice = format_add_bot_notice(
+                config.language, parsed_bot_id, added, unban_state
+            )
+        else:
+            config = await self.bot.db.config(guild.id)
+
+        stats = await self.security_stats_snapshot(guild.id)
+        view = SecurityPanelView(
+            self.bot,
+            self,
+            guild,
+            ctx.author.id,
+            config,
+            stats,
+            notice=notice,
+            last_added_bot=last_added_bot,
+        )
+        if ctx.interaction is not None:
+            sent_slash = await api(
+                "Hiển thị bảng Moonys Security",
+                ctx.interaction.edit_original_response(view=view),
+            )
+            view.message = sent_slash
+            return
+
+        sent_prefix = await api(
+            "Hiển thị bảng Moonys Security",
+            ctx.send(view=view),
+        )
+        view.message = sent_prefix
+
     @hybrid()
     @app_commands.default_permissions(administrator=True)
     @is_guild_owner()
@@ -883,26 +1044,24 @@ class Security(MoonCog):
                 except Problem as exc:
                     log.warning("Panic recovery in %s: %s", guild.id, exc)
 
-    @commands.Cog.listener()
-    async def on_guild_join(self, guild: discord.Guild) -> None:
-        await handle_primary_guild_join(self.bot, guild)
-
     async def _guard_bot_addition(
         self, member: discord.Member, config: GuildConfig
     ) -> None:
         guild = member.guild
         if (
-            guild.me and member.id == guild.me.id
-        ) or member.id in config.trusted_bot_ids:
+            member.id in self._protected_bot_ids(guild)
+            or member.id in config.trusted_bot_ids
+        ):
             return
         lang = config.language
         entry = await self._find_audit_entry(
             guild, discord.AuditLogAction.bot_add, member.id
         )
+        inviter_id = _audit_actor_id(entry)
         if entry is not None:
             self._mark_seen(entry.id)
-            if entry.user_id is not None and await self._is_bot_inviter_immune(
-                guild, entry.user_id
+            if inviter_id is not None and await self._is_bot_inviter_immune(
+                guild, inviter_id
             ):
                 return
 
@@ -925,9 +1084,9 @@ class Security(MoonCog):
 
         inviter_text = t(lang, "botguard.inviter_unknown")
         inviter_status = t(lang, "botguard.inviter_unknown")
-        if entry is not None and entry.user_id is not None:
+        if inviter_id is not None:
             try:
-                inviter = await resolve_member(guild, entry.user_id)
+                inviter = await resolve_member(guild, inviter_id)
                 inviter_text = f"{inviter.mention} (`{inviter.id}`)"
                 inviter_status = await self._punish_actor(
                     guild,
@@ -936,7 +1095,7 @@ class Security(MoonCog):
                     f"Moonys Anti-Nuke: thêm bot trái phép {member.id}",
                 )
             except Problem as exc:
-                inviter_text = f"<@{entry.user_id}> (`{entry.user_id}`)"
+                inviter_text = f"<@{inviter_id}> (`{inviter_id}`)"
                 inviter_status = exc.render(lang)
 
         await self._notify_owner_and_log(
@@ -1048,6 +1207,8 @@ class Security(MoonCog):
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member) -> None:
         guild = member.guild
+        if member.id in self._protected_bot_ids(guild):
+            return
         config = await self.bot.db.config(guild.id)
         lang = config.language
 
@@ -1190,12 +1351,13 @@ class Security(MoonCog):
         entry = await self._find_audit_entry(
             guild, discord.AuditLogAction.channel_delete, channel.id
         )
-        if entry is None or not self._mark_seen(entry.id) or entry.user_id is None:
+        actor_id = _audit_actor_id(entry)
+        if entry is None or not self._mark_seen(entry.id) or actor_id is None:
             return
         config = await self.bot.db.config(guild.id)
-        if await self.is_nuke_exempt(guild, entry.user_id, config):
+        if await self.is_nuke_exempt(guild, actor_id, config):
             return
-        actor = await resolve_member(guild, entry.user_id)
+        actor = await resolve_member(guild, actor_id)
         lang = config.language
         outcome = await self._punish_actor(
             guild,
@@ -1225,12 +1387,13 @@ class Security(MoonCog):
         entry = await self._find_audit_entry(
             guild, discord.AuditLogAction.role_delete, role.id
         )
-        if entry is None or not self._mark_seen(entry.id) or entry.user_id is None:
+        actor_id = _audit_actor_id(entry)
+        if entry is None or not self._mark_seen(entry.id) or actor_id is None:
             return
         config = await self.bot.db.config(guild.id)
-        if await self.is_nuke_exempt(guild, entry.user_id, config):
+        if await self.is_nuke_exempt(guild, actor_id, config):
             return
-        actor = await resolve_member(guild, entry.user_id)
+        actor = await resolve_member(guild, actor_id)
         lang = config.language
         outcome = await self._punish_actor(
             guild,
@@ -1273,12 +1436,13 @@ class Security(MoonCog):
         entry = await self._find_audit_entry(
             guild, discord.AuditLogAction.role_update, after.id
         )
-        if entry is None or not self._mark_seen(entry.id) or entry.user_id is None:
+        actor_id = _audit_actor_id(entry)
+        if entry is None or not self._mark_seen(entry.id) or actor_id is None:
             return
         config = await self.bot.db.config(guild.id)
-        if await self.is_nuke_exempt(guild, entry.user_id, config):
+        if await self.is_nuke_exempt(guild, actor_id, config):
             return
-        actor = await resolve_member(guild, entry.user_id)
+        actor = await resolve_member(guild, actor_id)
         lang = config.language
         self._reverting_roles.add(key)
         try:
@@ -1355,11 +1519,12 @@ class Security(MoonCog):
             config = await self.bot.db.config(guild.id)
             lang = config.language
             for entry in reversed(entries):
-                if not self._mark_seen(entry.id) or entry.user_id is None:
+                actor_id = _audit_actor_id(entry)
+                if not self._mark_seen(entry.id) or actor_id is None:
                     continue
-                if await self.is_nuke_exempt(guild, entry.user_id, config):
+                if await self.is_nuke_exempt(guild, actor_id, config):
                     continue
-                actor = await resolve_member(guild, entry.user_id)
+                actor = await resolve_member(guild, actor_id)
                 webhook_id = int(getattr(entry.target, "id", 0) or 0)
                 deleted = await self._delete_webhook_object(
                     channel, webhook_id, entry.target
@@ -1434,15 +1599,16 @@ class Security(MoonCog):
     @commands.Cog.listener()
     async def on_member_ban(self, guild: discord.Guild, user: discord.User) -> None:
         entry = await self._find_audit_entry(guild, discord.AuditLogAction.ban, user.id)
-        if entry is None or not self._mark_seen(entry.id) or entry.user_id is None:
+        actor_id = _audit_actor_id(entry)
+        if entry is None or not self._mark_seen(entry.id) or actor_id is None:
             return
         config = await self.bot.db.config(guild.id)
-        if await self.is_nuke_exempt(guild, entry.user_id, config):
+        if await self.is_nuke_exempt(guild, actor_id, config):
             return
-        count = self.mass_mod.add((guild.id, entry.user_id), MASS_MOD_WINDOW)
+        count = self.mass_mod.add((guild.id, actor_id), MASS_MOD_WINDOW)
         if count < MASS_MOD_LIMIT:
             return
-        actor = await resolve_member(guild, entry.user_id)
+        actor = await resolve_member(guild, actor_id)
         await self._trigger_mass_mod_defense(
             guild,
             actor,
@@ -1482,14 +1648,15 @@ class Security(MoonCog):
                 return
             if entry is not None:
                 break
-        if entry is None or not self._mark_seen(entry.id) or entry.user_id is None:
+        actor_id = _audit_actor_id(entry)
+        if entry is None or not self._mark_seen(entry.id) or actor_id is None:
             return
         config = await self.bot.db.config(guild.id)
-        if await self.is_nuke_exempt(guild, entry.user_id, config):
+        if await self.is_nuke_exempt(guild, actor_id, config):
             return
         lang = config.language
         if entry.action == discord.AuditLogAction.member_prune:
-            actor = await resolve_member(guild, entry.user_id)
+            actor = await resolve_member(guild, actor_id)
             await self._trigger_mass_mod_defense(
                 guild,
                 actor,
@@ -1500,10 +1667,10 @@ class Security(MoonCog):
             )
             return
 
-        count = self.mass_mod.add((guild.id, entry.user_id), MASS_MOD_WINDOW)
+        count = self.mass_mod.add((guild.id, actor_id), MASS_MOD_WINDOW)
         if count < MASS_MOD_LIMIT:
             return
-        actor = await resolve_member(guild, entry.user_id)
+        actor = await resolve_member(guild, actor_id)
         await self._trigger_mass_mod_defense(
             guild,
             actor,
@@ -1516,7 +1683,7 @@ class Security(MoonCog):
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
         guild = message.guild
-        if guild is None or (guild.me and message.author.id == guild.me.id):
+        if guild is None or message.author.id in self._protected_bot_ids(guild):
             return
         if not _is_mass_mention_message(message):
             return

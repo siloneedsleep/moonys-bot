@@ -164,7 +164,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_command_inventory_and_setup_payloads(self) -> None:
         self.assertEqual(len(self.bot.cogs), 15)
-        self.assertEqual(len(self.bot.tree.get_commands()), 53)
+        self.assertEqual(len(self.bot.tree.get_commands()), 54)
         self.assertIsNone(self.bot.help_command)
         self.assertIn("bot.cogs.help", self.bot.extensions)
         self.assertIn("bot.cogs.admin", self.bot.extensions)
@@ -214,6 +214,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             "mute",
             "purge",
             "say",
+            "security",
             "serverinfo",
             "setbal",
             "sync",
@@ -1126,12 +1127,32 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
                 auto_coin_payout=300,
             )
 
-        posted.edit.assert_awaited_once()
+        # Single fast Components V2 card send: no redundant edit and no emoji reactions
+        posted.edit.assert_not_awaited()
+        posted.add_reaction.assert_not_awaited()
         created = await self.bot.db.find(GiveawayData, guild.id, 99001)
         self.assertIsNotNone(created)
         self.assertEqual(created.prize, "MoonCoin Jackpot")
         self.assertEqual(created.auto_coin_payout, 300)
         self.assertIsInstance(staff_ctx.send.await_args.kwargs["embed"], discord.Embed)
+
+        # Clicking a button with id=0 (from single-send card) resolves giveaway via interaction.message.id
+        zero_btn = GiveawayJoinButton(guild.id, 0, count=0)
+        zero_inter = MagicMock(spec=discord.Interaction)
+        zero_inter.client = self.bot
+        zero_inter.guild = guild
+        zero_inter.guild_id = guild.id
+        zero_inter.user = guild.get_member(42)
+        zero_inter.message = posted
+        zero_inter.response.is_done.return_value = False
+        zero_inter.response.send_message = AsyncMock()
+        zero_inter.followup.send = AsyncMock()
+        await zero_btn.callback(zero_inter)
+        zero_inter.response.send_message.assert_awaited_once()
+        self.assertIn(
+            "42", (await self.bot.db.find(GiveawayData, guild.id, 99001)).entrants
+        )
+        posted.edit.assert_awaited_once()
 
         # /glist displays active giveaway wrapped in EmbedFactory for authorized manager/owner
         list_ctx = make_ctx(guild.get_member(99))
@@ -2163,7 +2184,9 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(rebuilt.giveaway, exp_msg)
 
-        # 5. Reaction add/remove + button leave toggle update live entrant count
+        # 5. Reaction listeners removed (Components V2 buttons only) + button join/leave + burst coalescing
+        self.assertFalse(hasattr(cog, "on_raw_reaction_add"))
+        self.assertFalse(hasattr(cog, "on_raw_reaction_remove"))
         gw_live = GiveawayData(
             guild_id=guild.id,
             id=77002,
@@ -2177,33 +2200,46 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         await self.bot.db.save(gw_live)
 
         card_msg = MagicMock()
+        card_msg.id = 77002
         card_msg.edit = AsyncMock()
+
+        def _make_btn_inter(user: discord.Member) -> MagicMock:
+            inter = MagicMock(spec=discord.Interaction)
+            inter.client = self.bot
+            inter.guild = guild
+            inter.guild_id = guild.id
+            inter.user = user
+            inter.message = card_msg
+            inter.response.is_done.return_value = False
+            inter.response.defer = AsyncMock()
+            inter.response.send_message = AsyncMock()
+            inter.followup.send = AsyncMock()
+            return inter
+
         with (
             patch.object(self.bot, "get_guild", return_value=guild),
             patch.object(
                 discord.TextChannel, "fetch_message", AsyncMock(return_value=card_msg)
             ),
         ):
-            # User 41 joins via reaction
-            rx_add = SimpleNamespace(
-                guild_id=guild.id,
-                message_id=77002,
-                user_id=41,
-                member=guild.get_member(41),
-                emoji=discord.PartialEmoji(name="🎉"),
-            )
-            await cog.on_raw_reaction_add(rx_add)
+            # User 41 joins via Components V2 button -> immediate direct response (no defer) & card update
+            join_inter = _make_btn_inter(guild.get_member(41))
+            await cog.handle_join(join_inter, guild, 77002)
+            join_inter.response.defer.assert_not_awaited()
+            join_inter.response.send_message.assert_awaited_once()
             saved = await self.bot.db.find(GiveawayData, guild.id, 77002)
             self.assertEqual(saved.entrants, {"41": 1})
             btn_label = card_msg.edit.await_args.kwargs["view"].join_button.label
             self.assertEqual(btn_label, "🎉 Tham gia (1)")
 
-            # User 41 leaves via reaction remove
-            await cog.on_raw_reaction_remove(rx_add)
+            # Immediate burst second click (User 41 leaves) responds instantly & coalesces card edit
+            leave_inter = _make_btn_inter(guild.get_member(41))
+            await cog.handle_join(leave_inter, guild, 77002)
+            leave_inter.response.send_message.assert_awaited_once()
             saved = await self.bot.db.find(GiveawayData, guild.id, 77002)
             self.assertEqual(saved.entrants, {})
-            btn_label = card_msg.edit.await_args.kwargs["view"].join_button.label
-            self.assertEqual(btn_label, "🎉 Tham gia (0)")
+            self.assertEqual(card_msg.edit.await_count, 1)
+            self.assertIn((guild.id, 77002), cog._pending_cards)
 
             # Uncached valid entrant (ID 55555 not in guild.members) is NOT dropped on finalize
             saved.entrants = {"55555": 1}
@@ -2219,6 +2255,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             ):
                 ended = await cog.finalize(guild, 77002, scheduled=False)
                 self.assertEqual(ended.winners, [55555])
+                self.assertNotIn((guild.id, 77002), cog._pending_cards)
 
     async def test_gconfig_live_preview_modals_reset_and_entrants_list_pagination(
         self,
@@ -2500,7 +2537,9 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             inter.user = user
             inter.response.is_done.return_value = False
             inter.response.defer = AsyncMock()
+            inter.response.send_message = AsyncMock()
             inter.response.edit_message = AsyncMock()
+            inter.edit_original_response = AsyncMock()
             sent_msg = MagicMock()
             sent_msg.edit = AsyncMock()
             inter.message = sent_msg
@@ -2529,12 +2568,13 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             empty_inter.followup.send.await_args.kwargs["embed"].description,
         )
 
-        # Single-page weighted entrants (sorted by ticket weight desc)
+        # Single-page weighted entrants (direct response, no defer round-trip)
         gw_list_data.entrants = {"41": 3, "42": 1}
         await self.bot.db.save(gw_list_data)
         small_inter = _make_list_inter(member_regular)
         await cog.handle_list(small_inter, guild, 77050)
-        small_kwargs = small_inter.followup.send.await_args.kwargs
+        small_inter.response.defer.assert_not_awaited()
+        small_kwargs = small_inter.response.send_message.await_args.kwargs
         self.assertTrue(small_kwargs["ephemeral"])
         self.assertNotIn("view", small_kwargs)
         desc = small_kwargs["embed"].description
@@ -2543,12 +2583,13 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("75.0%", desc)
         self.assertLess(desc.index("<@41>"), desc.index("<@42>"))
 
-        # Multi-page entrants (18 > 15 per page) with GiveawayEntrantsView
+        # Multi-page entrants (18 > 15 per page) with GiveawayEntrantsView (direct response)
         gw_list_data.entrants = {str(1000 + i): 2 if i == 0 else 1 for i in range(18)}
         await self.bot.db.save(gw_list_data)
         paged_inter = _make_list_inter(member_regular)
         await cog.handle_list(paged_inter, guild, 77050)
-        paged_kwargs = paged_inter.followup.send.await_args.kwargs
+        paged_inter.response.defer.assert_not_awaited()
+        paged_kwargs = paged_inter.response.send_message.await_args.kwargs
         self.assertTrue(paged_kwargs["ephemeral"])
         entrants_view = paged_kwargs["view"]
         self.assertIsInstance(entrants_view, GiveawayEntrantsView)
@@ -3474,14 +3515,14 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         # 1. Default target guild is 1516046884609720350 and in-memory tree stays intact
         self.assertEqual(DEFAULT_TARGET_GUILD_ID, 1516046884609720350)
         self.assertEqual(self.bot.settings.target_guild_id, 1516046884609720350)
-        self.assertEqual(len(self.bot.tree.get_commands()), 53)
+        self.assertEqual(len(self.bot.tree.get_commands()), 54)
         self.assertEqual(
             len(
                 self.bot.tree.get_commands(
                     guild=discord.Object(id=DEFAULT_TARGET_GUILD_ID)
                 )
             ),
-            53,
+            54,
         )
 
         # 2. sync_target_guild copies global -> guild, syncs guild, clears global via HTTP without wiping self.tree
@@ -3499,13 +3540,13 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         ):
             target_id, synced = await self.bot.sync_target_guild()
             self.assertEqual(target_id, 1516046884609720350)
-            self.assertEqual(len(synced), 53)
+            self.assertEqual(len(synced), 54)
             mock_sync.assert_awaited_once_with(
                 guild=discord.Object(id=1516046884609720350)
             )
             mock_clear_global.assert_awaited_once_with(999888777, [])
             # In-memory global command tree MUST NOT be wiped
-            self.assertEqual(len(self.bot.tree.get_commands()), 53)
+            self.assertEqual(len(self.bot.tree.get_commands()), 54)
 
         # 3. /sync & !sync reject regular members and Guild Owners (Owner BOT only)
         def _make_ctx(author: discord.Member) -> MagicMock:
@@ -3540,9 +3581,9 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             mock_clear_global.assert_awaited_once_with(999888777, [])
             embed = ok_ctx.send.await_args.kwargs["embed"]
             self.assertIn("Đã đồng bộ lệnh Slash thành công", embed.title)
-            self.assertIn("53", embed.description)
+            self.assertIn("54", embed.description)
             self.assertIn("1516046884609720350", embed.description)
-            self.assertEqual(len(self.bot.tree.get_commands()), 53)
+            self.assertEqual(len(self.bot.tree.get_commands()), 54)
 
         # 5. /help displays sync under [Owner BOT] only for Owner BOT
         self.assertNotIn("sync", await help_cog._visible_commands(guild_owner))
@@ -5240,3 +5281,491 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         owner_vis = await help_cog._visible_commands(guild_owner)
         self.assertEqual(owner_vis["autores"].badge, "[Owner Server]")
         self.assertIn("ar", owner_vis["autores"].aliases)
+
+    async def test_security_bot_whitelist_and_owner_bot_add_exemption(self) -> None:
+        guild = self.guild
+        security = self.bot.get_cog("Security")
+        quarantine = self.bot.get_cog("Quarantine")
+        security_bot_id = 999888777
+        self.bot.settings = Settings(
+            "offline",
+            "!",
+            "",
+            "test",
+            Path(":memory:"),
+            None,
+            owner_id=None,
+            security_client_id=str(security_bot_id),
+        )
+        await self.bot.db.configure(
+            guild.id,
+            trusted_bot_ids=[],
+            whitelisted_user_ids=[],
+            room=201,
+            quarantine_role=103,
+        )
+
+        companion = MagicMock(spec=discord.Member)
+        companion.id = security_bot_id
+        companion.name = "MoonysSecurity"
+        companion.mention = f"<@{security_bot_id}>"
+        companion.bot = True
+        companion.guild = guild
+        companion.avatar = None
+        companion.roles = [guild.default_role, guild.get_role(102)]
+        companion.top_role = guild.get_role(102)
+        companion.guild_permissions = discord.Permissions.none()
+        companion.created_at = discord.utils.utcnow()
+        companion.public_flags = discord.PublicUserFlags._from_value(0)
+
+        # 1. Companion security bot joining is strictly whitelisted even if invited by non-owner / missing audit log
+        with (
+            patch.object(discord.Guild, "ban", AsyncMock()) as ban_mock,
+            patch.object(discord.Member, "edit", AsyncMock()) as edit_mock,
+            patch.object(quarantine, "open_case", AsyncMock()) as q_mock,
+        ):
+            await security.on_member_join(companion)
+            await security._guard_bot_addition(
+                companion, await self.bot.db.config(guild.id)
+            )
+            ban_mock.assert_not_awaited()
+            edit_mock.assert_not_awaited()
+            q_mock.assert_not_awaited()
+
+        # 2. Companion security bot is exempt across Anti-Nuke, wave purge, mention flood, and direct _punish_actor
+        config = await self.bot.db.config(guild.id)
+        self.assertTrue(await security.is_nuke_exempt(guild, companion, config))
+        self.assertTrue(await security.is_nuke_exempt(guild, security_bot_id, config))
+
+        entries: list[SimpleNamespace] = [
+            SimpleNamespace(
+                id=9801,
+                action=discord.AuditLogAction.channel_delete,
+                target=SimpleNamespace(id=201),
+                user_id=security_bot_id,
+                created_at=discord.utils.utcnow(),
+            )
+        ]
+
+        async def companion_logs(
+            self_guild: discord.Guild, **kwargs: object
+        ) -> AsyncIterator[SimpleNamespace]:
+            for item in entries:
+                yield item
+
+        before_role = MagicMock(spec=discord.Role)
+        before_role.id = 102
+        before_role.name = "Ordinary"
+        before_role.guild = guild
+        before_role.permissions = discord.Permissions(send_messages=True)
+
+        after_role = MagicMock(spec=discord.Role)
+        after_role.id = 102
+        after_role.name = "Ordinary"
+        after_role.mention = "<@&102>"
+        after_role.guild = guild
+        after_role.permissions = discord.Permissions(
+            send_messages=True, administrator=True
+        )
+        after_role.edit = AsyncMock()
+
+        with (
+            patch.object(discord.Guild, "audit_logs", companion_logs),
+            patch.object(discord.Guild, "ban", AsyncMock()) as ban_mock,
+            patch.object(discord.Member, "edit", AsyncMock()) as edit_mock,
+            patch.object(quarantine, "open_case", AsyncMock()) as q_mock,
+            patch.object(security, "panic_change", AsyncMock()) as panic_mock,
+        ):
+            await security.on_guild_channel_delete(
+                SimpleNamespace(id=201, name="general", guild=guild)
+            )
+
+            entries[:] = [
+                SimpleNamespace(
+                    id=9802,
+                    action=discord.AuditLogAction.role_delete,
+                    target=SimpleNamespace(id=102),
+                    user_id=security_bot_id,
+                    created_at=discord.utils.utcnow(),
+                )
+            ]
+            await security.on_guild_role_delete(
+                SimpleNamespace(id=102, name="Ordinary", guild=guild)
+            )
+
+            entries[:] = [
+                SimpleNamespace(
+                    id=9803,
+                    action=discord.AuditLogAction.role_update,
+                    target=SimpleNamespace(id=102),
+                    user_id=security_bot_id,
+                    created_at=discord.utils.utcnow(),
+                )
+            ]
+            await security.on_guild_role_update(before_role, after_role)
+            after_role.edit.assert_not_awaited()
+
+            entries[:] = [
+                SimpleNamespace(
+                    id=9804,
+                    action=discord.AuditLogAction.webhook_create,
+                    target=SimpleNamespace(id=9901, channel_id=201),
+                    user_id=security_bot_id,
+                    created_at=discord.utils.utcnow(),
+                )
+            ]
+            await security.on_webhooks_update(guild.get_channel(201))
+
+            for idx in range(2):
+                entries[:] = [
+                    SimpleNamespace(
+                        id=9810 + idx,
+                        action=discord.AuditLogAction.ban,
+                        target=SimpleNamespace(id=4000 + idx),
+                        user_id=security_bot_id,
+                        created_at=discord.utils.utcnow(),
+                    )
+                ]
+                await security.on_member_ban(guild, SimpleNamespace(id=4000 + idx))
+
+            entries[:] = [
+                SimpleNamespace(
+                    id=9820,
+                    action=discord.AuditLogAction.member_prune,
+                    target=None,
+                    user_id=security_bot_id,
+                    created_at=discord.utils.utcnow(),
+                )
+            ]
+            await security.on_member_remove(SimpleNamespace(id=4005, guild=guild))
+
+            # Mass-mention flood from companion bot is ignored
+            for _ in range(4):
+                flood_msg = MagicMock(spec=discord.Message)
+                flood_msg.guild = guild
+                flood_msg.author = companion
+                flood_msg.webhook_id = None
+                flood_msg.content = "@everyone check"
+                flood_msg.mention_everyone = True
+                flood_msg.mentions = []
+                flood_msg.channel = guild.get_channel(201)
+                flood_msg.delete = AsyncMock()
+                await security.on_message(flood_msg)
+                flood_msg.delete.assert_not_awaited()
+
+            # Retroactive wave purge skips companion bot even if recorded in joins and uncached
+            security.joins.record(
+                guild.id, companion, burst_window=10, slow_window=120, now=6000.0
+            )
+            banned_cnt, quar_cnt, skipped_cnt = await security._retroactive_wave_purge(
+                guild, config, "burst", now=6001.0
+            )
+            self.assertEqual((banned_cnt, quar_cnt), (0, 0))
+            self.assertGreaterEqual(skipped_cnt, 1)
+
+            # Direct _punish_actor safeguard never strips or bans companion bot
+            await security._punish_actor(
+                guild, companion, config, "test", force_ban=True
+            )
+
+            ban_mock.assert_not_awaited()
+            edit_mock.assert_not_awaited()
+            q_mock.assert_not_awaited()
+            panic_mock.assert_not_awaited()
+
+        # 3. Guild owner (99) and OWNER_ID (914831312295165982) manually adding an untrusted bot are exempt
+        new_bot = MagicMock(spec=discord.Member)
+        new_bot.id = 888777666
+        new_bot.name = "manualbot"
+        new_bot.mention = "<@888777666>"
+        new_bot.bot = True
+        new_bot.guild = guild
+        new_bot.avatar = None
+        new_bot.top_role = guild.get_role(102)
+        new_bot.created_at = discord.utils.utcnow()
+        new_bot.public_flags = discord.PublicUserFlags._from_value(0)
+
+        for idx, inviter_id in enumerate((guild.owner_id, 914831312295165982)):
+            entries[:] = [
+                SimpleNamespace(
+                    id=9850 + idx,
+                    action=discord.AuditLogAction.bot_add,
+                    target=SimpleNamespace(id=new_bot.id),
+                    user_id=inviter_id,
+                    created_at=discord.utils.utcnow(),
+                )
+            ]
+            with (
+                patch.object(discord.Guild, "audit_logs", companion_logs),
+                patch.object(discord.Guild, "ban", AsyncMock()) as ban_mock,
+                patch.object(discord.Member, "edit", AsyncMock()) as edit_mock,
+                patch.object(discord.Member, "send", AsyncMock()) as dm_mock,
+            ):
+                await security.on_member_join(new_bot)
+                ban_mock.assert_not_awaited()
+                edit_mock.assert_not_awaited()
+                dm_mock.assert_not_awaited()
+
+        # Non-owner (41) manually adding the same untrusted bot still triggers Anti-Nuke
+        entries[:] = [
+            SimpleNamespace(
+                id=9860,
+                action=discord.AuditLogAction.bot_add,
+                target=SimpleNamespace(id=new_bot.id),
+                user_id=41,
+                created_at=discord.utils.utcnow(),
+            )
+        ]
+        with (
+            patch.object(discord.Guild, "audit_logs", companion_logs),
+            patch.object(discord.Guild, "ban", AsyncMock()) as ban_mock,
+            patch.object(discord.Member, "edit", AsyncMock()) as edit_mock,
+            patch.object(discord.Member, "send", AsyncMock()) as dm_mock,
+        ):
+            await security.on_member_join(new_bot)
+            ban_mock.assert_awaited_once()
+            self.assertEqual(ban_mock.await_args.args[0].id, new_bot.id)
+            edit_mock.assert_awaited_once()
+            dm_mock.assert_awaited_once()
+
+    async def test_security_panel_command_bot_add_unban_and_config(self) -> None:
+        from bot.ui.security_panel_v2 import (
+            AddBotModal,
+            RemoveTrustedBotSelect,
+            SecurityActionButton,
+            SecurityChannelSelect,
+            SecurityMemberRoleSelect,
+            SecurityPanelView,
+            parse_bot_id,
+            parse_permission_mode,
+        )
+
+        guild = self.guild
+        security = self.bot.get_cog("Security")
+        help_cog = self.bot.get_cog("Help")
+        guild_owner = guild.get_member(99)
+        member_regular = guild.get_member(41)
+        security_bot_id = 123456789012345678
+
+        self.bot.settings = Settings(
+            "offline",
+            "!",
+            "",
+            "test",
+            Path(":memory:"),
+            None,
+            owner_id=777,
+            security_client_id=str(security_bot_id),
+        )
+
+        # 1. Command registration & parser checks
+        self.assertIsNotNone(self.bot.get_command("security"))
+        self.assertIsNotNone(self.bot.tree.get_command("security"))
+        self.assertEqual(parse_bot_id("123456789012345678"), 123456789012345678)
+        self.assertEqual(parse_bot_id("<@!123456789012345678>"), 123456789012345678)
+        self.assertEqual(
+            parse_bot_id(
+                "https://discord.com/oauth2/authorize?client_id=555666777888&permissions=8&scope=bot"
+            ),
+            555666777888,
+        )
+        with self.assertRaises(Problem):
+            parse_bot_id("not-a-bot")
+        self.assertEqual(parse_permission_mode(""), "admin")
+        self.assertEqual(parse_permission_mode("basic"), "basic")
+        self.assertEqual(parse_permission_mode("none"), "none")
+        with self.assertRaises(Problem):
+            parse_permission_mode("superadmin")
+
+        # 2. Access control: non-owner denied, owner opens panel (with shortcut bot_id)
+        def _make_ctx(user: discord.Member, *, slash: bool = True) -> MagicMock:
+            ctx = MagicMock(spec=commands.Context)
+            ctx.guild = guild
+            ctx.author = user
+            ctx.bot = self.bot
+            ctx.send = AsyncMock(return_value=MagicMock(edit=AsyncMock()))
+            if slash:
+                inter = MagicMock(spec=discord.Interaction)
+                inter.client = self.bot
+                inter.guild = guild
+                inter.user = user
+                inter.response.is_done.return_value = False
+                inter.response.defer = AsyncMock()
+                inter.edit_original_response = AsyncMock(
+                    return_value=MagicMock(edit=AsyncMock())
+                )
+                ctx.interaction = inter
+            else:
+                ctx.interaction = None
+            return ctx
+
+        with self.assertRaises(RankDenied):
+            await security.security_panel.callback(security, _make_ctx(member_regular))
+
+        owner_ctx = _make_ctx(guild_owner, slash=True)
+        with patch.object(discord.Guild, "unban", AsyncMock()) as unban_shortcut:
+            await security.security_panel.callback(
+                security,
+                owner_ctx,
+                "https://discord.com/oauth2/authorize?client_id=555666777&scope=bot",
+            )
+            unban_shortcut.assert_awaited_once()
+            self.assertEqual(unban_shortcut.await_args.args[0].id, 555666777)
+
+        panel = owner_ctx.interaction.edit_original_response.await_args.kwargs["view"]
+        self.assertIsInstance(panel, SecurityPanelView)
+        self.assertLessEqual(panel.total_children_count, 40)
+        self.assertEqual(
+            panel.to_components()[0]["type"], discord.ComponentType.container.value
+        )
+        self.assertIn(555666777, (await self.bot.db.config(guild.id)).trusted_bot_ids)
+
+        link_urls = [
+            item.url
+            for item in panel.walk_children()
+            if isinstance(item, discord.ui.Button) and item.url
+        ]
+        self.assertTrue(
+            any(
+                f"client_id={security_bot_id}" in u and f"guild_id={guild.id}" in u
+                for u in link_urls
+            )
+        )
+        self.assertTrue(
+            any(
+                "client_id=555666777" in u and f"guild_id={guild.id}" in u
+                for u in link_urls
+            )
+        )
+
+        def _make_inter(user: discord.Member) -> MagicMock:
+            inter = MagicMock(spec=discord.Interaction)
+            inter.client = self.bot
+            inter.guild = guild
+            inter.user = user
+            inter.response.is_done.return_value = False
+            inter.response.edit_message = AsyncMock()
+            inter.response.send_modal = AsyncMock()
+            inter.edit_original_response = AsyncMock()
+            return inter
+
+        def _action_btn(action: str) -> SecurityActionButton:
+            for item in panel.walk_children():
+                if isinstance(item, SecurityActionButton) and item.action == action:
+                    return item
+            raise AssertionError(f"Missing SecurityActionButton({action})")
+
+        # 3. Prepare companion security bot (unban + whitelist)
+        with patch.object(discord.Guild, "unban", AsyncMock()) as unban_sec:
+            await _action_btn("prepare_security").callback(_make_inter(guild_owner))
+            unban_sec.assert_awaited_once()
+            self.assertEqual(unban_sec.await_args.args[0].id, security_bot_id)
+        self.assertIn(
+            security_bot_id, (await self.bot.db.config(guild.id)).trusted_bot_ids
+        )
+
+        # 4. AddBotModal rejects human member (41) and adds valid bot ID (777888999)
+        modal_inter = _make_inter(guild_owner)
+        await _action_btn("add_bot").callback(modal_inter)
+        modal = modal_inter.response.send_modal.await_args.args[0]
+        self.assertIsInstance(modal, AddBotModal)
+        modal.bot_input._value = "41"
+        modal.perm_input._value = "admin"
+        with self.assertRaises(Problem):
+            await modal.on_submit(_make_inter(guild_owner))
+
+        modal.bot_input._value = "<@777888999>"
+        modal.perm_input._value = "basic"
+        not_found = discord.NotFound(
+            SimpleNamespace(status=404, reason="Not Found"), "Unknown Ban"
+        )
+        with patch.object(discord.Guild, "unban", AsyncMock(side_effect=not_found)):
+            await modal.on_submit(_make_inter(guild_owner))
+        self.assertIn(777888999, (await self.bot.db.config(guild.id)).trusted_bot_ids)
+        self.assertIsNotNone(panel.last_added_bot)
+        self.assertEqual(panel.last_added_bot[0], 777888999)
+
+        # 5. RemoveTrustedBotSelect removes 555666777
+        remove_sel = next(
+            item
+            for item in panel.walk_children()
+            if isinstance(item, RemoveTrustedBotSelect)
+        )
+        remove_sel._values = ["555666777"]
+        await remove_sel.callback(_make_inter(guild_owner))
+        self.assertNotIn(
+            555666777, (await self.bot.db.config(guild.id)).trusted_bot_ids
+        )
+
+        # 6. Switch to Config tab: configure Member Role, Log/Verify channels, Anti-Nuke mode & 2-step /start reset
+        await _action_btn("tab:config").callback(_make_inter(guild_owner))
+        self.assertEqual(panel.tab, "config")
+        self.assertLessEqual(panel.total_children_count, 40)
+
+        role_sel = next(
+            item
+            for item in panel.walk_children()
+            if isinstance(item, SecurityMemberRoleSelect)
+        )
+        self.assertIsNotNone(role_sel)
+        with self.assertRaises(Problem):
+            await panel.set_member_role(_make_inter(guild_owner), guild.default_role)
+        safe_role = guild.get_role(102)
+        await panel.set_member_role(_make_inter(guild_owner), safe_role)
+        self.assertEqual(
+            (await self.bot.db.config(guild.id)).security_member_role_id, 102
+        )
+
+        chan_selects = [
+            item
+            for item in panel.walk_children()
+            if isinstance(item, SecurityChannelSelect)
+        ]
+        self.assertEqual(len(chan_selects), 2)
+        await panel.set_channel(
+            _make_inter(guild_owner), "security_log_channel_id", 201
+        )
+        await panel.set_channel(
+            _make_inter(guild_owner), "security_verify_channel_id", 202
+        )
+        cfg = await self.bot.db.config(guild.id)
+        self.assertEqual(cfg.security_log_channel_id, 201)
+        self.assertEqual(cfg.security_verify_channel_id, 202)
+
+        await _action_btn("toggle_punishment").callback(_make_inter(guild_owner))
+        self.assertEqual(
+            (await self.bot.db.config(guild.id)).anti_nuke_punishment, "ban"
+        )
+
+        await self.bot.db.configure(guild.id, security_initialized=True)
+        await _action_btn("refresh").callback(_make_inter(guild_owner))
+        await _action_btn("reset_start").callback(_make_inter(guild_owner))
+        self.assertTrue(panel.pending_reset)
+        self.assertTrue((await self.bot.db.config(guild.id)).security_initialized)
+        await _action_btn("reset_start").callback(_make_inter(guild_owner))
+        cfg_after = await self.bot.db.config(guild.id)
+        self.assertFalse(cfg_after.security_initialized)
+        self.assertIsNone(cfg_after.security_verify_channel_id)
+
+        # 7. Timeout disables controls but leaves OAuth link buttons clickable
+        await _action_btn("tab:bots").callback(_make_inter(guild_owner))
+        await panel.on_timeout()
+        for item in panel.walk_children():
+            if isinstance(item, discord.ui.Button) and item.url is not None:
+                self.assertFalse(item.disabled)
+            elif isinstance(
+                item,
+                (
+                    discord.ui.Button,
+                    discord.ui.Select,
+                    discord.ui.RoleSelect,
+                    discord.ui.ChannelSelect,
+                ),
+            ):
+                self.assertTrue(item.disabled)
+
+        # 8. /help integration under [Owner Server] with sec/secbot aliases
+        self.assertNotIn("security", await help_cog._visible_commands(member_regular))
+        owner_vis = await help_cog._visible_commands(guild_owner)
+        self.assertEqual(owner_vis["security"].badge, "[Owner Server]")
+        self.assertIn("sec", owner_vis["security"].aliases)

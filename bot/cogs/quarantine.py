@@ -20,7 +20,13 @@ from bot.utils.checks import (
 from bot.utils.discord_io import Problem, acknowledge, api, log_event, respond
 from bot.utils.embed_factory import EmbedFactory, Tone
 from bot.utils.i18n import t
-from bot.utils.security_helpers import assignable, check_target, members, replace_roles
+from bot.utils.security_helpers import (
+    assignable,
+    check_target,
+    members,
+    replace_roles,
+    system_bot_ids,
+)
 
 if TYPE_CHECKING:
     from bot.main import Moonys
@@ -132,7 +138,11 @@ class Quarantine(MoonCog):
             if case and case.phase not in ("opening", "open"):
                 raise Problem.from_key("quarantine.err.pending")
             check_target(member)
-            if member.bot or staff(member, config):
+            if (
+                member.bot
+                or member.id in system_bot_ids(self.bot, guild)
+                or staff(member, config)
+            ):
                 raise Problem.from_key("quarantine.err.human_only")
             room_id = case.room if case else config.room
             role_id = case.quarantine_role if case else config.quarantine_role

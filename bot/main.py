@@ -76,6 +76,7 @@ class Moonys(commands.Bot):
         )
         self.settings = settings
         self.locks = Locks()
+        self.locks.register_bot_id(settings.security_client_id)
         self._owns_repository = db is None
         if db is not None:
             self.db = db
@@ -85,6 +86,9 @@ class Moonys(commands.Bot):
         return await sync_guild_commands(self, self.settings.target_guild_id)
 
     async def setup_hook(self) -> None:
+        self.locks.register_bot_id(self.application_id)
+        if self.user is not None:
+            self.locks.register_bot_id(self.user.id)
         if self._owns_repository:
             self.db = await open_repository(self.settings)
         self.ledger = Ledger(self.db)
@@ -97,6 +101,8 @@ class Moonys(commands.Bot):
         await self.sync_target_guild()
 
     async def on_ready(self) -> None:
+        if self.user is not None:
+            self.locks.register_bot_id(self.user.id)
         owner_cog = self.get_cog("Owner")
         if owner_cog is not None and hasattr(owner_cog, "restore_presence"):
             await owner_cog.restore_presence()

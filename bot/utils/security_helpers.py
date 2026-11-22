@@ -6,6 +6,7 @@ from collections import Counter, deque
 from collections.abc import Hashable, Sequence
 from dataclasses import dataclass
 from time import monotonic
+from typing import Any
 from weakref import WeakValueDictionary
 
 import discord
@@ -27,6 +28,59 @@ DANGEROUS_PERMISSIONS: tuple[str, ...] = (
     "kick_members",
 )
 RESTORE_JOIN_WINDOW = 45.0
+DEFAULT_BOT_OWNER_ID = 914831312295165982
+
+
+def system_bot_ids(bot: Any, guild: discord.Guild | None = None) -> set[int]:
+    ids: set[int] = set()
+    if guild is not None and guild.me is not None:
+        ids.add(guild.me.id)
+    bot_user = getattr(bot, "user", None)
+    if bot_user is not None and isinstance(getattr(bot_user, "id", None), int):
+        ids.add(bot_user.id)
+    app_id = getattr(bot, "application_id", None)
+    if isinstance(app_id, int) and app_id > 0:
+        ids.add(app_id)
+    settings = getattr(bot, "settings", None)
+    raw_sec_id = getattr(settings, "security_client_id", None)
+    if isinstance(raw_sec_id, int) and raw_sec_id > 0:
+        ids.add(raw_sec_id)
+    elif isinstance(raw_sec_id, str):
+        stripped_id = raw_sec_id.strip()
+        if stripped_id.isascii() and stripped_id.isdecimal():
+            ids.add(int(stripped_id))
+    locks = getattr(bot, "locks", None)
+    reg = getattr(locks, "registered_bot_ids", None)
+    if isinstance(reg, set):
+        ids.update(reg)
+    return ids
+
+
+def trusted_owner_ids(bot: Any, guild: discord.Guild | None = None) -> set[int]:
+    ids: set[int] = {DEFAULT_BOT_OWNER_ID}
+    if guild is not None and guild.owner_id is not None:
+        ids.add(guild.owner_id)
+    settings = getattr(bot, "settings", None)
+    owner_id = getattr(settings, "owner_id", None)
+    if isinstance(owner_id, int) and owner_id > 0:
+        ids.add(owner_id)
+    return ids
+
+
+def is_trusted_system_actor(
+    bot: Any,
+    guild: discord.Guild | None,
+    target: discord.abc.Snowflake | int | None,
+    config: GuildConfig | None = None,
+) -> bool:
+    if target is None:
+        return False
+    uid = target if isinstance(target, int) else getattr(target, "id", None)
+    if not isinstance(uid, int):
+        return False
+    if uid in system_bot_ids(bot, guild) or uid in trusted_owner_ids(bot, guild):
+        return True
+    return config is not None and uid in config.whitelisted_user_ids
 
 
 def can_assign_security_member_role(role: discord.Role, config: GuildConfig) -> bool:
@@ -377,6 +431,15 @@ class Locks:
         self._locks: WeakValueDictionary[Hashable, asyncio.Lock] = WeakValueDictionary()
         self._restored_members: dict[tuple[int, int], float] = {}
         self._restore_cleanup_at = 0.0
+        self.registered_bot_ids: set[int] = set()
+
+    def register_bot_id(self, bot_id: int | str | None) -> None:
+        if isinstance(bot_id, int) and bot_id > 0:
+            self.registered_bot_ids.add(bot_id)
+        elif isinstance(bot_id, str):
+            cleaned = bot_id.strip()
+            if cleaned.isascii() and cleaned.isdecimal():
+                self.registered_bot_ids.add(int(cleaned))
 
     def mark_member_restore(self, guild_id: int, user_id: int) -> None:
         now = monotonic()

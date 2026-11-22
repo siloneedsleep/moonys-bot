@@ -27,18 +27,26 @@ class MoonysSecurityBot(commands.Bot):
         self.settings = settings
         self.db = db
         self.locks = locks
+        self.locks.register_bot_id(settings.security_client_id)
         self.oauth = OAuthServer(self)
 
     async def sync_target_guild(self) -> tuple[int, list[app_commands.AppCommand]]:
         return await sync_guild_commands(self, self.settings.target_guild_id)
 
     async def setup_hook(self) -> None:
+        self.locks.register_bot_id(self.application_id)
+        if self.user is not None:
+            self.locks.register_bot_id(self.user.id)
         if str(self.application_id) != self.settings.security_client_id:
             raise ValueError(
                 "SECURITY_CLIENT_ID phải thuộc cùng ứng dụng với SECURITY_BOT_TOKEN."
             )
         await self.load_extension("bot.cogs.security_verify")
         await self.sync_target_guild()
+
+    async def on_ready(self) -> None:
+        if self.user is not None:
+            self.locks.register_bot_id(self.user.id)
 
     async def on_guild_join(self, guild: discord.Guild) -> None:
         await handle_secondary_guild_join(self, guild)

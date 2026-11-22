@@ -22,6 +22,7 @@ from bot.utils.checks import (
 from bot.utils.discord_io import Problem, acknowledge, api, log_event, respond
 from bot.utils.embed_factory import EmbedFactory, Tone
 from bot.utils.i18n import guild_lang, t
+from bot.utils.security_helpers import system_bot_ids
 from bot.utils.time_parser import (
     MAX_TIMEOUT_SECONDS,
     format_duration,
@@ -69,7 +70,7 @@ class Moderation(MoonCog):
     ) -> None:
         if target.id == invoker.id:
             raise Problem.from_key("mod.err.self_target")
-        if self.bot.user is not None and target.id == self.bot.user.id:
+        if target.id in system_bot_ids(self.bot, guild):
             raise Problem.from_key("mod.err.bot_target")
         if target.id == guild.owner_id:
             raise Problem.from_key("mod.err.owner_target")

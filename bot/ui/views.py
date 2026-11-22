@@ -269,9 +269,13 @@ class GiveawayJoinButton(
             bot = cast("Moonys", interaction.client)
             guild = interaction.guild or bot.get_guild(self.guild)
             cog = bot.get_cog("Giveaway")
+            giveaway_id = self.giveaway or (
+                interaction.message.id if interaction.message is not None else 0
+            )
             if (
                 not guild
                 or not cog
+                or not giveaway_id
                 or (
                     self.guild
                     and interaction.guild_id
@@ -280,7 +284,7 @@ class GiveawayJoinButton(
             ):
                 raise Problem.from_key("buttons.giveaway_unavailable")
             await cast(GiveawayHandler, cog).handle_join(
-                interaction, guild, self.giveaway
+                interaction, guild, giveaway_id
             )
         except Exception as exc:  # noqa: BLE001 - DynamicItem callbacks bypass View.on_error.
             await failure(interaction, exc)
@@ -325,10 +329,13 @@ class GiveawayListButton(
             bot = cast("Moonys", interaction.client)
             guild = interaction.guild or bot.get_guild(self.guild)
             cog = bot.get_cog("Giveaway")
-            if not guild or not cog:
+            giveaway_id = self.giveaway or (
+                interaction.message.id if interaction.message is not None else 0
+            )
+            if not guild or not cog or not giveaway_id:
                 raise Problem.from_key("buttons.giveaway_unavailable")
             await cast(GiveawayHandler, cog).handle_list(
-                interaction, guild, self.giveaway
+                interaction, guild, giveaway_id
             )
         except Exception as exc:  # noqa: BLE001 - DynamicItem callbacks bypass View.on_error.
             await failure(interaction, exc)
@@ -483,6 +490,7 @@ class GiveawayEntrantsView(discord.ui.View):
         *,
         lang: str = DEFAULT_LANGUAGE,
         timeout: float = 60.0,
+        interaction: discord.Interaction | None = None,
     ) -> None:
         super().__init__(timeout=timeout)
         self.owner = owner
@@ -490,6 +498,7 @@ class GiveawayEntrantsView(discord.ui.View):
         self.lang = lang
         self.index = 0
         self.message: discord.Message | None = None
+        self.interaction: discord.Interaction | None = interaction
         self.prev_button: discord.ui.Button = discord.ui.Button(
             label="◀", style=discord.ButtonStyle.secondary
         )
@@ -542,6 +551,11 @@ class GiveawayEntrantsView(discord.ui.View):
                 child.disabled = True
         if self.message is not None:
             await attempt("Khóa danh sách đã hết hạn", self.message.edit(view=self))
+        elif self.interaction is not None:
+            await attempt(
+                "Khóa danh sách đã hết hạn",
+                self.interaction.edit_original_response(view=self),
+            )
 
     async def on_error(
         self,

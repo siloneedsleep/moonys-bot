@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import random
 import re
@@ -61,6 +62,9 @@ MAX_WINNERS = 50
 MAX_BONUS_MULTIPLIER = 20
 MAX_GIVEAWAY_PRESETS = 25
 ENTRANTS_PER_PAGE = 15
+CARD_REFRESH_COALESCE_SECONDS = 1.2
+SCHEDULER_IDLE_RECHECK_SECONDS = 30
+MEMBER_FETCH_CONCURRENCY = 5
 
 
 def validate_image_url(url: str | None) -> str | None:
@@ -611,25 +615,6 @@ def render_giveaway_embed(
     if giveaway.ends_at > 0:
         embed.timestamp = datetime.fromtimestamp(giveaway.ends_at, tz=UTC)
     return embed
-
-
-def _matches_giveaway_emoji(
-    payload_emoji: discord.PartialEmoji, config: GuildConfig
-) -> bool:
-    if str(payload_emoji) == "🎉":
-        return True
-    candidates = [
-        config.giveaway_header_emoji or "",
-        config.giveaway_template.join_button_emoji or "",
-    ]
-    for candidate in candidates:
-        if not candidate:
-            continue
-        if str(payload_emoji) == candidate:
-            return True
-        if payload_emoji.id and f":{payload_emoji.id}>" in candidate:
-            return True
-    return False
 
 
 class GConfigHeaderModal(MoonModal):
@@ -1241,6 +1226,13 @@ class Giveaway(MoonCog):
         super().__init__(bot)
         self.clock = clock
         self.random = random.SystemRandom()
+        self._next_due_at: int | None = None
+        self._last_card_edit: dict[tuple[int, int], float] = {}
+        self._pending_cards: dict[
+            tuple[int, int],
+            tuple[discord.Guild, GiveawayData, GuildConfig, discord.Message | None],
+        ] = {}
+        self._card_refresh_tasks: dict[tuple[int, int], asyncio.Task[None]] = {}
 
     async def cog_load(self) -> None:
         if not self.check_giveaways.is_running():
@@ -1249,24 +1241,43 @@ class Giveaway(MoonCog):
     async def cog_unload(self) -> None:
         if self.check_giveaways.is_running():
             self.check_giveaways.cancel()
+        for task in list(self._card_refresh_tasks.values()):
+            if not task.done():
+                task.cancel()
+        self._card_refresh_tasks.clear()
+        self._pending_cards.clear()
 
-    @tasks.loop(seconds=5)
+    def _note_upcoming(self, ends_at: int) -> None:
+        if self._next_due_at is None or ends_at < self._next_due_at:
+            self._next_due_at = ends_at
+
+    @tasks.loop(seconds=1)
     async def check_giveaways(self) -> None:
+        now = int(self.clock())
+        if self._next_due_at is not None and now < self._next_due_at:
+            return
         try:
-            await self.process_due()
+            await self.process_due(sync_next=True)
         except Exception:
             log.exception("Giveaway scheduler tick failed")
+            self._next_due_at = now + 5
 
     @check_giveaways.before_loop
     async def _before_check_giveaways(self) -> None:
         await self.bot.wait_until_ready()
 
-    async def process_due(self) -> int:
+    async def process_due(self, *, sync_next: bool = False) -> int:
         now = int(self.clock())
-        rows = await self.bot.db.due(GiveawayData, now)
+        cutoff = now + SCHEDULER_IDLE_RECHECK_SECONDS if sync_next else now
+        rows = await self.bot.db.due(GiveawayData, cutoff)
         processed = 0
+        next_due: int | None = None
         for row in rows:
             giveaway = GiveawayData(**row)
+            if giveaway.ends_at > now:
+                if next_due is None or giveaway.ends_at < next_due:
+                    next_due = giveaway.ends_at
+                continue
             guild = self.bot.get_guild(giveaway.guild_id)
             if guild is None:
                 continue
@@ -1281,6 +1292,12 @@ class Giveaway(MoonCog):
                     guild.id,
                     exc,
                 )
+        if sync_next:
+            self._next_due_at = (
+                next_due
+                if next_due is not None
+                else now + SCHEDULER_IDLE_RECHECK_SECONDS
+            )
         return processed
 
     async def _require_manager(self, ctx: commands.Context) -> discord.Member:
@@ -1292,20 +1309,34 @@ class Giveaway(MoonCog):
         self, guild: discord.Guild, entrants: dict[str, int]
     ) -> set[int]:
         eligible: set[int] = set()
+        uncached: list[int] = []
         for uid in parse_entrants(entrants):
             member = guild.get_member(uid)
             if member is not None:
                 if not member.bot:
                     eligible.add(uid)
-                continue
-            try:
-                fetched = await guild.fetch_member(uid)
-                if not fetched.bot:
-                    eligible.add(uid)
-            except discord.NotFound:
-                continue
-            except (discord.HTTPException, AttributeError):
-                eligible.add(uid)
+            else:
+                uncached.append(uid)
+
+        if not uncached:
+            return eligible
+
+        sem = asyncio.Semaphore(MEMBER_FETCH_CONCURRENCY)
+
+        async def _check_uncached(uid: int) -> int | None:
+            async with sem:
+                try:
+                    fetched = await guild.fetch_member(uid)
+                    return None if fetched.bot else uid
+                except discord.NotFound:
+                    return None
+                except (discord.HTTPException, AttributeError):
+                    return uid
+
+        results = await asyncio.gather(*(_check_uncached(uid) for uid in uncached))
+        for verified_uid in results:
+            if verified_uid is not None:
+                eligible.add(verified_uid)
         return eligible
 
     async def _enter_member(
@@ -1319,68 +1350,15 @@ class Giveaway(MoonCog):
         if member.bot:
             raise Problem.from_key("giveaway.err.bots_banned")
 
+        uid_key = str(member.id)
+        role_ids = {r.id for r in member.roles}
+        now_dt = discord.utils.utcnow()
+
         async with self.bot.locks.for_key(("giveaway", guild.id, giveaway_id)):
-            giveaway = await self.bot.db.find(GiveawayData, guild.id, giveaway_id)
-            if (
-                giveaway is None
-                or giveaway.status != "active"
-                or giveaway.ends_at <= int(self.clock())
-            ):
-                raise Problem.from_key("giveaway.err.ended")
 
-            uid_key = str(member.id)
-            if uid_key in giveaway.entrants:
-                if allow_toggle_leave and giveaway.entry_cost_mooncoin == 0:
-
-                    async def leave(tx: Transaction) -> GiveawayData:
-                        current = await tx.find(GiveawayData, guild.id, giveaway_id)
-                        if (
-                            current is None
-                            or current.status != "active"
-                            or current.ends_at <= int(self.clock())
-                        ):
-                            raise Problem.from_key("giveaway.err.ended")
-                        current.entrants.pop(uid_key, None)
-                        await tx.put(current)
-                        return current
-
-                    updated = await self.bot.db.run(leave)
-                    return updated, "left", 0, None
-                tickets = giveaway.entrants[uid_key]
-                raise Problem.from_key("giveaway.err.already_joined", tickets=tickets)
-
-            role_ids = {r.id for r in member.roles}
-            if giveaway.required_role and giveaway.required_role not in role_ids:
-                raise Problem.from_key(
-                    "giveaway.err.need_role", role_id=giveaway.required_role
-                )
-
-            now_dt = discord.utils.utcnow()
-            if giveaway.min_account_days > 0:
-                account_days = (now_dt - member.created_at).total_seconds() / 86400
-                if account_days < giveaway.min_account_days:
-                    raise Problem.from_key(
-                        "giveaway.err.account_age", days=giveaway.min_account_days
-                    )
-
-            if giveaway.min_server_days > 0:
-                if member.joined_at is None:
-                    raise Problem.from_key("giveaway.err.server_join_unknown")
-                server_days = (now_dt - member.joined_at).total_seconds() / 86400
-                if server_days < giveaway.min_server_days:
-                    raise Problem.from_key(
-                        "giveaway.err.server_days", days=giveaway.min_server_days
-                    )
-
-            weight = (
-                giveaway.bonus_multiplier
-                if giveaway.bonus_role
-                and giveaway.bonus_role in role_ids
-                and giveaway.bonus_multiplier > 1
-                else 1
-            )
-
-            async def enter(tx: Transaction) -> tuple[GiveawayData, int | None]:
+            async def mutate(
+                tx: Transaction,
+            ) -> tuple[GiveawayData, str, int, int | None]:
                 current = await tx.find(GiveawayData, guild.id, giveaway_id)
                 if (
                     current is None
@@ -1388,20 +1366,112 @@ class Giveaway(MoonCog):
                     or current.ends_at <= int(self.clock())
                 ):
                     raise Problem.from_key("giveaway.err.ended")
+
                 if uid_key in current.entrants:
-                    raise Problem.from_key("giveaway.err.already_joined_short")
+                    if allow_toggle_leave and current.entry_cost_mooncoin == 0:
+                        current.entrants.pop(uid_key, None)
+                        await tx.put(current)
+                        return current, "left", 0, None
+                    tickets = current.entrants[uid_key]
+                    raise Problem.from_key(
+                        "giveaway.err.already_joined", tickets=tickets
+                    )
+
+                if current.required_role and current.required_role not in role_ids:
+                    raise Problem.from_key(
+                        "giveaway.err.need_role", role_id=current.required_role
+                    )
+
+                if current.min_account_days > 0:
+                    account_days = (now_dt - member.created_at).total_seconds() / 86400
+                    if account_days < current.min_account_days:
+                        raise Problem.from_key(
+                            "giveaway.err.account_age", days=current.min_account_days
+                        )
+
+                if current.min_server_days > 0:
+                    if member.joined_at is None:
+                        raise Problem.from_key("giveaway.err.server_join_unknown")
+                    server_days = (now_dt - member.joined_at).total_seconds() / 86400
+                    if server_days < current.min_server_days:
+                        raise Problem.from_key(
+                            "giveaway.err.server_days", days=current.min_server_days
+                        )
+
+                weight = (
+                    current.bonus_multiplier
+                    if current.bonus_role
+                    and current.bonus_role in role_ids
+                    and current.bonus_multiplier > 1
+                    else 1
+                )
+
                 balance: int | None = None
                 if current.entry_cost_mooncoin > 0:
                     wallet = await tx.get(UserEconomy, guild.id, member.id)
                     charge(wallet, current.entry_cost_mooncoin)
                     await tx.put(wallet)
                     balance = wallet.balance
+
                 current.entrants[uid_key] = weight
                 await tx.put(current)
-                return current, balance
+                return current, "joined", weight, balance
 
-            updated, remaining_balance = await self.bot.db.run(enter)
-            return updated, "joined", weight, remaining_balance
+            return await self.bot.db.run(mutate)
+
+    async def _flush_scheduled_card(self, key: tuple[int, int], delay: float) -> None:
+        try:
+            if delay > 0:
+                await asyncio.sleep(delay)
+            pending = self._pending_cards.pop(key, None)
+            if pending is None:
+                return
+            guild, giveaway, config, message = pending
+            self._last_card_edit[key] = time.monotonic()
+            await self._refresh_card(guild, giveaway, config, message=message)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Coalesced giveaway card refresh failed for %s", key)
+        finally:
+            self._card_refresh_tasks.pop(key, None)
+            if key in self._pending_cards and key not in self._card_refresh_tasks:
+                self._card_refresh_tasks[key] = asyncio.create_task(
+                    self._flush_scheduled_card(key, CARD_REFRESH_COALESCE_SECONDS)
+                )
+
+    def _cancel_scheduled_card(self, guild_id: int, giveaway_id: int) -> None:
+        key = (guild_id, giveaway_id)
+        self._pending_cards.pop(key, None)
+        task = self._card_refresh_tasks.pop(key, None)
+        if task is not None and not task.done():
+            task.cancel()
+        self._last_card_edit.pop(key, None)
+
+    async def _update_card_fast(
+        self,
+        guild: discord.Guild,
+        giveaway: GiveawayData,
+        config: GuildConfig,
+        *,
+        message: discord.Message | None = None,
+    ) -> None:
+        key = (guild.id, giveaway.id)
+        now = time.monotonic()
+        elapsed = now - self._last_card_edit.get(key, -1e9)
+        if (
+            elapsed >= CARD_REFRESH_COALESCE_SECONDS
+            and key not in self._card_refresh_tasks
+        ):
+            self._last_card_edit[key] = now
+            await self._refresh_card(guild, giveaway, config, message=message)
+            return
+        self._pending_cards[key] = (guild, giveaway, config, message)
+        if key not in self._card_refresh_tasks:
+            delay = max(0.05, CARD_REFRESH_COALESCE_SECONDS - elapsed)
+            self._card_refresh_tasks[key] = asyncio.create_task(
+                self._flush_scheduled_card(key, delay)
+            )
 
     async def _refresh_card(
         self,
@@ -1727,7 +1797,6 @@ class Giveaway(MoonCog):
         if target_channel.id == config.trap:
             raise Problem.from_key("giveaway.err.in_trap")
 
-        await acknowledge(ctx, True)
         now = int(self.clock())
         draft = GiveawayData(
             guild_id=guild.id,
@@ -1749,42 +1818,21 @@ class Giveaway(MoonCog):
             thumbnail_url=valid_thumb,
             template_name=chosen_template_name,
         )
-        # Persist the giveaway before attaching the buttons so instant clicks always resolve in DB.
-        initial_card = render_giveaway_card(
+        # Send the Components V2 card once (buttons resolve message.id when id=0); skip extra edit and emoji reactions.
+        card_view = render_giveaway_card(
             draft, lang, guild=guild, config=config, template=tpl
         )
         message = await api(
             "Đăng tin nhắn Giveaway",
-            target_channel.send(view=initial_card),
+            target_channel.send(view=card_view),
         )
         draft.id = message.id
-        await self.bot.db.save(draft)
         try:
-            await api(
-                "Gắn nút bấm Giveaway",
-                message.edit(
-                    view=render_giveaway_card(
-                        draft, lang, guild=guild, config=config, template=tpl
-                    )
-                ),
-            )
-        except Problem:
-            await self.bot.db.delete(draft)
+            await self.bot.db.save(draft)
+        except Exception:
             await attempt("Xóa tin Giveaway chưa hoàn tất", message.delete())
             raise
-
-        react_emoji = (
-            tpl.join_button_emoji
-            if tpl.customized and tpl.join_button_emoji
-            else config.giveaway_header_emoji or "🎉"
-        )
-        if (
-            not await attempt(
-                "Thả reaction Giveaway", message.add_reaction(react_emoji)
-            )
-            and react_emoji != "🎉"
-        ):
-            await attempt("Thả reaction Giveaway mặc định", message.add_reaction("🎉"))
+        self._note_upcoming(draft.ends_at)
 
         await respond(
             ctx,
@@ -1919,7 +1967,7 @@ class Giveaway(MoonCog):
 
             updated = await self.bot.db.run(update)
 
-        await self._refresh_card(guild, updated, config)
+        self._cancel_scheduled_card(guild.id, updated.id)
         mentions = ", ".join(f"<@{uid}>" for uid in updated.winners)
         note = (
             t(lang, "giveaway.reroll_payout_note")
@@ -1927,26 +1975,30 @@ class Giveaway(MoonCog):
             else ""
         )
         channel = guild.get_channel(updated.channel_id)
+        post_tasks: list[Any] = [self._refresh_card(guild, updated, config)]
         if isinstance(channel, discord.TextChannel):
-            await attempt(
-                "Thông báo kết quả quay lại Giveaway",
-                channel.send(
-                    content=mentions,
-                    embed=EmbedFactory.build(
-                        t(lang, "giveaway.reroll_post_title"),
-                        t(
-                            lang,
-                            "giveaway.reroll_post_body",
-                            prize=updated.prize,
-                            mentions=mentions,
-                            note=note,
+            post_tasks.append(
+                attempt(
+                    "Thông báo kết quả quay lại Giveaway",
+                    channel.send(
+                        content=mentions,
+                        embed=EmbedFactory.build(
+                            t(lang, "giveaway.reroll_post_title"),
+                            t(
+                                lang,
+                                "giveaway.reroll_post_body",
+                                prize=updated.prize,
+                                mentions=mentions,
+                                note=note,
+                            ),
+                            Tone.SUCCESS,
+                            lang=lang,
                         ),
-                        Tone.SUCCESS,
-                        lang=lang,
+                        allowed_mentions=discord.AllowedMentions(users=True),
                     ),
-                    allowed_mentions=discord.AllowedMentions(users=True),
-                ),
+                )
             )
+        await asyncio.gather(*post_tasks)
         await respond(
             ctx,
             t(lang, "giveaway.reroll_title"),
@@ -2024,9 +2076,11 @@ class Giveaway(MoonCog):
         guild: discord.Guild,
         giveaway_id: int,
     ) -> None:
-        await acknowledge(interaction, True)
-        lang = await guild_lang(self.bot, guild.id)
-        giveaway = await self.bot.db.find(GiveawayData, guild.id, giveaway_id)
+        config, giveaway = await asyncio.gather(
+            self.bot.db.config(guild.id),
+            self.bot.db.find(GiveawayData, guild.id, giveaway_id),
+        )
+        lang = config.language
         if giveaway is None:
             raise Problem.from_key("giveaway.err.not_found")
         parsed = parse_entrants(giveaway.entrants)
@@ -2070,20 +2124,36 @@ class Giveaway(MoonCog):
             pages.append(EmbedFactory.build(title, body, Tone.BRAND, lang=lang))
 
         if len(pages) == 1:
-            await api(
-                "Gửi danh sách người tham gia Giveaway",
-                interaction.followup.send(embed=pages[0], ephemeral=True),
-            )
+            if interaction.response.is_done():
+                await api(
+                    "Gửi danh sách người tham gia Giveaway",
+                    interaction.followup.send(embed=pages[0], ephemeral=True),
+                )
+            else:
+                await api(
+                    "Gửi danh sách người tham gia Giveaway",
+                    interaction.response.send_message(embed=pages[0], ephemeral=True),
+                )
             return
 
-        view = GiveawayEntrantsView(interaction.user.id, pages, lang=lang)
-        sent = await api(
-            "Gửi danh sách người tham gia có phân trang",
-            interaction.followup.send(
-                embed=pages[0], view=view, ephemeral=True, wait=True
-            ),
+        view = GiveawayEntrantsView(
+            interaction.user.id, pages, lang=lang, interaction=interaction
         )
-        view.message = sent
+        if interaction.response.is_done():
+            sent = await api(
+                "Gửi danh sách người tham gia có phân trang",
+                interaction.followup.send(
+                    embed=pages[0], view=view, ephemeral=True, wait=True
+                ),
+            )
+            view.message = sent
+        else:
+            await api(
+                "Gửi danh sách người tham gia có phân trang",
+                interaction.response.send_message(
+                    embed=pages[0], view=view, ephemeral=True
+                ),
+            )
 
     async def handle_join(
         self,
@@ -2091,7 +2161,6 @@ class Giveaway(MoonCog):
         guild: discord.Guild,
         giveaway_id: int,
     ) -> None:
-        await acknowledge(interaction, True)
         config = await self.bot.db.config(guild.id)
         lang = config.language
         member = (
@@ -2105,7 +2174,6 @@ class Giveaway(MoonCog):
         updated, outcome, weight, remaining_balance = await self._enter_member(
             guild, member, giveaway_id, allow_toggle_leave=True
         )
-        await self._refresh_card(guild, updated, config, message=interaction.message)
 
         entrants_count = len(parse_entrants(updated.entrants))
         if outcome == "left":
@@ -2122,137 +2190,37 @@ class Giveaway(MoonCog):
                 private=True,
                 lang=lang,
             )
-            return
-
-        details = [
-            t(
-                lang,
-                "giveaway.joined_body",
-                prize=updated.prize,
-                weight=weight,
-                entrants=entrants_count,
-            )
-        ]
-        if updated.entry_cost_mooncoin and remaining_balance is not None:
-            details.append(
+        else:
+            details = [
                 t(
                     lang,
-                    "giveaway.joined_fee",
-                    cost=updated.entry_cost_mooncoin,
-                    balance=remaining_balance,
+                    "giveaway.joined_body",
+                    prize=updated.prize,
+                    weight=weight,
+                    entrants=entrants_count,
                 )
-            )
-        await respond(
-            interaction,
-            t(lang, "giveaway.joined_title"),
-            "\n".join(details),
-            Tone.SUCCESS,
-            private=True,
-            lang=lang,
-        )
-
-    @commands.Cog.listener()
-    async def on_raw_reaction_add(
-        self, payload: discord.RawReactionActionEvent
-    ) -> None:
-        if payload.guild_id is None:
-            return
-        if self.bot.user and payload.user_id == self.bot.user.id:
-            return
-        giveaway = await self.bot.db.find(
-            GiveawayData, payload.guild_id, payload.message_id
-        )
-        if giveaway is None or giveaway.status != "active":
-            return
-        guild = self.bot.get_guild(payload.guild_id)
-        if guild is None:
-            return
-        config = await self.bot.db.config(guild.id)
-        if not _matches_giveaway_emoji(payload.emoji, config):
-            return
-        member = payload.member or guild.get_member(payload.user_id)
-        if member is None:
-            try:
-                member = await guild.fetch_member(payload.user_id)
-            except discord.HTTPException:
-                return
-        if member.bot:
-            return
-        if str(member.id) in giveaway.entrants:
-            return
-        try:
-            updated, _, _, _ = await self._enter_member(
-                guild, member, giveaway.id, allow_toggle_leave=False
-            )
-        except Problem as exc:
-            channel = guild.get_channel(giveaway.channel_id)
-            if isinstance(channel, discord.TextChannel):
-                try:
-                    msg = await channel.fetch_message(giveaway.id)
-                    await attempt(
-                        "Gỡ reaction Giveaway không hợp lệ",
-                        msg.remove_reaction(payload.emoji, member),
+            ]
+            if updated.entry_cost_mooncoin and remaining_balance is not None:
+                details.append(
+                    t(
+                        lang,
+                        "giveaway.joined_fee",
+                        cost=updated.entry_cost_mooncoin,
+                        balance=remaining_balance,
                     )
-                except discord.HTTPException:
-                    pass
-            await attempt(
-                "Gửi DM thông báo điều kiện Giveaway",
-                member.send(
-                    embed=EmbedFactory.build(
-                        t(config.language, "errors.action_unavailable"),
-                        exc.render(config.language),
-                        Tone.WARN,
-                        lang=config.language,
-                    )
-                ),
+                )
+            await respond(
+                interaction,
+                t(lang, "giveaway.joined_title"),
+                "\n".join(details),
+                Tone.SUCCESS,
+                private=True,
+                lang=lang,
             )
-            return
-        await self._refresh_card(guild, updated, config)
 
-    @commands.Cog.listener()
-    async def on_raw_reaction_remove(
-        self, payload: discord.RawReactionActionEvent
-    ) -> None:
-        if payload.guild_id is None:
-            return
-        if self.bot.user and payload.user_id == self.bot.user.id:
-            return
-        giveaway = await self.bot.db.find(
-            GiveawayData, payload.guild_id, payload.message_id
+        await self._update_card_fast(
+            guild, updated, config, message=interaction.message
         )
-        if (
-            giveaway is None
-            or giveaway.status != "active"
-            or giveaway.entry_cost_mooncoin > 0
-            or str(payload.user_id) not in giveaway.entrants
-        ):
-            return
-        guild = self.bot.get_guild(payload.guild_id)
-        if guild is None:
-            return
-        config = await self.bot.db.config(guild.id)
-        if not _matches_giveaway_emoji(payload.emoji, config):
-            return
-
-        uid_key = str(payload.user_id)
-        async with self.bot.locks.for_key(("giveaway", guild.id, giveaway.id)):
-
-            async def remove(tx: Transaction) -> GiveawayData | None:
-                current = await tx.find(GiveawayData, guild.id, giveaway.id)
-                if (
-                    current is None
-                    or current.status != "active"
-                    or current.entry_cost_mooncoin > 0
-                    or uid_key not in current.entrants
-                ):
-                    return None
-                current.entrants.pop(uid_key, None)
-                await tx.put(current)
-                return current
-
-            updated = await self.bot.db.run(remove)
-        if updated is not None:
-            await self._refresh_card(guild, updated, config)
 
     async def finalize(
         self,
@@ -2302,7 +2270,8 @@ class Giveaway(MoonCog):
             if ended is None:
                 return None
 
-        await self._refresh_card(guild, ended, config)
+        self._cancel_scheduled_card(guild.id, ended.id)
+        post_tasks: list[Any] = [self._refresh_card(guild, ended, config)]
         channel = guild.get_channel(ended.channel_id)
         if isinstance(channel, discord.TextChannel):
             if ended.winners:
@@ -2312,37 +2281,46 @@ class Giveaway(MoonCog):
                     if ended.paid_out and ended.auto_coin_payout
                     else ""
                 )
-                await attempt(
-                    "Công bố người thắng Giveaway",
-                    channel.send(
-                        content=mentions,
-                        embed=EmbedFactory.build(
-                            t(lang, "giveaway.announce_title"),
-                            t(
-                                lang,
-                                "giveaway.announce_body",
-                                prize=ended.prize,
-                                mentions=mentions,
-                                payout_line=payout_line,
+                post_tasks.append(
+                    attempt(
+                        "Công bố người thắng Giveaway",
+                        channel.send(
+                            content=mentions,
+                            embed=EmbedFactory.build(
+                                t(lang, "giveaway.announce_title"),
+                                t(
+                                    lang,
+                                    "giveaway.announce_body",
+                                    prize=ended.prize,
+                                    mentions=mentions,
+                                    payout_line=payout_line,
+                                ),
+                                Tone.SUCCESS,
+                                lang=lang,
                             ),
-                            Tone.SUCCESS,
-                            lang=lang,
+                            allowed_mentions=discord.AllowedMentions(users=True),
                         ),
-                        allowed_mentions=discord.AllowedMentions(users=True),
-                    ),
+                    )
                 )
             else:
-                await attempt(
-                    "Thông báo Giveaway không có người tham gia",
-                    channel.send(
-                        embed=EmbedFactory.build(
-                            t(lang, "giveaway.announce_empty_title"),
-                            t(lang, "giveaway.announce_empty_body", prize=ended.prize),
-                            Tone.WARN,
-                            lang=lang,
-                        )
-                    ),
+                post_tasks.append(
+                    attempt(
+                        "Thông báo Giveaway không có người tham gia",
+                        channel.send(
+                            embed=EmbedFactory.build(
+                                t(lang, "giveaway.announce_empty_title"),
+                                t(
+                                    lang,
+                                    "giveaway.announce_empty_body",
+                                    prize=ended.prize,
+                                ),
+                                Tone.WARN,
+                                lang=lang,
+                            )
+                        ),
+                    )
                 )
+        await asyncio.gather(*post_tasks)
         return ended
 
 
