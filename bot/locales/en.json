@@ -1244,5 +1244,24 @@
   "migrate.sent_title": "✅ Migration Notice Posted",
   "migrate.sent_body": "The migration announcement has been posted in {channel} ([View message]({url})).",
   "migrate.err.invalid_invite": "Invalid Discord invite URL. Provide a link like `https://discord.gg/...` or `https://discord.com/invite/...`.",
-  "migrate.err.channel_type": "Please choose a valid Text Channel or Thread to post the announcement."
+  "migrate.err.channel_type": "Please choose a valid Text Channel or Thread to post the announcement.",
+
+  "help.cmd.aio": "All-in-One server migration: clone roles/channels, remap configs, auto-activate Moonys Security Verify, and pull members.",
+
+  "aio.report.title": "🚀 All-in-One Server Migration Complete (`/aio`)",
+  "aio.report.header": "• **Source Server:** `{source_id}` → **Target Server:** `{target_id}`",
+  "aio.report.structure": "### 🏗️ Server Structure\n• Roles created: **{roles}** • Categories: **{categories}** • Channels: **{channels}** • Skipped: **{skipped}**{error_line}",
+  "aio.report.structure_errors": "\n• ⚠️ Partial errors: **{count}** item(s)",
+  "aio.report.configs": "### ⚙️ Configs & ID Remapping\n• Mapped roles: **{roles_mapped}** • Mapped channels/categories: **{channels_mapped}** • AutoResponder rules: **{autores}**",
+  "aio.report.verify_active_full": "✅ Verification channel pinned & Member Role synced",
+  "aio.report.verify_active_partial": "⚠️ Verification activated (please check pin permissions or Member Role)",
+  "aio.report.verify_done": "### 🛡️ Moonys Security Verify\n• **Status:** {status}\n• **Verify Channel:** {verify_channel} • **Member Role:** {member_role}\n• **Log Channel:** {log_channel} • **Lock Exemptions:** **{exempt_count}**",
+  "aio.report.verify_warn": "### 🛡️ Moonys Security Verify\n• ⚠️ {note}",
+  "aio.report.pull_done": "### 👥 OAuth2 Member Pull\n• **Auto-assigned Role:** {role}\n• ✅ Pulled: **{pulled}** • ⏭️ Already present: **{already_in}** • ❌ Failed: **{failed}**",
+  "aio.report.pull_note": "### 👥 OAuth2 Member Pull\n• ⚠️ {note}",
+  "aio.report.no_role": "*None*",
+  "aio.err.invalid_guild_id": "Invalid source server ID. Please enter the numeric Discord server ID.",
+  "aio.err.same_guild": "Source and destination servers cannot be the same.",
+  "aio.err.no_source": "Source server `{guild_id}` is not accessible and no saved `/backup` snapshot was found for it.",
+  "aio.err.in_progress": "An `/aio` migration is already running for this server. Please wait for it to finish."
 }

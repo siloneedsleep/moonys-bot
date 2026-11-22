@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import discord
@@ -25,6 +25,8 @@ class RestoreSummary:
     channels_created: int
     skipped: int
     errors: tuple[str, ...]
+    role_id_map: dict[int, int] = field(default_factory=dict)
+    channel_id_map: dict[int, int] = field(default_factory=dict)
 
 
 def _serialize_overwrites(
@@ -161,6 +163,10 @@ async def restore_server_backup(
     channels_created = 0
     skipped = 0
     errors: list[str] = []
+    role_id_map: dict[int, int] = {}
+    channel_id_map: dict[int, int] = {}
+    if snapshot.guild_id:
+        role_id_map[snapshot.guild_id] = guild.id
 
     me_perms = guild.me.guild_permissions if guild.me else discord.Permissions.none()
     role_by_name: dict[str, discord.Role] = {
@@ -169,7 +175,14 @@ async def restore_server_backup(
 
     for saved_role in sorted(snapshot.roles, key=lambda r: int(r.get("position", 0))):
         name = str(saved_role.get("name", "")).strip()
-        if not name or name in role_by_name:
+        old_role_id = int(saved_role.get("id") or 0)
+        if not name:
+            skipped += 1
+            continue
+        existing_role = role_by_name.get(name)
+        if existing_role is not None:
+            if old_role_id > 0:
+                role_id_map[old_role_id] = existing_role.id
             skipped += 1
             continue
         raw_perm = int(saved_role.get("permissions", 0))
@@ -187,6 +200,8 @@ async def restore_server_backup(
                 ),
             )
             role_by_name[created_role.name] = created_role
+            if old_role_id > 0:
+                role_id_map[old_role_id] = created_role.id
             roles_created += 1
             if pacing > 0:
                 await asyncio.sleep(pacing)
@@ -200,7 +215,14 @@ async def restore_server_backup(
         snapshot.categories, key=lambda c: int(c.get("position", 0))
     ):
         name = str(saved_cat.get("name", "")).strip()
-        if not name or name in cat_by_name:
+        old_cat_id = int(saved_cat.get("id") or 0)
+        if not name:
+            skipped += 1
+            continue
+        existing_cat = cat_by_name.get(name)
+        if existing_cat is not None:
+            if old_cat_id > 0:
+                channel_id_map[old_cat_id] = existing_cat.id
             skipped += 1
             continue
         overwrites = _deserialize_overwrites(
@@ -217,28 +239,37 @@ async def restore_server_backup(
                 ),
             )
             cat_by_name[created_cat.name] = created_cat
+            if old_cat_id > 0:
+                channel_id_map[old_cat_id] = created_cat.id
             categories_created += 1
             if pacing > 0:
                 await asyncio.sleep(pacing)
         except Problem as exc:
             errors.append(f"Danh mục `{name}`: {exc}")
 
-    existing_channels: set[tuple[str, str, str | None]] = set()
+    existing_channels: dict[tuple[str, str, str | None], discord.abc.GuildChannel] = {}
     for ch in guild.channels:
         if isinstance(ch, BackupChannel):
             kind = "text" if isinstance(ch, discord.TextChannel) else ch.type.name
-            existing_channels.add(
+            existing_channels[
                 (kind, ch.name, ch.category.name if ch.category else None)
-            )
+            ] = ch
 
     bitrate_limit = int(getattr(guild, "bitrate_limit", 96000) or 96000)
     for saved_ch in sorted(snapshot.channels, key=lambda c: int(c.get("position", 0))):
         name = str(saved_ch.get("name", "")).strip()
+        old_ch_id = int(saved_ch.get("id") or 0)
         ch_type = str(saved_ch.get("type", "text"))
         cat_name = saved_ch.get("category_name")
         norm_type = "text" if ch_type in ("text", "news") else ch_type
         key = (norm_type, name, cat_name)
-        if not name or key in existing_channels:
+        if not name:
+            skipped += 1
+            continue
+        existing_ch = existing_channels.get(key)
+        if existing_ch is not None:
+            if old_ch_id > 0:
+                channel_id_map[old_ch_id] = existing_ch.id
             skipped += 1
             continue
         category = cat_by_name.get(cat_name) if cat_name else None
@@ -246,6 +277,7 @@ async def restore_server_backup(
             guild, saved_ch.get("overwrites", []), role_by_name
         )
         try:
+            created_ch: discord.abc.GuildChannel
             if norm_type == "voice":
                 raw_bitrate = saved_ch.get("bitrate")
                 bitrate = (
@@ -253,7 +285,7 @@ async def restore_server_backup(
                     if raw_bitrate
                     else min(64000, bitrate_limit)
                 )
-                await api(
+                created_ch = await api(
                     f"Khôi phục kênh thoại {name}",
                     guild.create_voice_channel(
                         name=name[:100],
@@ -266,7 +298,7 @@ async def restore_server_backup(
                     ),
                 )
             elif norm_type == "stage_voice":
-                await api(
+                created_ch = await api(
                     f"Khôi phục kênh sân khấu {name}",
                     guild.create_stage_channel(
                         name=name[:100],
@@ -281,7 +313,7 @@ async def restore_server_backup(
                 topic_arg: Any = (
                     str(raw_topic)[:1024] if raw_topic else discord.utils.MISSING
                 )
-                await api(
+                created_ch = await api(
                     f"Khôi phục kênh diễn đàn {name}",
                     guild.create_forum(
                         name=name[:100],
@@ -299,7 +331,7 @@ async def restore_server_backup(
                 topic_arg = (
                     str(raw_topic)[:1024] if raw_topic else discord.utils.MISSING
                 )
-                await api(
+                created_ch = await api(
                     f"Khôi phục kênh văn bản {name}",
                     guild.create_text_channel(
                         name=name[:100],
@@ -312,7 +344,9 @@ async def restore_server_backup(
                         reason="Moonys khôi phục bản sao lưu server",
                     ),
                 )
-            existing_channels.add(key)
+            existing_channels[key] = created_ch
+            if old_ch_id > 0:
+                channel_id_map[old_ch_id] = created_ch.id
             channels_created += 1
             if pacing > 0:
                 await asyncio.sleep(pacing)
@@ -325,4 +359,6 @@ async def restore_server_backup(
         channels_created=channels_created,
         skipped=skipped,
         errors=tuple(errors),
+        role_id_map=role_id_map,
+        channel_id_map=channel_id_map,
     )

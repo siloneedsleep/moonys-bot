@@ -1244,5 +1244,24 @@
   "migrate.sent_title": "✅ Đã đăng Thông Báo Chuyển Nhà",
   "migrate.sent_body": "Thông báo chuyển nhà đã được gửi thành công tại {channel} ([Xem tin nhắn]({url})).",
   "migrate.err.invalid_invite": "Link mời Discord không hợp lệ. Hãy nhập link dạng `https://discord.gg/...` hoặc `https://discord.com/invite/...`.",
-  "migrate.err.channel_type": "Hãy chọn một kênh văn bản (Text Channel) hoặc Thread hợp lệ để đăng thông báo."
+  "migrate.err.channel_type": "Hãy chọn một kênh văn bản (Text Channel) hoặc Thread hợp lệ để đăng thông báo.",
+
+  "help.cmd.aio": "Di chuyển toàn bộ máy chủ All-in-One: sao chép Role/Kênh, ánh xạ cấu hình, tự kích hoạt Moonys Security Verify và kéo mem.",
+
+  "aio.report.title": "🚀 Hoàn tất Di Chuyển Server All-in-One (`/aio`)",
+  "aio.report.header": "• **Server nguồn:** `{source_id}` → **Server mới:** `{target_id}`",
+  "aio.report.structure": "### 🏗️ Cấu trúc máy chủ\n• Role tạo mới: **{roles}** • Danh mục: **{categories}** • Kênh: **{channels}** • Bỏ qua: **{skipped}**{error_line}",
+  "aio.report.structure_errors": "\n• ⚠️ Lỗi một phần: **{count}** mục",
+  "aio.report.configs": "### ⚙️ Cấu hình & Ánh xạ ID\n• Role đã ánh xạ: **{roles_mapped}** • Kênh/Danh mục đã ánh xạ: **{channels_mapped}** • AutoResponder: **{autores}**",
+  "aio.report.verify_active_full": "✅ Kênh xác minh đã ghim & Role Member đã đồng bộ",
+  "aio.report.verify_active_partial": "⚠️ Đã kích hoạt xác minh (hãy kiểm tra quyền ghim hoặc Role Member)",
+  "aio.report.verify_done": "### 🛡️ Moonys Security Verify\n• **Trạng thái:** {status}\n• **Kênh xác minh:** {verify_channel} • **Role Member:** {member_role}\n• **Kênh nhật ký:** {log_channel} • **Miễn trừ khóa:** **{exempt_count}** mục",
+  "aio.report.verify_warn": "### 🛡️ Moonys Security Verify\n• ⚠️ {note}",
+  "aio.report.pull_done": "### 👥 Kéo thành viên OAuth2\n• **Role cấp tự động:** {role}\n• ✅ Đã kéo: **{pulled}** • ⏭️ Đã có sẵn: **{already_in}** • ❌ Thất bại: **{failed}**",
+  "aio.report.pull_note": "### 👥 Kéo thành viên OAuth2\n• ⚠️ {note}",
+  "aio.report.no_role": "*Không chỉ định*",
+  "aio.err.invalid_guild_id": "ID server nguồn không hợp lệ. Hãy nhập ID số của server Discord cũ.",
+  "aio.err.same_guild": "Server nguồn và server đích không thể trùng nhau.",
+  "aio.err.no_source": "Không tìm thấy server nguồn `{guild_id}` đang kết nối và cũng chưa có bản `/backup` đã lưu cho server này.",
+  "aio.err.in_progress": "Đang có một tiến trình `/aio` chạy cho máy chủ này. Hãy chờ hoàn tất."
 }

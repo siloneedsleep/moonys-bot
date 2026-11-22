@@ -80,6 +80,7 @@ class Moonys(commands.Bot):
         self.locks.register_bot_id(settings.security_client_id)
         self._owns_repository = db is None
         self._target_guild_synced = False
+        self.security_bot: MoonysSecurityBot | None = None
         if db is not None:
             self.db = db
         self.add_check(command_guard)
@@ -168,6 +169,7 @@ async def main() -> None:
             Moonys(settings, db=db) as client,
             MoonysSecurityBot(settings, db, client.locks) as security,
         ):
+            client.security_bot = security
             tasks = (
                 asyncio.create_task(client.start(settings.token)),
                 asyncio.create_task(security.start(settings.security_bot_token)),
