@@ -10,8 +10,9 @@ from discord import app_commands
 from discord.ext import commands
 
 import bot.cogs
-from bot.config import DEFAULT_TARGET_GUILD_ID, Settings
+from bot.config import Settings
 from bot.database.adapter import Repository, open_repository
+from bot.security_bot import MoonysSecurityBot
 from bot.services.ledger import Ledger
 from bot.ui.views import (
     GiveawayJoinButton,
@@ -20,17 +21,11 @@ from bot.ui.views import (
     RulesAgreeButton,
 )
 from bot.utils.checks import Handled, command_guard
+from bot.utils.command_tree import MoonysTree, sync_guild_commands
 from bot.utils.discord_io import Problem, failure
 from bot.utils.security_helpers import Locks
 
 C = TypeVar("C", bound=commands.Cog)
-
-
-class MoonysTree(app_commands.CommandTree):
-    async def on_error(
-        self, interaction: discord.Interaction, error: app_commands.AppCommandError
-    ) -> None:
-        await failure(interaction, error)
 
 
 COMPACT_PREFIX = "m"
@@ -60,7 +55,7 @@ class Moonys(commands.Bot):
             )
         return cast(C, cog)
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, *, db: Repository | None = None) -> None:
         intents = discord.Intents.default()
         intents.members = True
         intents.message_content = True
@@ -81,23 +76,20 @@ class Moonys(commands.Bot):
         )
         self.settings = settings
         self.locks = Locks()
+        self._owns_repository = db is None
+        if db is not None:
+            self.db = db
         self.add_check(command_guard)
 
     async def sync_target_guild(self) -> tuple[int, list[app_commands.AppCommand]]:
-        target_guild_id = int(self.settings.dev_guild_id or DEFAULT_TARGET_GUILD_ID)
-        target_guild = discord.Object(id=target_guild_id)
-        self.tree.copy_global_to(guild=target_guild)
-        synced = await self.tree.sync(guild=target_guild)
-        # Clear stale Discord-side global commands via HTTP without mutating self.tree in memory.
-        if self.application_id:
-            await self.http.bulk_upsert_global_commands(self.application_id, [])
-        return target_guild_id, synced
+        return await sync_guild_commands(self, self.settings.target_guild_id)
 
     async def setup_hook(self) -> None:
-        self.db = await open_repository(self.settings)
+        if self._owns_repository:
+            self.db = await open_repository(self.settings)
         self.ledger = Ledger(self.db)
         for module in pkgutil.iter_modules(bot.cogs.__path__, "bot.cogs."):
-            if not module.ispkg:
+            if not module.ispkg and module.name != "bot.cogs.security_verify":
                 await self.load_extension(module.name)
         self.add_dynamic_items(
             IncidentButton, GiveawayJoinButton, GiveawayListButton, RulesAgreeButton
@@ -132,15 +124,37 @@ class Moonys(commands.Bot):
         try:
             await super().close()
         finally:
-            if hasattr(self, "db"):
+            if self._owns_repository and hasattr(self, "db"):
                 await self.db.close()
                 del self.db
 
 
 async def main() -> None:
     settings = Settings.load()
-    async with Moonys(settings) as client:
-        await client.start(settings.token)
+    if not settings.security_bot_token:
+        async with Moonys(settings) as client:
+            await client.start(settings.token)
+        return
+
+    db = await open_repository(settings)
+    try:
+        async with (
+            Moonys(settings, db=db) as client,
+            MoonysSecurityBot(settings, db, client.locks) as security,
+        ):
+            tasks = (
+                asyncio.create_task(client.start(settings.token)),
+                asyncio.create_task(security.start(settings.security_bot_token)),
+                asyncio.create_task(security.oauth.run()),
+            )
+            try:
+                await asyncio.gather(*tasks)
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+    finally:
+        await db.close()
 
 
 if __name__ == "__main__":

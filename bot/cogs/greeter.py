@@ -65,7 +65,7 @@ class Greeter(MoonCog):
             return
         config = await self.bot.db.config(member.guild.id)
         greeter = config.greeter
-        if greeter.auto_role_ids:
+        if greeter.auto_role_ids and not config.security_initialized:
             await self._assign_auto_roles(member, greeter.auto_role_ids)
         if greeter.welcome_1_enabled and greeter.welcome_1_channel_id:
             await dispatch_greeter_slot(

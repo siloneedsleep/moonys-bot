@@ -26,6 +26,21 @@ DANGEROUS_PERMISSIONS: tuple[str, ...] = (
     "ban_members",
     "kick_members",
 )
+RESTORE_JOIN_WINDOW = 45.0
+
+
+def can_assign_security_member_role(role: discord.Role, config: GuildConfig) -> bool:
+    privileged_roles = (
+        *config.staff_roles,
+        *config.trusted_roles,
+        config.quarantine_role,
+    )
+    privileged_flags = (*DANGEROUS_PERMISSIONS, "manage_messages", "moderate_members")
+    return (
+        role.id not in privileged_roles
+        and role.is_assignable()
+        and not any(getattr(role.permissions, flag) for flag in privileged_flags)
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -360,6 +375,25 @@ def assess_member_threat(
 class Locks:
     def __init__(self) -> None:
         self._locks: WeakValueDictionary[Hashable, asyncio.Lock] = WeakValueDictionary()
+        self._restored_members: dict[tuple[int, int], float] = {}
+        self._restore_cleanup_at = 0.0
+
+    def mark_member_restore(self, guild_id: int, user_id: int) -> None:
+        now = monotonic()
+        if now >= self._restore_cleanup_at:
+            self._restored_members = {
+                key: expiry
+                for key, expiry in self._restored_members.items()
+                if expiry > now
+            }
+            self._restore_cleanup_at = now + RESTORE_JOIN_WINDOW
+        self._restored_members[guild_id, user_id] = now + RESTORE_JOIN_WINDOW
+
+    def clear_member_restore(self, guild_id: int, user_id: int) -> None:
+        self._restored_members.pop((guild_id, user_id), None)
+
+    def was_member_restored(self, guild_id: int, user_id: int) -> bool:
+        return self._restored_members.pop((guild_id, user_id), 0.0) > monotonic()
 
     def for_key(self, key: Hashable) -> asyncio.Lock:
         lock = self._locks.get(key)

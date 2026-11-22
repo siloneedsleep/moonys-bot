@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Literal, TypeAlias, TypeVar, cast
 
 import discord
 from discord import app_commands
@@ -14,6 +14,9 @@ from bot.utils.i18n import guild_lang, t
 
 if TYPE_CHECKING:
     from bot.main import Moonys
+    from bot.security_bot import MoonysSecurityBot
+
+    CheckedBot: TypeAlias = Moonys | MoonysSecurityBot
 
 RankTier = Literal["OWNER_BOT", "OWNER_SERVER", "EVENT_MANAGER"]
 T = TypeVar("T")
@@ -23,7 +26,7 @@ class Handled(commands.CheckFailure):
     pass
 
 
-async def check_bot_owner(bot: Moonys, user: discord.abc.User) -> bool:
+async def check_bot_owner(bot: CheckedBot, user: discord.abc.User) -> bool:
     if bot.settings.owner_id is not None and user.id == bot.settings.owner_id:
         return True
     try:
@@ -33,7 +36,7 @@ async def check_bot_owner(bot: Moonys, user: discord.abc.User) -> bool:
 
 
 async def check_guild_owner(
-    bot: Moonys, guild: discord.Guild | None, user: discord.abc.User
+    bot: CheckedBot, guild: discord.Guild | None, user: discord.abc.User
 ) -> bool:
     if await check_bot_owner(bot, user):
         return True
@@ -41,7 +44,7 @@ async def check_guild_owner(
 
 
 async def check_event_manager(
-    bot: Moonys, guild: discord.Guild | None, user: discord.abc.User
+    bot: CheckedBot, guild: discord.Guild | None, user: discord.abc.User
 ) -> bool:
     if await check_guild_owner(bot, guild, user):
         return True
@@ -56,20 +59,20 @@ async def check_event_manager(
     )
 
 
-async def require_bot_owner(bot: Moonys, user: discord.abc.User) -> None:
+async def require_bot_owner(bot: CheckedBot, user: discord.abc.User) -> None:
     if not await check_bot_owner(bot, user):
         raise RankDenied("Owner BOT")
 
 
 async def require_guild_owner(
-    bot: Moonys, guild: discord.Guild | None, user: discord.abc.User
+    bot: CheckedBot, guild: discord.Guild | None, user: discord.abc.User
 ) -> None:
     if not await check_guild_owner(bot, guild, user):
         raise RankDenied("Owner Server")
 
 
 async def require_event_manager(
-    bot: Moonys, guild: discord.Guild | None, user: discord.abc.User
+    bot: CheckedBot, guild: discord.Guild | None, user: discord.abc.User
 ) -> None:
     if not await check_event_manager(bot, guild, user):
         raise RankDenied("Event Manager")
@@ -87,7 +90,7 @@ def _rank_decorator(tier: RankTier) -> Callable[[T], T]:
         return True
 
     async def app_check(interaction: discord.Interaction) -> bool:
-        bot = cast("Moonys", interaction.client)
+        bot = cast("CheckedBot", interaction.client)
         if tier == "OWNER_BOT":
             await require_bot_owner(bot, interaction.user)
         elif tier == "OWNER_SERVER":

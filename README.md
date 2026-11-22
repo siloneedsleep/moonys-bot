@@ -18,7 +18,7 @@ Set `DISCORD_TOKEN` in `.env`. Enable **Server Members Intent** and **Message Co
 .\.venv\Scripts\python.exe -m bot.main
 ```
 
-On Linux or macOS, use `.venv/bin/python` and `cp .env.example .env`. Run one bot process per token. Optional `DEV_GUILD_ID` scopes slash-command sync to a test server. Leave it empty for global registration.
+On Linux or macOS, use `.venv/bin/python` and `cp .env.example .env`. Run one process per bot token. Slash commands sync to `DEV_GUILD_ID`, which defaults to `1516046884609720350`.
 
 | Storage | Configuration |
 | --- | --- |
@@ -32,6 +32,15 @@ Open **/setup** as an administrator. Choose a dedicated honeypot, security logs,
 Place Moonys above the roles it manages. Grant **View Audit Log**, **Manage Server**, **Manage Channels**, **Manage Roles**, **Ban Members**, **Moderate Members**, and **Manage Messages**. Its working channels need **View Channel**, **Read Message History**, **Send Messages**, and **Embed Links**. Quarantine also uses **Create Private Threads**, **Manage Threads**, and **Send Messages in Threads**. Discord limits permission changes to privileges the bot can manage. Panic deployments that must restore arbitrary server permissions need a bot role with the corresponding privileges.
 
 Keep security logs and staff alerts in staff-visible channels. Use a regular text channel for the interrogation parent. Moonys invites the subject and members of the configured staff roles to each private thread. Discord also gives administrators and moderators with **Manage Threads** access. [Discord thread permissions](https://docs.discord.com/developers/topics/threads#permissions)
+
+## Moonys Security
+
+1. Bật **Server Members Intent** cho ứng dụng **Moonys Security** và đăng ký `https://moonys.siloneedsleep.xyz/callback` trong **OAuth2 → Redirects**. Đặt `SECURITY_BOT_TOKEN`, `SECURITY_CLIENT_ID` và `SECURITY_CLIENT_SECRET` của ứng dụng này trong `.env` trên máy chạy bot. Hai ứng dụng dùng chung `python -m bot.main` và cùng cơ sở dữ liệu.
+2. Cài Moonys Security vào server với `bot` và `applications.commands`. Đặt role của bot trên role Member. Cấp quyền quản lý kênh và role, tạo lời mời, ghim tin nhắn và các quyền kênh cần thiết để tạo panel và đặt quyền cho kênh xác minh.
+3. Trỏ HTTPS công khai tới web server của bot. Với Cloudflare Tunnel chạy cùng máy, đặt route tới `http://127.0.0.1:8080` hoặc cổng `SECURITY_WEB_PORT` đang dùng. Với cổng public do hosting cấp, đặt `SECURITY_WEB_PORT` bằng cổng đó, đặt `SECURITY_TLS_CERT` và `SECURITY_TLS_KEY` tới chứng chỉ và khóa của origin, rồi cấu hình Cloudflare Origin Rule trùng hostname và cổng với TLS Full (strict). Giữ token, client secret và khóa TLS ngoài Git.
+4. Kiểm tra `https://moonys.siloneedsleep.xyz/health` trả HTTP 200 và `/callback` hiện trang hướng dẫn khi chưa có mã OAuth. Chủ server hoặc Owner BOT mới chạy `/start`. Xác nhận sẽ khóa các kênh cộng đồng và thu role Member hiện có, vì vậy hãy kiểm tra callback HTTPS trước khi xác nhận.
+
+`/security-stats` hiển thị trạng thái, `/security-blacklist` quản lý danh sách chặn, và `/pull [limit]` phục hồi thành viên đã đồng ý. Nếu chuyển server, đặt `SECURITY_RESTORE_GUILD_ID` cho server đích và cài Moonys Security ở đó trước khi xin phép thành viên. Bot chỉ phục hồi tới server mà thành viên đã đồng ý. Discord cho phép thành viên thu hồi quyền trong **Authorized Apps**. Đổi `SECURITY_CLIENT_SECRET` sẽ yêu cầu thành viên xác minh lại vì bot dùng secret này để mã hóa token đã lưu. [Discord Developer Policy](https://support-dev.discord.com/hc/en-us/articles/8563934450327-Discord-Developer-Policy)
 
 ## Commands
 

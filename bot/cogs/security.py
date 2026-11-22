@@ -1050,6 +1050,9 @@ class Security(MoonCog):
             await self._guard_bot_addition(member, config)
             return
 
+        if self.bot.locks.was_member_restored(guild.id, member.id):
+            return
+
         burst_window = config.join_window
         slow_window = max(config.join_window * 10, 120)
         now = monotonic()
