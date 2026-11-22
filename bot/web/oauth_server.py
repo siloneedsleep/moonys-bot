@@ -21,7 +21,13 @@ from nacl.secret import SecretBox
 from pymongo.errors import PyMongoError
 
 from bot.database.models import GuildConfig, VerifiedMemberToken
-from bot.utils.discord_io import Problem, api, attempt, log_event
+from bot.utils.discord_io import (
+    Problem,
+    add_roles_with_retry,
+    api,
+    attempt,
+    log_event,
+)
 from bot.utils.embed_factory import Tone
 from bot.utils.security_helpers import can_assign_security_member_role
 from bot.web.discord_oauth import (
@@ -383,11 +389,12 @@ class OAuthServer:
                 )
             if role in member.roles:
                 return None
-            await api(
-                "Cấp vai trò thành viên",
-                member.add_roles(
-                    role, reason="Xác minh thành viên qua Moonys Security"
-                ),
+            await add_roles_with_retry(
+                member,
+                role,
+                action="Cấp vai trò thành viên",
+                reason="Xác minh thành viên qua Moonys Security",
+                sleep_fn=asyncio.sleep,
             )
             return member
         except Problem as exc:

@@ -37,6 +37,7 @@ from bot.utils.discord_io import (
     LONG_RATELIMIT_THRESHOLD,
     Problem,
     acknowledge,
+    add_roles_with_retry,
     api,
     attempt,
     extract_retry_after,
@@ -903,13 +904,18 @@ class SecurityVerify(commands.Cog):
                         return False
                     if current.pending or role in current.roles:
                         return True
-                    return await attempt(
-                        "Gán lại vai trò đã xác minh",
-                        current.add_roles(
+                    try:
+                        await add_roles_with_retry(
+                            current,
                             role,
+                            action="Gán lại vai trò đã xác minh",
                             reason="Moonys Security: thành viên đã xác minh quay lại",
-                        ),
-                    )
+                            sleep_fn=asyncio.sleep,
+                        )
+                        return True
+                    except Problem as exc:
+                        log.warning("%s", exc)
+                        return False
                 return False
             roles = assignable(member) if guild.me else []
             if roles:

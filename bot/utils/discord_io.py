@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 import discord
@@ -16,6 +17,8 @@ if TYPE_CHECKING:
 log = logging.getLogger("moonys.discord")
 T = TypeVar("T")
 LONG_RATELIMIT_THRESHOLD = 30.0
+TRANSIENT_5XX_STATUSES: tuple[int, ...] = (500, 502, 503, 504)
+ROLE_RETRY_DELAYS: tuple[float, ...] = (1.0, 2.0)
 
 
 def extract_retry_after(exc: BaseException | None) -> float | None:
@@ -133,6 +136,61 @@ async def attempt(action: str, call: Awaitable[Any]) -> bool:
     except Problem as exc:
         log.warning("%s", exc)
         return False
+
+
+async def add_roles_with_retry(
+    member: discord.Member,
+    *roles: discord.abc.Snowflake,
+    action: str = "Cấp vai trò thành viên",
+    reason: str | None = None,
+    retry_delays: tuple[float, ...] = ROLE_RETRY_DELAYS,
+    sleep_fn: Callable[[float], Awaitable[Any]] | None = None,
+) -> None:
+    sleeper = sleep_fn or asyncio.sleep
+    max_attempts = len(retry_delays) + 1
+    for attempt_idx in range(max_attempts):
+        try:
+            await member.add_roles(*roles, reason=reason)
+            return
+        except discord.Forbidden as exc:
+            raise Problem.from_key("errors.forbidden", action=action) from exc
+        except discord.NotFound as exc:
+            raise Problem.from_key("errors.not_found", action=action) from exc
+        except (discord.HTTPException, discord.RateLimited) as exc:
+            status = getattr(exc, "status", None)
+            if (
+                isinstance(exc, discord.HTTPException)
+                and status in TRANSIENT_5XX_STATUSES
+                and attempt_idx < len(retry_delays)
+            ):
+                delay = retry_delays[attempt_idx]
+                log.warning(
+                    "%s encountered HTTP %s (attempt %d/%d); retrying in %.1fs",
+                    action,
+                    status,
+                    attempt_idx + 1,
+                    max_attempts,
+                    delay,
+                )
+                await sleeper(delay)
+                continue
+            retry_after = extract_retry_after(exc)
+            if retry_after is not None and retry_after > LONG_RATELIMIT_THRESHOLD:
+                log.warning(
+                    "%s aborted due to long rate limit (retry_after=%.2fs)",
+                    action,
+                    retry_after,
+                )
+                raise Problem(
+                    f"Discord đang giới hạn tần suất cho thao tác {action} "
+                    f"(thử lại sau {int(retry_after)} giây).",
+                    retry_after=retry_after,
+                    abort_retry=True,
+                ) from exc
+            log.warning("%s failed: %s", action, exc)
+            problem = Problem.from_key("errors.http", action=action)
+            problem.retry_after = retry_after
+            raise problem from exc
 
 
 async def respond(

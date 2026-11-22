@@ -6259,6 +6259,76 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("xác-minh", rl_embed.description)
             self.assertIn("/start", rl_embed.description)
 
+        # 7. OAuthServer._grant retries member.add_roles up to 3 times (1.0s, 2.0s) on 5xx and fails immediately on 403/404
+        from bot.web.oauth_server import OAuthError, OAuthServer
+
+        target_member = MagicMock(spec=discord.Member)
+        target_member.id = 41
+        target_member.pending = False
+        target_member.roles = [guild.default_role]
+        err_503 = discord.HTTPException(
+            SimpleNamespace(status=503, reason="Service Unavailable"),
+            "Service Unavailable",
+        )
+        err_502 = discord.HTTPException(
+            SimpleNamespace(status=502, reason="Bad Gateway"),
+            "Bad Gateway",
+        )
+        target_member.add_roles = AsyncMock(side_effect=[err_503, err_502, None])
+
+        with (
+            patch.object(
+                discord.Guild,
+                "fetch_member",
+                AsyncMock(return_value=target_member),
+            ),
+            patch("bot.web.oauth_server.asyncio.sleep", AsyncMock()) as sleep_5xx,
+        ):
+            granted = await OAuthServer._grant(guild, 41, role_member)
+            self.assertIs(granted, target_member)
+            self.assertEqual(target_member.add_roles.await_count, 3)
+            self.assertEqual(
+                [call.args[0] for call in sleep_5xx.await_args_list],
+                [1.0, 2.0],
+            )
+
+        # All 3 attempts fail with 503 -> sleeps 1.0s, 2.0s then raises OAuthError
+        target_member.add_roles = AsyncMock(side_effect=[err_503, err_503, err_503])
+        with (
+            patch.object(
+                discord.Guild,
+                "fetch_member",
+                AsyncMock(return_value=target_member),
+            ),
+            patch("bot.web.oauth_server.asyncio.sleep", AsyncMock()) as sleep_fail,
+        ):
+            with self.assertRaises(OAuthError):
+                await OAuthServer._grant(guild, 41, role_member)
+            self.assertEqual(target_member.add_roles.await_count, 3)
+            self.assertEqual(
+                [call.args[0] for call in sleep_fail.await_args_list],
+                [1.0, 2.0],
+            )
+
+        # Non-transient 403 Forbidden fails immediately without sleeping or retrying
+        err_403 = discord.Forbidden(
+            SimpleNamespace(status=403, reason="Forbidden"),
+            "Missing Permissions",
+        )
+        target_member.add_roles = AsyncMock(side_effect=err_403)
+        with (
+            patch.object(
+                discord.Guild,
+                "fetch_member",
+                AsyncMock(return_value=target_member),
+            ),
+            patch("bot.web.oauth_server.asyncio.sleep", AsyncMock()) as sleep_403,
+        ):
+            with self.assertRaises(OAuthError):
+                await OAuthServer._grant(guild, 41, role_member)
+            self.assertEqual(target_member.add_roles.await_count, 1)
+            sleep_403.assert_not_awaited()
+
     async def test_auto_detect_missing_security_bot_and_invite_security_command(
         self,
     ) -> None:
