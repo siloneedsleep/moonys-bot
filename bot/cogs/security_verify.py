@@ -34,10 +34,13 @@ from bot.ui.security_verify import (
 )
 from bot.utils.checks import guild_of, is_guild_owner
 from bot.utils.discord_io import (
+    LONG_RATELIMIT_THRESHOLD,
     Problem,
     acknowledge,
     api,
     attempt,
+    extract_retry_after,
+    is_long_ratelimit,
     log_event,
     respond,
     safe_guild_channels,
@@ -57,6 +60,7 @@ if TYPE_CHECKING:
     from bot.security_bot import MoonysSecurityBot
 
 __all__ = [
+    "COMMON_LOG_CHANNEL_NAMES",
     "EXEMPT_CHANNEL_TYPES",
     "EXEMPT_SELECT_PLACEHOLDER",
     "ROLE_SELECT_PLACEHOLDER",
@@ -71,6 +75,8 @@ __all__ = [
     "SecurityWhitelistView",
     "VerifyView",
     "exempt_overwrites",
+    "find_existing_log_channel",
+    "find_existing_verify_channel",
     "format_exempt_targets",
     "locked_overwrites",
     "resolve_exempt_channel_ids",
@@ -84,6 +90,21 @@ START_REASON = "Moonys Security: kích hoạt xác minh"
 WHITELIST_SYNC_REASON = "Moonys Security: đồng bộ danh sách miễn trừ khóa"
 ROLE_REASON = "Moonys Security: thành viên chưa xác minh"
 PIN_MESSAGES = 1 << 51  # Discord's flag predates its discord.py 2.7 binding.
+COMMON_LOG_CHANNEL_NAMES: tuple[str, ...] = (
+    "nhật-ký-bảo-mật",
+    "security-log",
+    "log-bot",
+    "log-server",
+    "logs",
+    "nhat-ky-bao-mat",
+    "nhat-ky-xac-minh",
+    "nhật-ký-xác-minh",
+)
+VERIFY_CHANNEL_KEYWORDS: tuple[str, ...] = (
+    "xác-minh",
+    "xac-minh",
+    "verify",
+)
 READ_ONLY = discord.PermissionOverwrite(
     view_channel=True,
     read_message_history=True,
@@ -93,6 +114,118 @@ READ_ONLY = discord.PermissionOverwrite(
     create_public_threads=False,
     create_private_threads=False,
 )
+
+
+def _iter_text_channels(
+    guild: discord.Guild, channels: Sequence[object]
+) -> list[discord.TextChannel]:
+    seen_ids: set[int] = set()
+    result: list[discord.TextChannel] = []
+    for source in (getattr(guild, "text_channels", ()) or (), channels):
+        for ch in source:
+            cid = getattr(ch, "id", None)
+            if not isinstance(cid, int) or cid in seen_ids:
+                continue
+            if (
+                isinstance(ch, discord.TextChannel)
+                or getattr(ch, "type", None) == discord.ChannelType.text
+            ):
+                seen_ids.add(cid)
+                result.append(ch)  # type: ignore[arg-type]
+    return result
+
+
+def _clean_channel_slug(name: str) -> str:
+    lowered = (name or "").strip().lower()
+    if "・" in lowered:
+        lowered = lowered.split("・")[-1].strip()
+    return lowered.strip("-_ ")
+
+
+def find_existing_log_channel(
+    guild: discord.Guild,
+    channels: Sequence[object],
+    config: GuildConfig,
+) -> discord.TextChannel | None:
+    text_channels = _iter_text_channels(guild, channels)
+    if config.security_log_channel_id:
+        for ch in text_channels:
+            if ch.id == config.security_log_channel_id:
+                return ch
+        direct = guild.get_channel(config.security_log_channel_id)
+        if isinstance(direct, discord.TextChannel):
+            return direct
+
+    for ch in text_channels:
+        if getattr(ch, "topic", None) == LOG_TOPIC:
+            return ch
+
+    for target_name in COMMON_LOG_CHANNEL_NAMES:
+        for ch in text_channels:
+            raw_name = (getattr(ch, "name", "") or "").strip().lower()
+            if raw_name == target_name or _clean_channel_slug(raw_name) == target_name:
+                return ch
+    return None
+
+
+def find_existing_verify_channel(
+    guild: discord.Guild,
+    channels: Sequence[object],
+    config: GuildConfig,
+    *,
+    log_channel_id: int | None = None,
+) -> discord.TextChannel | None:
+    text_channels = _iter_text_channels(guild, channels)
+    excluded_ids = {
+        cid
+        for cid in (log_channel_id, config.security_log_channel_id)
+        if isinstance(cid, int) and cid > 0
+    }
+    if (
+        config.security_verify_channel_id
+        and config.security_verify_channel_id not in excluded_ids
+    ):
+        for ch in text_channels:
+            if ch.id == config.security_verify_channel_id:
+                return ch
+        direct = guild.get_channel(config.security_verify_channel_id)
+        if isinstance(direct, discord.TextChannel):
+            return direct
+
+    for ch in text_channels:
+        if (
+            ch.id not in excluded_ids
+            and getattr(ch, "topic", None) == VERIFY_TOPIC
+            and getattr(ch, "name", None) == VERIFY_NAME
+        ):
+            return ch
+
+    for ch in text_channels:
+        if ch.id in excluded_ids or getattr(ch, "topic", None) == LOG_TOPIC:
+            continue
+        raw_name = (getattr(ch, "name", "") or "").strip().lower()
+        if "nhat-ky" in raw_name or "nhật-ký" in raw_name:
+            continue
+        if any(keyword in raw_name for keyword in VERIFY_CHANNEL_KEYWORDS):
+            return ch
+    return None
+
+
+def _is_channel_create_ratelimit(exc: BaseException) -> tuple[bool, float | None]:
+    retry_after = extract_retry_after(exc)
+    if retry_after is not None and retry_after > LONG_RATELIMIT_THRESHOLD:
+        return True, retry_after
+    current: BaseException | None = exc
+    while current is not None:
+        if isinstance(current, discord.RateLimited):
+            return True, float(getattr(current, "retry_after", 0.0) or 0.0)
+        if (
+            isinstance(current, discord.HTTPException)
+            and getattr(current, "status", None) == 429
+        ):
+            return True, retry_after
+        current = current.__cause__ or current.__context__
+    return False, retry_after
 
 
 def _clone_overwrites(
@@ -324,6 +457,27 @@ class SecurityVerify(commands.Cog):
             try:
                 verification = await self.finish_setup(guild, role)
             except Problem as exc:
+                if exc.abort_retry or is_long_ratelimit(exc):
+                    log.warning(
+                        "Moonys Security setup aborted due to rate limit guild=%s: %s",
+                        guild.id,
+                        exc,
+                    )
+                    await self.bot.db.configure(
+                        guild.id,
+                        security_initialized=False,
+                        security_verify_channel_id=None,
+                    )
+                    if not interaction.is_expired():
+                        await respond(
+                            interaction,
+                            "⚠️ Chạm giới hạn tạo kênh 24 giờ của Discord",
+                            exc.render("vi"),
+                            Tone.WARN,
+                            private=True,
+                            lang="vi",
+                        )
+                    return
                 log.warning("Moonys Security setup pending guild=%s: %s", guild.id, exc)
                 if not interaction.is_expired():
                     await respond(
@@ -431,10 +585,34 @@ class SecurityVerify(commands.Cog):
                     )
                     await self.finish_setup(guild, role)
                 except Problem as exc:
+                    if exc.abort_retry or is_long_ratelimit(exc):
+                        log.warning(
+                            "Moonys Security setup background retry aborted guild=%s: %s",
+                            guild.id,
+                            exc,
+                        )
+                        await self.bot.db.configure(
+                            guild.id,
+                            security_initialized=False,
+                            security_verify_channel_id=None,
+                        )
+                        continue
                     log.warning(
                         "Moonys Security setup pending guild=%s: %s", guild.id, exc
                     )
-                except Exception:
+                except Exception as exc:
+                    if is_long_ratelimit(exc):
+                        log.warning(
+                            "Moonys Security setup background retry aborted guild=%s: %s",
+                            guild.id,
+                            exc,
+                        )
+                        await self.bot.db.configure(
+                            guild.id,
+                            security_initialized=False,
+                            security_verify_channel_id=None,
+                        )
+                        continue
                     log.exception("Moonys Security setup pending guild=%s", guild.id)
 
     @resume_setup.before_loop
@@ -451,59 +629,100 @@ class SecurityVerify(commands.Cog):
             )
         channels = await safe_guild_channels(guild, self.bot)
         config = await self.bot.db.config(guild.id)
-        verification = next(
-            (
-                c
-                for c in channels
-                if isinstance(c, discord.TextChannel)
-                and c.topic == VERIFY_TOPIC
-                and c.name == VERIFY_NAME
-            ),
-            None,
+
+        # 1. Check for an existing log channel first so verify-channel matching excludes it.
+        logs = find_existing_log_channel(guild, channels, config)
+        if logs is not None and config.security_log_channel_id != logs.id:
+            await self.bot.db.configure(guild.id, security_log_channel_id=logs.id)
+
+        # 2. Reuse existing verify channel ("xác-minh" / "verify") before attempting creation.
+        verification = find_existing_verify_channel(
+            guild,
+            channels,
+            config,
+            log_channel_id=logs.id if logs is not None else None,
         )
-        if verification is None:
-            verification = await api(
-                "Tạo kênh xác minh",
-                guild.create_text_channel(
-                    VERIFY_NAME,
-                    topic=VERIFY_TOPIC,
-                    position=0,
-                    reason=START_REASON,
-                    overwrites={
-                        guild.default_role: READ_ONLY,
-                        me: discord.PermissionOverwrite(
-                            view_channel=True, send_messages=True
-                        ),
-                    },
-                ),
+        if verification is not None:
+            verify_overwrites = _clone_overwrites(verification)
+            verify_overwrites[guild.default_role] = READ_ONLY
+            verify_overwrites[me] = discord.PermissionOverwrite(
+                view_channel=True, send_messages=True
             )
-        logs = next(
-            (
-                c
-                for c in channels
-                if isinstance(c, discord.TextChannel)
-                and (c.id == config.security_log_channel_id or c.topic == LOG_TOPIC)
-            ),
-            None,
-        )
+            if verify_overwrites != verification.overwrites:
+                await api(
+                    f"Cập nhật quyền kênh xác minh <#{verification.id}>",
+                    verification.edit(
+                        overwrites=verify_overwrites,
+                        reason=START_REASON,
+                    ),
+                )
+        else:
+            try:
+                verification = await api(
+                    "Tạo kênh xác minh",
+                    guild.create_text_channel(
+                        VERIFY_NAME,
+                        topic=VERIFY_TOPIC,
+                        position=0,
+                        reason=START_REASON,
+                        overwrites={
+                            guild.default_role: READ_ONLY,
+                            me: discord.PermissionOverwrite(
+                                view_channel=True, send_messages=True
+                            ),
+                        },
+                    ),
+                )
+            except (Problem, discord.RateLimited, discord.HTTPException) as exc:
+                hit_limit, retry_after = _is_channel_create_ratelimit(exc)
+                if hit_limit:
+                    wait_note = (
+                        f" (Discord yêu cầu đợi `{int(retry_after)}s` / 24 giờ)"
+                        if retry_after
+                        else ""
+                    )
+                    raise Problem(
+                        f"Máy chủ đã chạm giới hạn **50 lần tạo kênh trong 24 giờ** của Discord{wait_note}.\n\n"
+                        "💡 **Cách kích hoạt ngay không cần đợi 24 giờ:**\n"
+                        "1. Đổi tên một kênh văn bản bất kỳ chưa dùng trong server thành **`xác-minh`** (hoặc **`verify`**).\n"
+                        "2. Chạy lại lệnh **`/start`** — bot sẽ tự động nhận diện và tái sử dụng kênh đó mà không cần tạo kênh mới.",
+                        retry_after=retry_after or 86400.0,
+                        abort_retry=True,
+                    ) from exc
+                if isinstance(exc, Problem):
+                    raise
+                raise Problem.from_key(
+                    "errors.http", action="Tạo kênh xác minh"
+                ) from exc
+
+        # 3. Create optional log channel only if no existing log channel was found; never fail /start if creation fails.
         if logs is None:
-            logs = await api(
-                "Tạo kênh nhật ký bảo mật",
-                guild.create_text_channel(
-                    "nhat-ky-xac-minh",
-                    topic=LOG_TOPIC,
-                    reason=START_REASON,
-                    overwrites={
-                        guild.default_role: discord.PermissionOverwrite(
-                            view_channel=False
-                        ),
-                        me: discord.PermissionOverwrite(
-                            view_channel=True, send_messages=True
-                        ),
-                    },
-                ),
-            )
-        await self.bot.db.configure(guild.id, security_log_channel_id=logs.id)
+            try:
+                logs = await api(
+                    "Tạo kênh nhật ký bảo mật",
+                    guild.create_text_channel(
+                        "nhat-ky-xac-minh",
+                        topic=LOG_TOPIC,
+                        reason=START_REASON,
+                        overwrites={
+                            guild.default_role: discord.PermissionOverwrite(
+                                view_channel=False
+                            ),
+                            me: discord.PermissionOverwrite(
+                                view_channel=True, send_messages=True
+                            ),
+                        },
+                    ),
+                )
+            except (Problem, discord.RateLimited, discord.HTTPException) as exc:
+                log.warning(
+                    "Moonys Security skipping optional log channel creation in guild=%s: %s",
+                    guild.id,
+                    exc,
+                )
+                logs = None
+        if logs is not None:
+            await self.bot.db.configure(guild.id, security_log_channel_id=logs.id)
 
         guild_members = await members(guild)
         bots = [member for member in guild_members if member.bot]
@@ -512,10 +731,13 @@ class SecurityVerify(commands.Cog):
             config.security_exempt_channel_ids,
             verify_channel_id=verification.id,
         )
+        skip_ids = {verification.id}
+        if logs is not None:
+            skip_ids.add(logs.id)
         for channel in sorted(
             channels, key=lambda item: not isinstance(item, discord.CategoryChannel)
         ):
-            if channel.id in (verification.id, logs.id):
+            if channel.id in skip_ids:
                 continue
             after = (
                 exempt_overwrites(channel)

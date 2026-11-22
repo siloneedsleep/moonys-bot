@@ -15,12 +15,53 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("moonys.discord")
 T = TypeVar("T")
+LONG_RATELIMIT_THRESHOLD = 30.0
+
+
+def extract_retry_after(exc: BaseException | None) -> float | None:
+    current: BaseException | None = exc
+    while current is not None:
+        retry_after = getattr(current, "retry_after", None)
+        if isinstance(retry_after, (int, float)) and not isinstance(retry_after, bool):
+            return float(retry_after)
+        if (
+            isinstance(current, discord.HTTPException)
+            and getattr(current, "status", None) == 429
+        ):
+            response = getattr(current, "response", None)
+            headers = getattr(response, "headers", None)
+            if headers is not None and hasattr(headers, "get"):
+                raw_header = headers.get("Retry-After") or headers.get("retry-after")
+                if raw_header is not None:
+                    try:
+                        return float(raw_header)
+                    except (TypeError, ValueError):
+                        pass
+        current = current.__cause__ or current.__context__
+    return None
+
+
+def is_long_ratelimit(
+    exc: BaseException | None, *, threshold: float = LONG_RATELIMIT_THRESHOLD
+) -> bool:
+    retry_after = extract_retry_after(exc)
+    return retry_after is not None and retry_after > threshold
 
 
 class Problem(Exception):
-    def __init__(self, message: str, *, key: str = "", **params: Any) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        key: str = "",
+        retry_after: float | None = None,
+        abort_retry: bool = False,
+        **params: Any,
+    ) -> None:
         super().__init__(message)
         self.key = key
+        self.retry_after = retry_after
+        self.abort_retry = abort_retry
         self.params = params
 
     @classmethod
@@ -66,8 +107,23 @@ async def api(action: str, call: Awaitable[T]) -> T:
     except discord.NotFound as exc:
         raise Problem.from_key("errors.not_found", action=action) from exc
     except (discord.HTTPException, discord.RateLimited) as exc:
+        retry_after = extract_retry_after(exc)
+        if retry_after is not None and retry_after > LONG_RATELIMIT_THRESHOLD:
+            log.warning(
+                "%s aborted due to long rate limit (retry_after=%.2fs)",
+                action,
+                retry_after,
+            )
+            raise Problem(
+                f"Discord đang giới hạn tần suất cho thao tác {action} "
+                f"(thử lại sau {int(retry_after)} giây).",
+                retry_after=retry_after,
+                abort_retry=True,
+            ) from exc
         log.warning("%s failed: %s", action, exc)
-        raise Problem.from_key("errors.http", action=action) from exc
+        problem = Problem.from_key("errors.http", action=action)
+        problem.retry_after = retry_after
+        raise problem from exc
 
 
 async def attempt(action: str, call: Awaitable[Any]) -> bool:

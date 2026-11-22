@@ -6150,6 +6150,115 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             resolved_channels = await safe_guild_channels(guild, fake_bot_http)
             self.assertEqual(resolved_channels, [ch_rules])
 
+        # 6. Smart Existing-Channel Reuse (verify & log channels) + 24h HTTP 429 rate-limit handling
+        existing_verify = _make_channel(601, "kênh-xác-minh", default_view=None)
+        existing_verify.history = _empty_history
+        existing_verify.send = AsyncMock(return_value=panel_msg)
+        existing_log = _make_channel(602, "security-log", default_view=False)
+
+        await self.bot.db.configure(
+            guild.id,
+            security_initialized=False,
+            security_verify_channel_id=None,
+            security_log_channel_id=None,
+        )
+        with (
+            patch.object(
+                discord.Guild,
+                "channels",
+                property(lambda _: [existing_verify, existing_log, ch_general]),
+            ),
+            patch.object(
+                discord.Guild,
+                "text_channels",
+                property(lambda _: [existing_verify, existing_log, ch_general]),
+            ),
+            patch.object(discord.Guild, "categories", property(lambda _: [])),
+            patch.object(
+                discord.Guild,
+                "create_text_channel",
+                AsyncMock(
+                    side_effect=AssertionError(
+                        "Must reuse existing verify & log channels without creating new ones"
+                    )
+                ),
+            ) as no_create,
+            patch.object(discord.Member, "remove_roles", AsyncMock()),
+            patch("bot.cogs.security_verify.asyncio.sleep", AsyncMock()),
+        ):
+            reused = await cog.finish_setup(guild, role_member)
+            no_create.assert_not_awaited()
+            self.assertEqual(reused.id, 601)
+            self.assertIs(
+                existing_verify.overwrites[guild.default_role].view_channel, True
+            )
+            self.assertIs(
+                existing_verify.overwrites[guild.default_role].send_messages, False
+            )
+            cfg_reused = await self.bot.db.config(guild.id)
+            self.assertEqual(cfg_reused.security_verify_channel_id, 601)
+            self.assertEqual(cfg_reused.security_log_channel_id, 602)
+
+        # Log channel HTTP 429 rate limit never fails /start when verify channel succeeds
+        await self.bot.db.configure(
+            guild.id,
+            security_initialized=False,
+            security_verify_channel_id=None,
+            security_log_channel_id=None,
+        )
+        with (
+            patch.object(discord.Guild, "channels", property(lambda _: [ch_general])),
+            patch.object(
+                discord.Guild, "text_channels", property(lambda _: [ch_general])
+            ),
+            patch.object(discord.Guild, "categories", property(lambda _: [])),
+            patch.object(
+                discord.Guild,
+                "create_text_channel",
+                AsyncMock(side_effect=[verify_ch, discord.RateLimited(86400.0)]),
+            ),
+            patch.object(discord.Member, "remove_roles", AsyncMock()),
+            patch("bot.cogs.security_verify.asyncio.sleep", AsyncMock()),
+        ):
+            created_v = await cog.finish_setup(guild, role_member)
+            self.assertEqual(created_v.id, 501)
+            self.assertEqual(
+                (await self.bot.db.config(guild.id)).security_verify_channel_id,
+                501,
+            )
+
+        # Verify channel HTTP 429 (86400s) instructs owner to rename a spare channel to 'xác-minh' & resets security_initialized
+        await self.bot.db.configure(
+            guild.id,
+            security_initialized=False,
+            security_verify_channel_id=None,
+            security_log_channel_id=None,
+        )
+        rl_view = SecurityStartView(cog, guild_owner.id)
+        rl_view.role_id = role_member.id
+        rl_inter = _make_inter(guild_owner)
+        rl_inter.response.is_done.return_value = True
+        with (
+            patch.object(discord.Guild, "channels", property(lambda _: [ch_general])),
+            patch.object(
+                discord.Guild, "text_channels", property(lambda _: [ch_general])
+            ),
+            patch.object(discord.Guild, "categories", property(lambda _: [])),
+            patch.object(
+                discord.Guild,
+                "create_text_channel",
+                AsyncMock(side_effect=discord.RateLimited(86400.0)),
+            ),
+            patch("bot.cogs.security_verify.asyncio.sleep", AsyncMock()),
+        ):
+            await rl_view.activate(rl_inter)
+            cfg_rl = await self.bot.db.config(guild.id)
+            self.assertFalse(cfg_rl.security_initialized)
+            self.assertIsNone(cfg_rl.security_verify_channel_id)
+            rl_embed = rl_inter.followup.send.await_args_list[-1].kwargs["embed"]
+            self.assertIn("xác-minh", rl_embed.description)
+            self.assertIn("/start", rl_embed.description)
+
     async def test_auto_detect_missing_security_bot_and_invite_security_command(
         self,
     ) -> None:

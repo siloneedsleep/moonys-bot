@@ -72,7 +72,7 @@ class Moonys(commands.Bot):
             allowed_mentions=discord.AllowedMentions(
                 everyone=False, users=True, roles=True, replied_user=True
             ),
-            max_ratelimit_timeout=300,
+            max_ratelimit_timeout=30.0,
         )
         self.settings = settings
         self.locks = Locks()

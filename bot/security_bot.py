@@ -22,7 +22,7 @@ class MoonysSecurityBot(commands.Bot):
             help_command=None,
             tree_cls=MoonysTree,
             allowed_mentions=discord.AllowedMentions.none(),
-            max_ratelimit_timeout=300,
+            max_ratelimit_timeout=30.0,
         )
         self.settings = settings
         self.db = db
