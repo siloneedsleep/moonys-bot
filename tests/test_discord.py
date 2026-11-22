@@ -7909,9 +7909,18 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         from urllib.parse import parse_qs, urlsplit
 
         from bot.cogs.security_verify import SecurityVerify
-        from bot.database.models import VerifiedMemberToken
+        from bot.database.models import (
+            AutoResponderRule,
+            ServerFrameBackup,
+            VerifiedMemberToken,
+        )
         from bot.security_bot import MoonysSecurityBot
-        from bot.services.migration import VERIFY_PANEL_CUSTOM_ID
+        from bot.services.migration import (
+            TEMP_ANCHOR_CHANNEL_NAME,
+            VERIFY_PANEL_CUSTOM_ID,
+            rebuild_server_frame,
+        )
+        from bot.utils.guild_guard import ALLOWED_GUILD_IDS, is_allowed_guild
         from bot.web.discord_oauth import OAuthTokens
 
         source_guild_id = 555000111
@@ -7920,80 +7929,156 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         member_regular = target_guild.get_member(41)
         mig_cog = self.bot.get_cog("Migration")
         self.assertIsNotNone(mig_cog)
+        aio_group = self.bot.tree.get_command("aio")
+        self.assertIsInstance(aio_group, discord.app_commands.Group)
+        self.assertEqual({c.name for c in aio_group.commands}, {"backup", "restore"})
 
-        # 1. Seed source guild backup snapshot + full Moonys Security Verify config in DB
-        src_snapshot = ServerBackupSnapshot(
-            guild_id=source_guild_id,
-            id=0,
-            created_at=int(now_ts()),
-            guild_name="Old Moonys",
-            roles=[
-                {
-                    "id": 9001,
-                    "name": "Member Chính Thức",
-                    "color": 0x42966A,
-                    "permissions": 0,
-                    "hoist": False,
-                    "mentionable": False,
-                    "position": 1,
-                }
-            ],
-            categories=[
-                {"id": 8001, "name": "Thông Tin", "position": 0, "overwrites": []}
-            ],
-            channels=[
-                {
-                    "id": 7001,
-                    "name": "✅・xác-minh",
-                    "type": "text",
-                    "topic": "Verify",
-                    "position": 0,
-                    "category_name": "Thông Tin",
-                    "nsfw": False,
-                    "slowmode_delay": 0,
-                    "bitrate": None,
-                    "user_limit": None,
-                    "overwrites": [],
-                },
-                {
-                    "id": 7002,
-                    "name": "nhật-ký-bảo-mật",
-                    "type": "text",
-                    "topic": "Logs",
-                    "position": 1,
-                    "category_name": "Thông Tin",
-                    "nsfw": False,
-                    "slowmode_delay": 0,
-                    "bitrate": None,
-                    "user_limit": None,
-                    "overwrites": [],
-                },
-                {
-                    "id": 7003,
-                    "name": "rules",
-                    "type": "text",
-                    "topic": "Rules",
-                    "position": 2,
-                    "category_name": "Thông Tin",
-                    "nsfw": False,
-                    "slowmode_delay": 0,
-                    "bitrate": None,
-                    "user_limit": None,
-                    "overwrites": [],
-                },
-            ],
+        # Configure Owner BOT = 777 so @is_bot_owner() rejects regular & guild_owner
+        self.bot.settings = Settings(
+            "offline", "m!", "", "test", Path(":memory:"), None, owner_id=777
         )
-        await self.bot.db.save(src_snapshot)
+        bot_owner = MagicMock(spec=discord.Member)
+        bot_owner.id = 777
+        bot_owner.mention = "<@777>"
+        bot_owner.guild = target_guild
+        bot_owner.guild_permissions = discord.Permissions.none()
+        bot_owner.send = AsyncMock()
+
+        def _make_ctx(user: discord.Member) -> MagicMock:
+            ctx = MagicMock(spec=commands.Context)
+            ctx.bot = self.bot
+            ctx.guild = target_guild
+            ctx.author = user
+            ctx.interaction = None
+            ctx.send = AsyncMock()
+            return ctx
+
+        # 1. @is_bot_owner() guard: both regular member & guild_owner are denied
+        for denied in (member_regular, guild_owner):
+            with self.assertRaises(RankDenied) as err:
+                await mig_cog.aio_backup.callback(mig_cog, _make_ctx(denied), None)
+            self.assertEqual(err.exception.rank, "Owner BOT")
+            with self.assertRaises(RankDenied) as err2:
+                await mig_cog.aio_restore.callback(
+                    mig_cog, _make_ctx(denied), str(target_guild.id)
+                )
+            self.assertEqual(err2.exception.rank, "Owner BOT")
+
+        # 2. /aio backup captures live source guild + configs into persistent ServerFrameBackup
         await self.bot.db.configure(
             source_guild_id,
+            logs=7002,
             security_initialized=True,
             security_member_role_id=9001,
             security_verify_channel_id=7001,
             security_log_channel_id=7002,
             security_exempt_channel_ids=[8001, 7003],
         )
+        await self.bot.db.save_autoresponder_rule(
+            AutoResponderRule(
+                rule_id="ar1",
+                guild_id=source_guild_id,
+                trigger="hello",
+                response_text="Xin chào!",
+                allowed_channel_ids=[7003],
+            )
+        )
 
-        # Prepare mocked created role/category/channels on target_guild
+        src_default_role = MagicMock(spec=discord.Role)
+        src_default_role.id = source_guild_id
+        src_default_role.name = "@everyone"
+        src_default_role.position = 0
+        src_default_role.permissions = discord.Permissions(
+            view_channel=True, send_messages=True
+        )
+        src_default_role.is_default.return_value = True
+        src_default_role.managed = False
+
+        src_member_role = MagicMock(spec=discord.Role)
+        src_member_role.id = 9001
+        src_member_role.name = "Member Chính Thức"
+        src_member_role.position = 1
+        src_member_role.color = discord.Colour(0x42966A)
+        src_member_role.permissions = discord.Permissions.none()
+        src_member_role.hoist = False
+        src_member_role.mentionable = False
+        src_member_role.is_default.return_value = False
+        src_member_role.managed = False
+
+        src_cat = MagicMock(spec=discord.CategoryChannel)
+        src_cat.id = 8001
+        src_cat.name = "Thông Tin"
+        src_cat.position = 0
+        src_cat.overwrites = {}
+
+        def _make_src_ch(cid: int, name: str, pos: int) -> MagicMock:
+            ch = MagicMock(spec=discord.TextChannel)
+            ch.id = cid
+            ch.name = name
+            ch.position = pos
+            ch.type = discord.ChannelType.text
+            ch.is_news.return_value = False
+            ch.category = src_cat
+            ch.topic = f"Topic {name}"
+            ch.slowmode_delay = 0
+            ch.nsfw = False
+            ch.overwrites = {
+                src_member_role: discord.PermissionOverwrite(view_channel=True)
+            }
+            return ch
+
+        src_ch_verify = _make_src_ch(7001, "✅・xác-minh", 0)
+        src_ch_log = _make_src_ch(7002, "nhật-ký-bảo-mật", 1)
+        src_ch_rules = _make_src_ch(7003, "rules", 2)
+
+        source_guild_mock = MagicMock(spec=discord.Guild)
+        source_guild_mock.id = source_guild_id
+        source_guild_mock.name = "Old Moonys"
+        source_guild_mock.default_role = src_default_role
+        source_guild_mock.roles = [src_default_role, src_member_role]
+        source_guild_mock.categories = [src_cat]
+        source_guild_mock.channels = [src_cat, src_ch_verify, src_ch_log, src_ch_rules]
+        source_guild_mock.verification_level = discord.VerificationLevel.medium
+        source_guild_mock.explicit_content_filter = discord.ContentFilter.all_members
+        source_guild_mock.icon = None
+        source_guild_mock.banner = None
+
+        bkp_ctx = _make_ctx(bot_owner)
+        with patch.object(
+            self.bot,
+            "get_guild",
+            side_effect=lambda gid: (
+                source_guild_mock if gid == source_guild_id else None
+            ),
+        ):
+            await mig_cog.aio_backup.callback(mig_cog, bkp_ctx, str(source_guild_id))
+        bkp_embed = bkp_ctx.send.await_args.kwargs["embed"]
+        self.assertIn("Old Moonys", bkp_embed.description)
+        saved_frame = await self.bot.db.server_frame_backup("latest")
+        self.assertIsNotNone(saved_frame)
+        self.assertEqual(saved_frame.source_guild_id, source_guild_id)
+        self.assertEqual(len(saved_frame.roles), 1)
+        self.assertEqual(len(saved_frame.channels), 3)
+
+        # 3. Prepare Wipe + Rebuild mocks on target_guild (source_guild is now OFFLINE -> uses saved DB frame!)
+        old_target_ch = MagicMock(spec=discord.TextChannel)
+        old_target_ch.id = 201
+        old_target_ch.name = "old-chat"
+        old_target_ch.delete = AsyncMock()
+
+        old_target_cat = MagicMock(spec=discord.CategoryChannel)
+        old_target_cat.id = 200
+        old_target_cat.name = "Old Cat"
+        old_target_cat.delete = AsyncMock()
+
+        anchor_msg = MagicMock(spec=discord.Message)
+        anchor_msg.edit = AsyncMock()
+        anchor_ch = MagicMock(spec=discord.TextChannel)
+        anchor_ch.id = 9999
+        anchor_ch.name = TEMP_ANCHOR_CHANNEL_NAME
+        anchor_ch.send = AsyncMock(return_value=anchor_msg)
+        anchor_ch.delete = AsyncMock()
+
         new_member_role = MagicMock(spec=discord.Role)
         new_member_role.id = 9101
         new_member_role.name = "Member Chính Thức"
@@ -8035,13 +8120,13 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         new_log_ch = _make_created_ch(7102, "nhật-ký-bảo-mật")
         new_rules_ch = _make_created_ch(7103, "rules")
         created_ch_map = {
+            TEMP_ANCHOR_CHANNEL_NAME: anchor_ch,
             "✅・xác-minh": new_verify_ch,
             "nhật-ký-bảo-mật": new_log_ch,
             "rules": new_rules_ch,
         }
         created_ch_by_id = {7101: new_verify_ch, 7102: new_log_ch, 7103: new_rules_ch}
 
-        # Wire companion MoonysSecurityBot onto self.bot
         sec_settings = Settings(
             "main-token",
             "m!",
@@ -8049,7 +8134,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             "test",
             Path(":memory:"),
             None,
-            owner_id=99,
+            owner_id=777,
             security_bot_token="sec-token",
             security_client_id="500",
             security_client_secret="super-secret-value-for-testing-123456",
@@ -8059,7 +8144,6 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         sec_verify = SecurityVerify(sec_bot)
         self.bot.security_bot = sec_bot
 
-        # Seed a verified user (799) ready to be pulled with the newly mapped Member role
         now_int = int(now_ts())
         await self.bot.db.save_verified_member(
             VerifiedMemberToken(
@@ -8097,27 +8181,27 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         fake_oauth.identity = AsyncMock(return_value=(41, "user41"))
         sec_bot.oauth._client = fake_oauth
 
-        # Non-owner denied /aio
-        def _make_ctx(user: discord.Member) -> MagicMock:
-            ctx = MagicMock(spec=commands.Context)
-            ctx.bot = self.bot
-            ctx.guild = target_guild
-            ctx.author = user
-            ctx.interaction = None
-            ctx.send = AsyncMock()
-            return ctx
-
-        with self.assertRaises(RankDenied):
-            await mig_cog.aio.callback(
-                mig_cog, _make_ctx(member_regular), str(source_guild_id)
-            )
-
-        # 2. Execute /aio with clone_structure=True, clone_configs=True, pull_members=True
         orig_get_ch = target_guild.get_channel
         orig_get_role = target_guild.get_role
         fake_icon = SimpleNamespace(url="https://cdn.discordapp.com/icons/100/new.png")
-        aio_ctx = _make_ctx(guild_owner)
+        restore_ctx = _make_ctx(bot_owner)
+        self.addCleanup(ALLOWED_GUILD_IDS.discard, target_guild.id)
+
         with (
+            patch.object(
+                self.bot,
+                "get_guild",
+                side_effect=lambda gid: (
+                    target_guild if gid == target_guild.id else None
+                ),
+            ),
+            patch.object(
+                discord.Guild,
+                "channels",
+                property(lambda _: [old_target_cat, old_target_ch, anchor_ch]),
+            ),
+            patch.object(discord.Role, "delete", AsyncMock()) as role_del_mock,
+            patch.object(discord.Role, "edit", AsyncMock()) as default_role_edit,
             patch.object(
                 discord.Guild,
                 "create_role",
@@ -8148,28 +8232,40 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             patch.object(discord.Guild, "icon", property(lambda _: fake_icon)),
             patch.object(sec_bot, "get_guild", return_value=target_guild),
             patch.object(sec_bot, "get_cog", return_value=sec_verify),
-            patch("bot.services.backup.asyncio.sleep", AsyncMock()),
+            patch.object(
+                self.bot.tree, "sync", AsyncMock(return_value=[])
+            ) as main_sync,
+            patch.object(sec_bot.tree, "sync", AsyncMock(return_value=[])) as sec_sync,
+            patch.object(self.bot, "fetch_user", AsyncMock(return_value=None)),
             patch("bot.services.migration.asyncio.sleep", AsyncMock()),
         ):
-            await mig_cog.aio.callback(
-                mig_cog,
-                aio_ctx,
-                str(source_guild_id),
-                True,
-                True,
-                True,
-                None,
+            await mig_cog.aio_restore.callback(
+                mig_cog, restore_ctx, str(target_guild.id), None, True, None
             )
 
-        # 3. Assert all 4 Moonys Security Verify config fields were remapped & initialized preserved
+        # 4. Assert Whitelist, Wipe, Anchor cleanup, Rebuild, Verify activation, Pull & Report!
+        self.assertTrue(is_allowed_guild(target_guild.id))
+        old_target_ch.delete.assert_awaited_once()
+        old_target_cat.delete.assert_awaited_once()
+        # Temporary anchor channel was NOT deleted during wipe, then cleaned up at the end!
+        anchor_ch.delete.assert_awaited_once()
+        self.assertGreaterEqual(role_del_mock.await_count, 3)
+        default_role_edit.assert_awaited_once()
+        main_sync.assert_awaited_once()
+        sec_sync.assert_awaited_once()
+
         target_cfg = await self.bot.db.config(target_guild.id)
         self.assertTrue(target_cfg.security_initialized)
         self.assertEqual(target_cfg.security_member_role_id, 9101)
         self.assertEqual(target_cfg.security_verify_channel_id, 7101)
         self.assertEqual(target_cfg.security_log_channel_id, 7102)
         self.assertEqual(target_cfg.security_exempt_channel_ids, [8101, 7103])
+        self.assertEqual(target_cfg.logs, 7102)
+        cloned_ar = await self.bot.db.autoresponder_rules(target_guild.id)
+        self.assertEqual(len(cloned_ar), 1)
+        self.assertEqual(cloned_ar[0].allowed_channel_ids, [7103])
 
-        # Verify channel overwrites enforced @everyone read-only & no threads/reactions
+        # Verify panel & overwrites
         new_verify_ch.edit.assert_awaited_once()
         applied_ow = new_verify_ch.edit.await_args.kwargs["overwrites"][
             target_guild.default_role
@@ -8180,26 +8276,62 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(applied_ow.add_reactions)
         self.assertFalse(applied_ow.create_public_threads)
         self.assertFalse(applied_ow.create_private_threads)
-
-        # Verification Embed posted with target_guild.icon.url thumbnail, persistent button & pinned!
         new_verify_ch.send.assert_awaited_once()
-        v_embed = new_verify_ch.send.await_args.kwargs["embed"]
-        v_view = new_verify_ch.send.await_args.kwargs["view"]
-        self.assertEqual(v_embed.thumbnail.url, fake_icon.url)
-        self.assertEqual(v_view.children[0].custom_id, VERIFY_PANEL_CUSTOM_ID)
+        self.assertEqual(
+            new_verify_ch.send.await_args.kwargs["embed"].thumbnail.url, fake_icon.url
+        )
+        self.assertEqual(
+            new_verify_ch.send.await_args.kwargs["view"].children[0].custom_id,
+            VERIFY_PANEL_CUSTOM_ID,
+        )
         created_panel_msg.pin.assert_awaited_once()
 
-        # pull_members passed new mapped security_member_role_id=[9101] directly in PUT payload!
+        # Pull passed new mapped role 9101
         self.assertEqual(join_payload_roles, [[9101]])
 
-        # Final /aio report Embed includes required Vietnamese verification status line
-        report_embed = aio_ctx.send.await_args.kwargs["embed"]
+        # Final report posted in restored log channel (7102) AND sent via Owner DM
+        new_log_ch.send.assert_awaited_once()
+        final_report = new_log_ch.send.await_args.kwargs["embed"]
         self.assertIn(
             "✅ Kênh xác minh đã ghim & Role Member đã đồng bộ",
-            report_embed.description,
+            final_report.description,
         )
+        self.assertIn("Xóa dữ liệu cũ (Wipe)", final_report.description)
+        self.assertGreaterEqual(bot_owner.send.await_count, 2)
 
-        # 4. Clicking '✅ Xác minh ngay' on target_guild & completing OAuth2 callback grants new role 9101!
+        # 5. Long 429 (>30s) during rebuild aborts channel creation gracefully without hanging
+        rate_limited = discord.RateLimited(86400.0)
+        rl_frame = ServerFrameBackup(
+            guild_id=0,
+            id=1,
+            source_guild_id=1,
+            source_guild_name="RL",
+            channels=[
+                {
+                    "old_id": 10,
+                    "type": "text",
+                    "name": "c1",
+                    "position": 0,
+                    "overwrites": [],
+                },
+                {
+                    "old_id": 11,
+                    "type": "text",
+                    "name": "c2",
+                    "position": 1,
+                    "overwrites": [],
+                },
+            ],
+        )
+        with patch.object(
+            discord.Guild, "create_text_channel", AsyncMock(side_effect=rate_limited)
+        ) as rl_create:
+            rl_summary = await rebuild_server_frame(target_guild, rl_frame, pacing=0.0)
+            rl_create.assert_awaited_once()
+            self.assertEqual(rl_summary.channels_created, 0)
+            self.assertTrue(any("50 kênh/24h" in e for e in rl_summary.errors))
+
+        # 6. Clicking '✅ Xác minh ngay' on target_guild & completing OAuth2 callback grants new role 9101!
         click_inter = MagicMock(spec=discord.Interaction)
         click_inter.client = sec_bot
         click_inter.guild = target_guild

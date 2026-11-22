@@ -671,3 +671,38 @@ class UserBirthday(Record):
     def rank(self) -> int:
         # Store active_birthday_role_until in score so expired birthday roles can be fetched via due().
         return int(self.active_birthday_role_until or 0)
+
+
+@dataclass(slots=True)
+class ServerFrameBackup(Record):
+    bucket: ClassVar[str] = "server_frame_backup"
+    backup_id: str = "latest"
+    source_guild_id: int = 0
+    source_guild_name: str = ""
+    created_at: int = 0
+    server_profile: dict[str, Any] = field(default_factory=dict)
+    default_role_permissions: int = 0
+    roles: list[dict[str, Any]] = field(default_factory=list)
+    categories: list[dict[str, Any]] = field(default_factory=list)
+    channels: list[dict[str, Any]] = field(default_factory=list)
+    bot_configs_snapshot: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self.guild_id = 0
+        self.source_guild_id = int(self.source_guild_id or 0)
+        self.backup_id = str(self.backup_id or "latest").strip() or "latest"
+        if self.backup_id == "latest":
+            self.id = 0
+        elif self.backup_id.isascii() and self.backup_id.isdecimal():
+            self.id = int(self.backup_id)
+        else:
+            self.id = int(self.id or self.source_guild_id)
+        self.created_at = int(self.created_at or 0)
+        self.default_role_permissions = int(self.default_role_permissions or 0)
+
+    @property
+    def rank(self) -> int:
+        return self.created_at
+
+
+_GUILD_CONFIG_FIELDS = frozenset(f.name for f in fields(GuildConfig))

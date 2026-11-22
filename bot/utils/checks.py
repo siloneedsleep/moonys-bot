@@ -100,6 +100,12 @@ def _rank_decorator(tier: RankTier) -> Callable[[T], T]:
         return True
 
     def decorate(target: T) -> T:
+        if isinstance(target, commands.HybridGroup):
+            target.add_check(prefix_check)
+            target.extras["rank"] = tier
+            if target.app_command is not None:
+                target.app_command.extras["rank"] = tier
+            return target
         if isinstance(target, commands.HybridCommand):
             target.add_check(prefix_check)
             target.extras["rank"] = tier
@@ -150,6 +156,44 @@ def hybrid(category: str = "", **kwargs: Any) -> Callable[..., commands.HybridCo
             extras=extras, **kwargs
         )(app_commands.guild_only()(callback))
         if command.app_command:
+            command.app_command.extras.update(extras)
+        return command
+
+    return decorate
+
+
+def hybrid_group(
+    category: str = "", **kwargs: Any
+) -> Callable[..., commands.HybridGroup]:
+    def decorate(callback: Callable[..., Any]) -> commands.HybridGroup:
+        extras: dict[str, Any] = {"category": category}
+        rank = getattr(callback, "__moonys_rank__", None)
+        if rank:
+            extras["rank"] = rank
+        group: commands.HybridGroup = cast(
+            Any, commands.hybrid_group(extras=extras, **kwargs)
+        )(app_commands.guild_only()(callback))
+        if group.app_command is not None:
+            group.app_command.extras.update(extras)
+        return group
+
+    return decorate
+
+
+def hybrid_subcommand(
+    group: commands.HybridGroup,
+    category: str = "",
+    **kwargs: Any,
+) -> Callable[..., commands.HybridCommand]:
+    def decorate(callback: Callable[..., Any]) -> commands.HybridCommand:
+        extras: dict[str, Any] = {"category": category}
+        rank = getattr(callback, "__moonys_rank__", None)
+        if rank:
+            extras["rank"] = rank
+        command: commands.HybridCommand = cast(
+            Any, group.command(extras=extras, **kwargs)
+        )(app_commands.guild_only()(callback))
+        if command.app_command is not None:
             command.app_command.extras.update(extras)
         return command
 

@@ -24,6 +24,7 @@ from bot.database.models import (
     GiveawayTemplateConfig,
     GuildConfig,
     ServerBackupSnapshot,
+    ServerFrameBackup,
     UserBirthday,
     UserEconomy,
 )
@@ -645,3 +646,75 @@ class LedgerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await self.repo.delete_user_birthday(99, 1002))
         self.assertFalse(await self.repo.delete_user_birthday(99, 1002))
         self.assertIsNone(await self.repo.user_birthday(99, 1002))
+
+    async def test_server_frame_backup_persistence_across_restart(self) -> None:
+        frame = ServerFrameBackup(
+            guild_id=0,
+            id=555000111,
+            backup_id="555000111",
+            source_guild_id=555000111,
+            source_guild_name="Moonys Frame",
+            created_at=1_800_005_000,
+            server_profile={
+                "name": "Moonys Frame",
+                "verification_level": "medium",
+                "explicit_content_filter": "all_members",
+                "icon_url": "https://cdn.example.com/icon.png",
+            },
+            default_role_permissions=104324673,
+            roles=[
+                {
+                    "old_id": 9001,
+                    "name": "Member",
+                    "permissions": 0,
+                    "color": 0x42966A,
+                    "hoist": False,
+                    "mentionable": False,
+                    "position": 1,
+                }
+            ],
+            categories=[
+                {"old_id": 8001, "name": "Thông Tin", "position": 0, "overwrites": []}
+            ],
+            channels=[
+                {
+                    "old_id": 7001,
+                    "type": "text",
+                    "name": "✅・xác-minh",
+                    "category_old_id": 8001,
+                    "category_name": "Thông Tin",
+                    "position": 0,
+                    "topic": "Verify",
+                    "slowmode_delay": 0,
+                    "nsfw": False,
+                    "bitrate": None,
+                    "user_limit": None,
+                    "overwrites": [],
+                }
+            ],
+            bot_configs_snapshot={
+                "guild_config": {
+                    "guild_id": 555000111,
+                    "security_initialized": True,
+                    "security_member_role_id": 9001,
+                    "security_verify_channel_id": 7001,
+                },
+                "autoresponder_rules": [],
+            },
+        )
+        await self.repo.save_server_frame_backup(frame)
+        await self.repo.close()
+        self.repo = await open_repository(self.settings)
+
+        by_latest = await self.repo.server_frame_backup("latest")
+        by_source = await self.repo.server_frame_backup(555000111)
+        self.assertIsNotNone(by_latest)
+        self.assertIsNotNone(by_source)
+        self.assertEqual(by_latest.source_guild_id, 555000111)
+        self.assertEqual(by_latest.source_guild_name, "Moonys Frame")
+        self.assertEqual(by_latest.default_role_permissions, 104324673)
+        self.assertEqual(by_latest.roles, frame.roles)
+        self.assertEqual(by_latest.categories, frame.categories)
+        self.assertEqual(by_latest.channels, frame.channels)
+        self.assertEqual(by_latest.bot_configs_snapshot, frame.bot_configs_snapshot)
+        self.assertEqual(by_source.source_guild_id, 555000111)

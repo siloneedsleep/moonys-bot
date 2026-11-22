@@ -26,6 +26,7 @@ from bot.database.models import (
     GuildConfig,
     Record,
     SecurityBlacklist,
+    ServerFrameBackup,
     UserBirthday,
     VerifiedMemberToken,
 )
@@ -96,6 +97,8 @@ class Repository(ABC):
 
     async def save(self, item: Record) -> None:
         await self.run(lambda tx: tx.put(item))
+        if isinstance(item, GuildConfig):
+            self._config[item.guild_id] = deepcopy(item)
 
     async def ranked(
         self, model: type[R], guild: int, limit: int | None
@@ -367,6 +370,57 @@ class Repository(ABC):
             return record
 
         return await self.run(claim)
+
+    async def save_server_frame_backup(self, backup: ServerFrameBackup) -> None:
+        async def store(tx: Transaction) -> None:
+            if backup.source_guild_id > 0:
+                per_guild = ServerFrameBackup(
+                    guild_id=0,
+                    id=backup.source_guild_id,
+                    backup_id=str(backup.source_guild_id),
+                    source_guild_id=backup.source_guild_id,
+                    source_guild_name=backup.source_guild_name,
+                    created_at=backup.created_at,
+                    server_profile=deepcopy(backup.server_profile),
+                    default_role_permissions=backup.default_role_permissions,
+                    roles=deepcopy(backup.roles),
+                    categories=deepcopy(backup.categories),
+                    channels=deepcopy(backup.channels),
+                    bot_configs_snapshot=deepcopy(backup.bot_configs_snapshot),
+                )
+                await tx.put(per_guild)
+            latest = ServerFrameBackup(
+                guild_id=0,
+                id=0,
+                backup_id="latest",
+                source_guild_id=backup.source_guild_id,
+                source_guild_name=backup.source_guild_name,
+                created_at=backup.created_at,
+                server_profile=deepcopy(backup.server_profile),
+                default_role_permissions=backup.default_role_permissions,
+                roles=deepcopy(backup.roles),
+                categories=deepcopy(backup.categories),
+                channels=deepcopy(backup.channels),
+                bot_configs_snapshot=deepcopy(backup.bot_configs_snapshot),
+            )
+            await tx.put(latest)
+
+        await self.run(store)
+
+    async def server_frame_backup(
+        self, backup_id: str | int = "latest"
+    ) -> ServerFrameBackup | None:
+        if isinstance(backup_id, int):
+            key = backup_id
+        else:
+            cleaned = (backup_id or "latest").strip().lower()
+            if cleaned in ("", "latest"):
+                key = 0
+            elif cleaned.isascii() and cleaned.isdecimal():
+                key = int(cleaned)
+            else:
+                return None
+        return await self.find(ServerFrameBackup, 0, key)
 
 
 class SQLiteTransaction(Transaction):

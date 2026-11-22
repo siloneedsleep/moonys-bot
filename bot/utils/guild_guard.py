@@ -34,6 +34,11 @@ def is_allowed_guild(guild_id: int) -> bool:
     return guild_id == ALLOWED_GUILD_ID or guild_id in ALLOWED_GUILD_IDS
 
 
+def allow_guild_id(guild_id: int) -> None:
+    if guild_id > 0:
+        ALLOWED_GUILD_IDS.add(int(guild_id))
+
+
 def owner_bot_ids(bot: discord.Client) -> set[int]:
     ids: set[int] = {ADMIN_CONTACT_ID}
     settings = getattr(bot, "settings", None)
