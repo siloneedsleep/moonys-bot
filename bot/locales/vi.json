@@ -1279,5 +1279,13 @@
   "help.cmd.botnick": "Đồng bộ biệt danh `.gg/moonys` (hoặc tên tùy chọn) cho toàn bộ Bot trong máy chủ (`mbotnick`, `m!botnick`).",
   "botnick.title": "🤖 Đồng bộ biệt danh Bot",
   "botnick.body": "• **Biệt danh mục tiêu:** `{nickname}`\n• ✅ Đã đổi tên: **{updated}** bot\n• ⚠️ Bỏ qua do role cao hơn: **{skipped}** bot\n• ⏭️ Đã khớp sẵn: **{already}** bot",
-  "botnick.err.invalid_length": "Biệt danh Bot phải có độ dài từ **1 đến 32 ký tự**."
+  "botnick.err.invalid_length": "Biệt danh Bot phải có độ dài từ **1 đến 32 ký tự**.",
+
+  "help.cmd.copy-roles": "Sao chép không phá hủy các Role còn thiếu từ server nguồn sang server đích (giữ nguyên dữ liệu cũ, bỏ qua role Bot/Hệ thống).",
+  "copy_roles.title": "🎭 Hoàn tất sao chép Role (`/copy-roles`)",
+  "copy_roles.body": "• **Server nguồn:** **{source_name}** (`{source_id}`)\n• **Server đích:** **{target_name}** (`{target_id}`)\n• ✅ Đã tạo mới: **{created}** role\n• ⏭️ Bỏ qua do đã tồn tại: **{skipped_existing}** role\n• 🤖 Bỏ qua role Bot/Hệ thống: **{skipped_bot}** role{error_line}",
+  "copy_roles.error_line": "\n• ⚠️ Lỗi bỏ qua: **{count}** role",
+  "copy_roles.err.source_not_found": "Moonys BOT hiện chưa có mặt trong server nguồn `{guild_id}` để đọc danh sách Role.",
+  "copy_roles.err.bot_permission": "Moonys BOT thiếu quyền **Quản lý Vai trò (Manage Roles)** trong server đích.",
+  "copy_roles.err.in_progress": "Đang có một tiến trình `/copy-roles` chạy cho máy chủ này. Hãy chờ hoàn tất."
 }

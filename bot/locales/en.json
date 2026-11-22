@@ -1279,5 +1279,13 @@
   "help.cmd.botnick": "Sync the `.gg/moonys` nickname (or custom name) across all bot accounts in this server (`mbotnick`, `m!botnick`).",
   "botnick.title": "🤖 Bot Nickname Sync",
   "botnick.body": "• **Target Nickname:** `{nickname}`\n• ✅ Renamed: **{updated}** bot(s)\n• ⚠️ Skipped (higher role): **{skipped}** bot(s)\n• ⏭️ Already synced: **{already}** bot(s)",
-  "botnick.err.invalid_length": "Bot nickname must be between **1 and 32 characters** long."
+  "botnick.err.invalid_length": "Bot nickname must be between **1 and 32 characters** long.",
+
+  "help.cmd.copy-roles": "Non-destructively copy missing roles from a source server to the target server (zero deletion, skips Bot/System roles).",
+  "copy_roles.title": "🎭 Role Copy Complete (`/copy-roles`)",
+  "copy_roles.body": "• **Source Server:** **{source_name}** (`{source_id}`)\n• **Target Server:** **{target_name}** (`{target_id}`)\n• ✅ Created: **{created}** role(s)\n• ⏭️ Skipped (already exists): **{skipped_existing}** role(s)\n• 🤖 Skipped Bot/System roles: **{skipped_bot}** role(s){error_line}",
+  "copy_roles.error_line": "\n• ⚠️ Skipped errors: **{count}** role(s)",
+  "copy_roles.err.source_not_found": "Moonys BOT is not currently in source server `{guild_id}` to read its roles.",
+  "copy_roles.err.bot_permission": "Moonys BOT is missing the **Manage Roles** permission in the target server.",
+  "copy_roles.err.in_progress": "A `/copy-roles` operation is already running for this server. Please wait for it to finish."
 }

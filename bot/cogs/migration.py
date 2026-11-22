@@ -9,12 +9,14 @@ from discord.ext import commands
 from bot.services.migration import (
     AioMigrationResult,
     capture_server_frame_backup,
+    copy_roles_non_destructive,
     deliver_aio_final_report,
     run_aio_restore,
 )
 from bot.utils.checks import (
     MoonCog,
     guild_of,
+    hybrid,
     hybrid_group,
     hybrid_subcommand,
     is_bot_owner,
@@ -303,6 +305,70 @@ class Migration(MoonCog):
             target_guild_id,
             source_guild_id,
         )
+
+    @hybrid(name="copy-roles", aliases=["copyroles", "cloneroles"])
+    @app_commands.default_permissions(administrator=True)
+    @is_bot_owner()
+    @app_commands.describe(
+        source_guild_id="ID server nguồn để sao chép Role sang",
+        target_guild_id="ID server đích (bỏ trống sẽ sao chép vào server hiện tại)",
+    )
+    async def copy_roles(
+        self,
+        ctx: commands.Context[Any],
+        source_guild_id: str,
+        target_guild_id: str | None = None,
+    ) -> None:
+        """Sao chép Role còn thiếu từ server nguồn sang server đích (không xóa cũ, bỏ qua role Bot)."""
+        await require_bot_owner(self.bot, ctx.author)
+        current_guild = guild_of(ctx)
+        lang = await guild_lang(self.bot, current_guild.id)
+        src_id = _parse_guild_id(source_guild_id)
+        dst_id = _parse_guild_id(target_guild_id, fallback=current_guild.id)
+
+        source_guild = (
+            current_guild if src_id == current_guild.id else self.bot.get_guild(src_id)
+        )
+        if source_guild is None:
+            raise Problem.from_key("copy_roles.err.source_not_found", guild_id=src_id)
+
+        target_guild = (
+            current_guild if dst_id == current_guild.id else self.bot.get_guild(dst_id)
+        )
+        if target_guild is None:
+            raise Problem.from_key("aio.err.target_not_found", guild_id=dst_id)
+
+        lock = self.bot.locks.for_key(("copy_roles", target_guild.id))
+        if lock.locked():
+            raise Problem.from_key("copy_roles.err.in_progress")
+
+        async with lock:
+            await acknowledge(ctx, private=True)
+            summary = await copy_roles_non_destructive(source_guild, target_guild)
+            error_line = (
+                t(lang, "copy_roles.error_line", count=len(summary.errors))
+                if summary.errors
+                else ""
+            )
+            await respond(
+                ctx,
+                t(lang, "copy_roles.title"),
+                t(
+                    lang,
+                    "copy_roles.body",
+                    source_name=summary.source_guild_name,
+                    source_id=summary.source_guild_id,
+                    target_name=summary.target_guild_name,
+                    target_id=summary.target_guild_id,
+                    created=summary.created,
+                    skipped_existing=summary.skipped_existing,
+                    skipped_bot=summary.skipped_bot_roles,
+                    error_line=error_line,
+                ),
+                Tone.BRAND,
+                private=True,
+                lang=lang,
+            )
 
 
 async def setup(bot: Moonys) -> None:

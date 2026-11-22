@@ -164,7 +164,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_command_inventory_and_setup_payloads(self) -> None:
         self.assertEqual(len(self.bot.cogs), 18)
-        self.assertEqual(len(self.bot.tree.get_commands()), 67)
+        self.assertEqual(len(self.bot.tree.get_commands()), 68)
         self.assertIsNone(self.bot.help_command)
         self.assertIn("bot.cogs.help", self.bot.extensions)
         self.assertIn("bot.cogs.admin", self.bot.extensions)
@@ -3609,14 +3609,14 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         # 1. Default target guild is 1363104385135153192 and in-memory tree stays intact
         self.assertEqual(DEFAULT_TARGET_GUILD_ID, 1363104385135153192)
         self.assertEqual(self.bot.settings.target_guild_id, 1363104385135153192)
-        self.assertEqual(len(self.bot.tree.get_commands()), 67)
+        self.assertEqual(len(self.bot.tree.get_commands()), 68)
         self.assertEqual(
             len(
                 self.bot.tree.get_commands(
                     guild=discord.Object(id=DEFAULT_TARGET_GUILD_ID)
                 )
             ),
-            67,
+            68,
         )
 
         # 2. sync_target_guild copies global -> guild, syncs guild, clears global via HTTP without wiping self.tree
@@ -3634,13 +3634,13 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         ):
             target_id, synced = await self.bot.sync_target_guild()
             self.assertEqual(target_id, 1363104385135153192)
-            self.assertEqual(len(synced), 67)
+            self.assertEqual(len(synced), 68)
             mock_sync.assert_awaited_once_with(
                 guild=discord.Object(id=1363104385135153192)
             )
             mock_clear_global.assert_awaited_once_with(999888777, [])
             # In-memory global command tree MUST NOT be wiped
-            self.assertEqual(len(self.bot.tree.get_commands()), 67)
+            self.assertEqual(len(self.bot.tree.get_commands()), 68)
 
         # 3. /sync & !sync reject regular members and Guild Owners (Owner BOT only)
         def _make_ctx(author: discord.Member) -> MagicMock:
@@ -3675,9 +3675,9 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             mock_clear_global.assert_awaited_once_with(999888777, [])
             embed = ok_ctx.send.await_args.kwargs["embed"]
             self.assertIn("Đã đồng bộ lệnh Slash thành công", embed.title)
-            self.assertIn("67", embed.description)
+            self.assertIn("68", embed.description)
             self.assertIn("1363104385135153192", embed.description)
-            self.assertEqual(len(self.bot.tree.get_commands()), 67)
+            self.assertEqual(len(self.bot.tree.get_commands()), 68)
 
         # 5. /help displays sync under [Owner BOT] only for Owner BOT
         self.assertNotIn("sync", await help_cog._visible_commands(guild_owner))
@@ -8703,3 +8703,220 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         own_help = await help_cog._visible_commands(owner_member)
         self.assertNotIn("botnick", reg_help)
         self.assertIn("botnick", own_help)
+
+    async def test_copy_roles_non_destructive_excludes_bot_roles_and_preserves_hierarchy(
+        self,
+    ) -> None:
+        from bot.cogs.help import can_view_command, discover_commands
+        from bot.cogs.migration import Migration
+        from bot.utils.discord_io import Problem, RankDenied
+        from bot.utils.embed_factory import Tone
+        from bot.utils.security_helpers import DEFAULT_BOT_OWNER_ID
+
+        mig_cog = self.bot.cog(Migration)
+
+        def _make_role(
+            rid: int,
+            name: str,
+            pos: int,
+            *,
+            is_default: bool = False,
+            managed: bool = False,
+            tags: Any = None,
+            color_val: int = 0x5865F2,
+            hoist: bool = False,
+            mentionable: bool = False,
+            perms: int = 0,
+        ) -> MagicMock:
+            r = MagicMock(spec=discord.Role)
+            r.id = rid
+            r.name = name
+            r.position = pos
+            r.managed = managed
+            r.tags = tags
+            r.color = discord.Color(color_val)
+            r.hoist = hoist
+            r.mentionable = mentionable
+            r.permissions = discord.Permissions(perms)
+            r.is_default.return_value = is_default
+            r.delete = AsyncMock()
+            r.edit = AsyncMock()
+            return r
+
+        source_guild = MagicMock(spec=discord.Guild)
+        source_guild.id = 555001
+        source_guild.name = "Source Moonys"
+        source_guild.roles = [
+            _make_role(555001, "@everyone", 0, is_default=True),
+            _make_role(
+                10,
+                "Member",
+                1,
+                color_val=0x112233,
+                hoist=True,
+                mentionable=False,
+                perms=1024,
+            ),
+            _make_role(
+                11,
+                "VIP",
+                2,
+                color_val=0xFFD700,
+                hoist=True,
+                mentionable=True,
+                perms=2048,
+            ),
+            _make_role(12, "  existing role  ", 3),
+            _make_role(13, "Moonys BOT", 4, managed=True),
+            _make_role(
+                14,
+                "Server Booster",
+                5,
+                tags=SimpleNamespace(premium_subscriber=True, bot_id=None),
+            ),
+            _make_role(
+                15,
+                "MusicBotRole",
+                6,
+                tags=SimpleNamespace(bot_id=999, integration_id=None),
+            ),
+            _make_role(
+                16,
+                "Mod",
+                7,
+                color_val=0xFF4455,
+                hoist=True,
+                mentionable=True,
+                perms=8192,
+            ),
+        ]
+
+        target_guild = MagicMock(spec=discord.Guild)
+        target_guild.id = 666002
+        target_guild.name = "Target Moonys"
+        target_guild.owner_id = 888
+        existing_role = _make_role(901, "Existing Role", 1)
+        bot_top_role = _make_role(999, "Moonys Top", 10, managed=True)
+        target_guild.roles = [
+            _make_role(666002, "@everyone", 0, is_default=True),
+            existing_role,
+            bot_top_role,
+        ]
+        target_me = MagicMock(spec=discord.Member)
+        target_me.id = 1
+        target_me.top_role = bot_top_role
+        target_me.guild_permissions = discord.Permissions(manage_roles=True)
+        target_guild.me = target_me
+        existing_ch = MagicMock(spec=discord.TextChannel)
+        existing_ch.delete = AsyncMock()
+        target_guild.channels = [existing_ch]
+
+        created_order: list[str] = []
+        created_objs: list[MagicMock] = []
+        rate_limit_once = [True]
+
+        async def _fake_create_role(**kwargs: Any) -> MagicMock:
+            if rate_limit_once[0]:
+                rate_limit_once[0] = False
+                raise discord.RateLimited(0.1)
+            created_order.append(kwargs["name"])
+            obj = _make_role(
+                2000 + len(created_objs),
+                kwargs["name"],
+                1,
+                color_val=kwargs["color"].value,
+                hoist=kwargs["hoist"],
+                mentionable=kwargs["mentionable"],
+                perms=kwargs["permissions"].value,
+            )
+            created_objs.append(obj)
+            return obj
+
+        target_guild.create_role = AsyncMock(side_effect=_fake_create_role)
+        target_guild.edit_role_positions = AsyncMock()
+
+        regular_member = MagicMock(spec=discord.Member)
+        regular_member.id = 401
+        regular_member.guild = target_guild
+        guild_owner = MagicMock(spec=discord.Member)
+        guild_owner.id = target_guild.owner_id
+        guild_owner.guild = target_guild
+        bot_owner = MagicMock(spec=discord.Member)
+        bot_owner.id = DEFAULT_BOT_OWNER_ID
+        bot_owner.guild = target_guild
+
+        def _make_ctx(author: Any) -> MagicMock:
+            ctx = MagicMock(spec=commands.Context)
+            ctx.bot = self.bot
+            ctx.guild = target_guild
+            ctx.author = author
+            ctx.interaction = None
+            ctx.send = AsyncMock()
+            return ctx
+
+        # 1. Strictly Owner BOT only (regular members and Server Owner denied)
+        for denied in (regular_member, guild_owner):
+            with self.assertRaises(RankDenied) as err:
+                await mig_cog.copy_roles.callback(
+                    mig_cog, _make_ctx(denied), str(source_guild.id), None
+                )
+            self.assertEqual(err.exception.rank, "Owner BOT")
+
+        # 2. Same source & target rejected
+        with (
+            patch.object(self.bot, "get_guild", return_value=target_guild),
+            self.assertRaises(Problem),
+        ):
+            await mig_cog.copy_roles.callback(
+                mig_cog, _make_ctx(bot_owner), str(target_guild.id), None
+            )
+
+        # 3. Non-destructive copy: zero deletions, skips 3 bot/system roles & 1 existing role,
+        #    creates 3 missing custom roles bottom-to-top with Retry-After handling, reorders below top_role
+        ok_ctx = _make_ctx(bot_owner)
+        with (
+            patch.object(
+                self.bot,
+                "get_guild",
+                side_effect=lambda gid: (
+                    source_guild
+                    if gid == source_guild.id
+                    else (target_guild if gid == target_guild.id else None)
+                ),
+            ),
+            patch("bot.services.migration.asyncio.sleep", AsyncMock()),
+        ):
+            await mig_cog.copy_roles.callback(
+                mig_cog, ok_ctx, str(source_guild.id), None
+            )
+
+        existing_role.delete.assert_not_awaited()
+        existing_role.edit.assert_not_awaited()
+        existing_ch.delete.assert_not_awaited()
+        self.assertEqual(created_order, ["Member", "VIP", "Mod"])
+        self.assertEqual(
+            target_guild.create_role.await_args.kwargs["reason"],
+            f"Copy roles từ {source_guild.id}",
+        )
+        target_guild.edit_role_positions.assert_awaited_once()
+        pos_map = target_guild.edit_role_positions.await_args.kwargs["positions"]
+        self.assertEqual(
+            [pos_map[r] for r in created_objs],
+            [1, 2, 3],
+        )
+        self.assertTrue(all(pos < bot_top_role.position for pos in pos_map.values()))
+
+        embed = ok_ctx.send.await_args.kwargs["embed"]
+        self.assertEqual(embed.color.value, Tone.BRAND.value)
+        self.assertIn("✅ Đã tạo mới: **3** role", embed.description)
+        self.assertIn("⏭️ Bỏ qua do đã tồn tại: **1** role", embed.description)
+        self.assertIn("🤖 Bỏ qua role Bot/Hệ thống: **3** role", embed.description)
+
+        # 4. Registered in /help under [Owner BOT]
+        discovered = discover_commands(self.bot)
+        self.assertIn("copy-roles", discovered)
+        info = discovered["copy-roles"]
+        self.assertEqual(info.rank, "OWNER_BOT")
+        self.assertEqual(info.badge, "[Owner BOT]")
+        self.assertFalse(await can_view_command(self.bot, info, guild_owner))
+        self.assertTrue(await can_view_command(self.bot, info, bot_owner))

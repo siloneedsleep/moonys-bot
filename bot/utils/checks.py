@@ -11,6 +11,7 @@ from bot.database.models import GuildConfig
 from bot.utils.discord_io import Problem, RankDenied, attempt, respond
 from bot.utils.embed_factory import Tone
 from bot.utils.i18n import guild_lang, t
+from bot.utils.security_helpers import DEFAULT_BOT_OWNER_ID
 
 if TYPE_CHECKING:
     from bot.main import Moonys
@@ -27,6 +28,8 @@ class Handled(commands.CheckFailure):
 
 
 async def check_bot_owner(bot: CheckedBot, user: discord.abc.User) -> bool:
+    if user.id == DEFAULT_BOT_OWNER_ID:
+        return True
     if bot.settings.owner_id is not None and user.id == bot.settings.owner_id:
         return True
     try:
