@@ -247,8 +247,8 @@ class GuildConfig(Record):
     mode: Literal["BLACKLIST", "WHITELIST"] = "BLACKLIST"
     economy: bool = True
     marriage: bool = True
-    join_limit: int = 5
-    join_window: int = 10
+    join_limit: int = 8
+    join_window: int = 15
     age_days: int = 7
     nuke_limit: int = 3
     language: str = DEFAULT_LANGUAGE

@@ -2807,16 +2807,9 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             (await self.bot.db.config(guild.id)).anti_nuke_punishment, "strip"
         )
 
-        # 4. Mass Ban/Kick (>=2 in 30s) & instant member_prune trigger strip + Auto-Panic
-        mod_entries = [
-            SimpleNamespace(
-                id=931,
-                action=discord.AuditLogAction.ban,
-                target=SimpleNamespace(id=3001),
-                user_id=41,
-                created_at=discord.utils.utcnow(),
-            )
-        ]
+        # 4. Mass Ban/Kick (>=5 in 30s) & member_prune strip actor WITHOUT triggering Auto-Panic;
+        #    Verified Bots doing normal kicks/bans are never punished and never lock down the server
+        mod_entries: list[SimpleNamespace] = []
 
         async def mod_logs(
             self_guild: discord.Guild, **kwargs: object
@@ -2824,45 +2817,130 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             for e in mod_entries:
                 yield e
 
+        verified_bot = MagicMock(spec=discord.Member)
+        verified_bot.id = 651095740390834176
+        verified_bot.bot = True
+        verified_bot.guild = guild
+        verified_bot.mention = "<@651095740390834176>"
+        verified_bot.top_role = guild.get_role(102)
+        verified_bot.roles = [guild.default_role, guild.get_role(102)]
+        verified_bot.public_flags = discord.PublicUserFlags._from_value(1 << 16)
+        orig_get_member = guild.get_member
+
         with (
             patch.object(discord.Guild, "audit_logs", mod_logs),
+            patch.object(
+                discord.Guild,
+                "get_member",
+                side_effect=lambda uid: (
+                    verified_bot if uid == verified_bot.id else orig_get_member(uid)
+                ),
+            ),
             patch.object(discord.Member, "edit", AsyncMock()) as strip_mod,
             patch.object(security, "panic_change", AsyncMock()) as panic_mod,
-            patch.object(discord.Member, "send", AsyncMock()),
+            patch.object(discord.Member, "send", AsyncMock()) as dm_owner_mod,
         ):
-            # 1st ban does not trigger yet
-            await security.on_member_ban(guild, SimpleNamespace(id=3001))
+            # 1st..4th ban/kick by human 41 within 30s do NOT trigger false positive
+            for idx in range(4):
+                is_ban = idx % 2 == 0
+                mod_entries[:] = [
+                    SimpleNamespace(
+                        id=931 + idx,
+                        action=(
+                            discord.AuditLogAction.ban
+                            if is_ban
+                            else discord.AuditLogAction.kick
+                        ),
+                        target=SimpleNamespace(id=3001 + idx),
+                        user_id=41,
+                        created_at=discord.utils.utcnow(),
+                    )
+                ]
+                if is_ban:
+                    await security.on_member_ban(guild, SimpleNamespace(id=3001 + idx))
+                else:
+                    await security.on_member_remove(
+                        SimpleNamespace(id=3001 + idx, guild=guild)
+                    )
             strip_mod.assert_not_awaited()
             panic_mod.assert_not_awaited()
 
-            # 2nd action (kick within 30s) triggers strip + Auto-Panic
+            # 5th action within 30s triggers strip_actor ONLY — NEVER Auto-Panic lockdown
             mod_entries[:] = [
                 SimpleNamespace(
-                    id=932,
+                    id=935,
                     action=discord.AuditLogAction.kick,
-                    target=SimpleNamespace(id=3002),
+                    target=SimpleNamespace(id=3005),
                     user_id=41,
                     created_at=discord.utils.utcnow(),
                 )
             ]
-            await security.on_member_remove(SimpleNamespace(id=3002, guild=guild))
+            await security.on_member_remove(SimpleNamespace(id=3005, guild=guild))
             strip_mod.assert_awaited_once()
-            panic_mod.assert_awaited_once()
-            self.assertTrue(panic_mod.await_args.kwargs["automatic"])
+            panic_mod.assert_not_awaited()
 
-            # member_prune triggers immediately on 1st event
+            # 6th action within cooldown does not spam alerts/punishments again
             mod_entries[:] = [
                 SimpleNamespace(
-                    id=933,
+                    id=936,
+                    action=discord.AuditLogAction.kick,
+                    target=SimpleNamespace(id=3006),
+                    user_id=41,
+                    created_at=discord.utils.utcnow(),
+                )
+            ]
+            await security.on_member_remove(SimpleNamespace(id=3006, guild=guild))
+            strip_mod.assert_awaited_once()
+            panic_mod.assert_not_awaited()
+
+            # member_prune triggers strip immediately WITHOUT locking down server
+            mod_entries[:] = [
+                SimpleNamespace(
+                    id=937,
                     action=discord.AuditLogAction.member_prune,
                     target=None,
                     user_id=42,
                     created_at=discord.utils.utcnow(),
                 )
             ]
-            await security.on_member_remove(SimpleNamespace(id=3003, guild=guild))
+            await security.on_member_remove(SimpleNamespace(id=3007, guild=guild))
             self.assertEqual(strip_mod.await_count, 2)
-            self.assertEqual(panic_mod.await_count, 2)
+            panic_mod.assert_not_awaited()
+
+            # Verified Bot (e.g. Security/Captcha bot 651095740390834176) doing 9 kicks in 30s:
+            # ZERO punishment, ZERO Panic Mode, ZERO warning spam
+            dm_owner_mod.reset_mock()
+            for idx in range(9):
+                mod_entries[:] = [
+                    SimpleNamespace(
+                        id=950 + idx,
+                        action=discord.AuditLogAction.kick,
+                        target=SimpleNamespace(id=4000 + idx),
+                        user_id=verified_bot.id,
+                        created_at=discord.utils.utcnow(),
+                    )
+                ]
+                await security.on_member_remove(
+                    SimpleNamespace(id=4000 + idx, guild=guild)
+                )
+            self.assertEqual(strip_mod.await_count, 2)
+            panic_mod.assert_not_awaited()
+            dm_owner_mod.assert_not_awaited()
+
+            # 10th kick by un-whitelisted Verified Bot sends ONE non-destructive warning only
+            mod_entries[:] = [
+                SimpleNamespace(
+                    id=960,
+                    action=discord.AuditLogAction.kick,
+                    target=SimpleNamespace(id=4010),
+                    user_id=verified_bot.id,
+                    created_at=discord.utils.utcnow(),
+                )
+            ]
+            await security.on_member_remove(SimpleNamespace(id=4010, guild=guild))
+            self.assertEqual(strip_mod.await_count, 2)
+            panic_mod.assert_not_awaited()
+            dm_owner_mod.assert_awaited_once()
 
     async def test_retroactive_wave_purge_mention_flood_and_backup_restore(
         self,

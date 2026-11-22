@@ -72,8 +72,11 @@ USER_MENTION_RE = re.compile(r"<@!?(\d+)>")
 AUTOBAN_SCORE = 90
 QUARANTINE_SCORE = 65
 FLAG_SCORE = 25
-MASS_MOD_LIMIT = 2
+MASS_MOD_LIMIT = 5
 MASS_MOD_WINDOW = 30
+VERIFIED_BOT_MOD_WARN_LIMIT = 10
+MASS_MOD_ALERT_COOLDOWN = 60.0
+VERIFIED_BOT_WARN_COOLDOWN = 300.0
 WAVE_PURGE_WINDOW = 60.0
 FLOOD_WINDOW = 10.0
 FLOOD_MESSAGE_THRESHOLD = 3
@@ -158,6 +161,13 @@ def _is_recent_audit(entry: discord.AuditLogEntry) -> bool:
     except TypeError:
         return True
     return age <= AUDIT_RECENT_SECONDS
+
+
+def _is_verified_bot(member: discord.Member) -> bool:
+    return bool(
+        member.bot
+        and getattr(getattr(member, "public_flags", None), "verified_bot", False)
+    )
 
 
 def _is_mass_mention_message(message: discord.Message) -> bool:
@@ -323,6 +333,7 @@ class Security(MoonCog):
         self.mass_mod = Velocity()
         self.seen: dict[int, float] = {}
         self._auto_panic_at: dict[int, float] = {}
+        self._mass_mod_alert_at: dict[tuple[int, int], float] = {}
         self._purged_recently: dict[tuple[int, int], float] = {}
         self._reverting_roles: set[tuple[int, int]] = set()
         self._flood_history: dict[
@@ -1788,6 +1799,72 @@ class Security(MoonCog):
                     ),
                 )
 
+    async def _handle_mass_mod_action(
+        self,
+        guild: discord.Guild,
+        actor_id: int,
+        config: GuildConfig,
+        action_name: str,
+        audit_id: int,
+        *,
+        instant: bool = False,
+    ) -> None:
+        lang = config.language
+        try:
+            actor = await resolve_member(guild, actor_id)
+        except Problem:
+            return
+        if _is_verified_bot(actor) and not instant:
+            count = self.mass_mod.add((guild.id, actor_id), MASS_MOD_WINDOW)
+            if count < VERIFIED_BOT_MOD_WARN_LIMIT:
+                return
+            key = (guild.id, actor_id)
+            now = monotonic()
+            if (
+                now - self._mass_mod_alert_at.get(key, -1e9)
+                < VERIFIED_BOT_WARN_COOLDOWN
+            ):
+                return
+            self._mass_mod_alert_at[key] = now
+            await self._notify_owner_and_log(
+                guild,
+                config,
+                t(lang, "botguard.verified_bot_mod_title"),
+                t(
+                    lang,
+                    "botguard.verified_bot_mod_body",
+                    actor=actor.mention,
+                    actor_id=actor.id,
+                    action=action_name,
+                    detail=t(lang, "botguard.mass_mod_detail", count=count),
+                    audit_id=audit_id,
+                ),
+                tone=Tone.WARN,
+            )
+            return
+
+        if instant:
+            detail = t(lang, "botguard.prune_detail")
+        else:
+            count = self.mass_mod.add((guild.id, actor_id), MASS_MOD_WINDOW)
+            if count < MASS_MOD_LIMIT:
+                return
+            detail = t(lang, "botguard.mass_mod_detail", count=count)
+
+        key = (guild.id, actor_id)
+        now = monotonic()
+        if now - self._mass_mod_alert_at.get(key, -1e9) < MASS_MOD_ALERT_COOLDOWN:
+            return
+        self._mass_mod_alert_at[key] = now
+        await self._trigger_mass_mod_defense(
+            guild,
+            actor,
+            config,
+            action_name,
+            detail,
+            audit_id,
+        )
+
     async def _trigger_mass_mod_defense(
         self,
         guild: discord.Guild,
@@ -1803,13 +1880,6 @@ class Security(MoonCog):
             actor,
             config,
             f"Moonys Anti-Nuke: {action_name} ({detail})",
-        )
-        await self.panic_change(
-            guild,
-            True,
-            t(lang, "panic.auto_reason", reasons=f"{action_name} ({detail})"),
-            discord.utils.time_snowflake(discord.utils.utcnow()),
-            automatic=True,
         )
         await self._notify_owner_and_log(
             guild,
@@ -1836,16 +1906,11 @@ class Security(MoonCog):
         config = await self.bot.db.config(guild.id)
         if await self.is_nuke_exempt(guild, actor_id, config):
             return
-        count = self.mass_mod.add((guild.id, actor_id), MASS_MOD_WINDOW)
-        if count < MASS_MOD_LIMIT:
-            return
-        actor = await resolve_member(guild, actor_id)
-        await self._trigger_mass_mod_defense(
+        await self._handle_mass_mod_action(
             guild,
-            actor,
+            actor_id,
             config,
             "ban",
-            t(config.language, "botguard.mass_mod_detail", count=count),
             entry.id,
         )
 
@@ -1892,29 +1957,22 @@ class Security(MoonCog):
         config = await self.bot.db.config(guild.id)
         if await self.is_nuke_exempt(guild, actor_id, config):
             return
-        lang = config.language
         if entry.action == discord.AuditLogAction.member_prune:
-            actor = await resolve_member(guild, actor_id)
-            await self._trigger_mass_mod_defense(
+            await self._handle_mass_mod_action(
                 guild,
-                actor,
+                actor_id,
                 config,
                 "member_prune",
-                t(lang, "botguard.prune_detail"),
                 entry.id,
+                instant=True,
             )
             return
 
-        count = self.mass_mod.add((guild.id, actor_id), MASS_MOD_WINDOW)
-        if count < MASS_MOD_LIMIT:
-            return
-        actor = await resolve_member(guild, actor_id)
-        await self._trigger_mass_mod_defense(
+        await self._handle_mass_mod_action(
             guild,
-            actor,
+            actor_id,
             config,
             "kick",
-            t(lang, "botguard.mass_mod_detail", count=count),
             entry.id,
         )
 
