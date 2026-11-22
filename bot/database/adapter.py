@@ -17,11 +17,15 @@ from pymongo.errors import ServerSelectionTimeoutError
 
 from bot.config import Settings
 from bot.database.models import (
+    AutoResponderRule,
+    AutoResponderStore,
     BotPresenceConfig,
     GiveawayTemplateConfig,
     GreeterConfig,
     GuildConfig,
     Record,
+    SecurityBlacklist,
+    VerifiedMemberToken,
 )
 from bot.utils.i18n import normalize_lang
 
@@ -44,7 +48,9 @@ class Transaction(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    async def ranked(self, bucket: str, guild: int, limit: int) -> list[Document]:
+    async def ranked(
+        self, bucket: str, guild: int, limit: int | None
+    ) -> list[Document]:
         raise NotImplementedError
 
     @abstractmethod
@@ -64,6 +70,7 @@ class Repository(ABC):
         self._config: dict[int, GuildConfig] = {}
         self._config_writer = asyncio.Lock()
         self._presence_writer = asyncio.Lock()
+        self._autoresponder_writer = asyncio.Lock()
 
     async def config(self, guild: int) -> GuildConfig:
         if guild not in self._config:
@@ -88,7 +95,9 @@ class Repository(ABC):
     async def save(self, item: Record) -> None:
         await self.run(lambda tx: tx.put(item))
 
-    async def ranked(self, model: type[R], guild: int, limit: int) -> list[Document]:
+    async def ranked(
+        self, model: type[R], guild: int, limit: int | None
+    ) -> list[Document]:
         return await self.run(lambda tx: tx.ranked(model.bucket, guild, limit))
 
     async def due(self, model: type[R], cutoff: int) -> list[Document]:
@@ -126,7 +135,12 @@ class Repository(ABC):
                     }
                 elif name == "active_giveaway_preset":
                     value = str(value or "default").strip().lower()
-                elif name == "voice_stay_channel_id":
+                elif name in (
+                    "voice_stay_channel_id",
+                    "security_member_role_id",
+                    "security_verify_channel_id",
+                    "security_log_channel_id",
+                ):
                     value = int(value) if value else None
                 setattr(config, name, value)
             await tx.put(config)
@@ -136,6 +150,118 @@ class Repository(ABC):
             config = await self.run(update)
             self._config[guild] = config
             return deepcopy(config)
+
+    async def claim_security_setup(self, guild: int, member_role_id: int) -> bool:
+        async def claim(tx: Transaction) -> tuple[GuildConfig, bool]:
+            config = await tx.get(GuildConfig, guild)
+            if config.security_initialized:
+                return config, False
+            config.security_initialized = True
+            config.security_member_role_id = member_role_id
+            await tx.put(config)
+            return config, True
+
+        async with self._config_writer:
+            try:
+                config, claimed = await self.run(claim)
+            except BaseException:
+                self._config.pop(guild, None)
+                raise
+            self._config[guild] = config
+            return claimed
+
+    async def verified_member(self, user_id: int) -> VerifiedMemberToken | None:
+        return await self.find(VerifiedMemberToken, 0, user_id)
+
+    async def save_verified_member(self, token: VerifiedMemberToken) -> None:
+        await self.save(token)
+
+    async def replace_verified_member(
+        self, token: VerifiedMemberToken, *, expected_refresh_token: str
+    ) -> bool:
+        async def replace(tx: Transaction) -> bool:
+            current = await tx.find(VerifiedMemberToken, 0, token.user_id)
+            if current is None or current.refresh_token != expected_refresh_token:
+                return False
+            await tx.put(token)
+            return True
+
+        return await self.run(replace)
+
+    async def list_verified_members(
+        self,
+        limit: int | None = None,
+        *,
+        source_guild_id: int | None = None,
+        destination_guild_id: int | None = None,
+    ) -> list[VerifiedMemberToken]:
+        if limit is not None and limit <= 0:
+            return []
+
+        async def select(tx: Transaction) -> list[VerifiedMemberToken]:
+            blocked = {
+                entry["user_id"]
+                for entry in await tx.ranked(SecurityBlacklist.bucket, 0, None)
+            }
+            records = await tx.ranked(VerifiedMemberToken.bucket, 0, None)
+            eligible: list[VerifiedMemberToken] = []
+            for record in records:
+                if record["user_id"] in blocked:
+                    continue
+                token = VerifiedMemberToken(**record)
+                if (
+                    source_guild_id is not None
+                    and token.source_guild_id != source_guild_id
+                ):
+                    continue
+                if destination_guild_id is not None and not token.allows_restore_to(
+                    destination_guild_id
+                ):
+                    continue
+                eligible.append(token)
+                if len(eligible) == limit:
+                    break
+            return eligible
+
+        return await self.run(select)
+
+    async def count_verified_members(
+        self,
+        *,
+        source_guild_id: int | None = None,
+        destination_guild_id: int | None = None,
+    ) -> int:
+        return len(
+            await self.list_verified_members(
+                source_guild_id=source_guild_id,
+                destination_guild_id=destination_guild_id,
+            )
+        )
+
+    async def security_blacklist_entry(self, user_id: int) -> SecurityBlacklist | None:
+        return await self.find(SecurityBlacklist, 0, user_id)
+
+    async def add_security_blacklist(self, entry: SecurityBlacklist) -> None:
+        await self.save(entry)
+
+    async def remove_security_blacklist(self, user_id: int) -> bool:
+        async def remove(tx: Transaction) -> bool:
+            entry = await tx.find(SecurityBlacklist, 0, user_id)
+            if entry is None:
+                return False
+            await tx.delete(entry)
+            return True
+
+        return await self.run(remove)
+
+    async def list_security_blacklist(
+        self, limit: int | None = None
+    ) -> list[SecurityBlacklist]:
+        records = await self.ranked(SecurityBlacklist, 0, limit)
+        return [SecurityBlacklist(**record) for record in records]
+
+    async def count_security_blacklist(self) -> int:
+        return len(await self.list_security_blacklist())
 
     async def presence(self) -> BotPresenceConfig:
         return await self.get(BotPresenceConfig, 0, 0)
@@ -150,6 +276,45 @@ class Repository(ABC):
 
         async with self._presence_writer:
             return deepcopy(await self.run(update))
+
+    async def autoresponder_rules(self, guild: int) -> list[AutoResponderRule]:
+        store = await self.get(AutoResponderStore, guild, 0)
+        return deepcopy(store.rules)
+
+    async def save_autoresponder_rule(
+        self, rule: AutoResponderRule
+    ) -> list[AutoResponderRule]:
+        async def upsert(tx: Transaction) -> list[AutoResponderRule]:
+            store = await tx.get(AutoResponderStore, rule.guild_id, 0)
+            for idx, existing in enumerate(store.rules):
+                if existing.rule_id == rule.rule_id:
+                    store.rules[idx] = rule
+                    break
+            else:
+                store.rules.append(rule)
+            await tx.put(store)
+            return store.rules
+
+        async with self._autoresponder_writer:
+            return deepcopy(await self.run(upsert))
+
+    async def delete_autoresponder_rule(
+        self, guild: int, rule_id: str
+    ) -> tuple[bool, list[AutoResponderRule]]:
+        target_id = rule_id.strip().lower()
+
+        async def remove(tx: Transaction) -> tuple[bool, list[AutoResponderRule]]:
+            store = await tx.get(AutoResponderStore, guild, 0)
+            before = len(store.rules)
+            store.rules = [r for r in store.rules if r.rule_id != target_id]
+            deleted = len(store.rules) != before
+            if deleted:
+                await tx.put(store)
+            return deleted, store.rules
+
+        async with self._autoresponder_writer:
+            deleted, updated = await self.run(remove)
+            return deleted, deepcopy(updated)
 
 
 class SQLiteTransaction(Transaction):
@@ -177,11 +342,13 @@ class SQLiteTransaction(Transaction):
             (item.bucket, item.guild_id, item.id),
         )
 
-    async def ranked(self, bucket: str, guild: int, limit: int) -> list[Document]:
+    async def ranked(
+        self, bucket: str, guild: int, limit: int | None
+    ) -> list[Document]:
         async with self.connection.execute(
             "SELECT body FROM records WHERE bucket=? AND guild=? "
             "ORDER BY score DESC,id ASC LIMIT ?",
-            (bucket, guild, limit),
+            (bucket, guild, -1 if limit is None else limit),
         ) as cursor:
             return [json.loads(row[0]) for row in await cursor.fetchall()]
 
@@ -254,11 +421,17 @@ class MongoTransaction(Transaction):
             session=self.session,
         )
 
-    async def ranked(self, bucket: str, guild: int, limit: int) -> list[Document]:
+    async def ranked(
+        self, bucket: str, guild: int, limit: int | None
+    ) -> list[Document]:
+        if limit == 0:
+            return []
         cursor = self.collection.find(
             {"guild": guild, "bucket": bucket}, session=self.session
         )
-        cursor = cursor.sort([("score", DESCENDING), ("key", 1)]).limit(limit)
+        cursor = cursor.sort([("score", DESCENDING), ("key", 1)])
+        if limit is not None:
+            cursor = cursor.limit(limit)
         return [doc["body"] async for doc in cursor]
 
     async def due(self, bucket: str, cutoff: int) -> list[Document]:

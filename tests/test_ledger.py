@@ -17,6 +17,7 @@ from bot.database.adapter import (
     open_repository,
 )
 from bot.database.models import (
+    AutoResponderRule,
     CoupleData,
     GiveawayData,
     GiveawayTemplateConfig,
@@ -454,3 +455,75 @@ class LedgerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reloaded_cfg.voice_stay_channel_id, 777)
         self.assertFalse(reloaded_cfg.voice_stay_mute)
         self.assertTrue(reloaded_cfg.voice_stay_deaf)
+
+    async def test_autoresponder_rules_persistence_and_crud_across_restart(
+        self,
+    ) -> None:
+        rule_a = AutoResponderRule(
+            rule_id="aa11bb",
+            guild_id=97,
+            trigger="xin chào",
+            match_mode="contains",
+            response_text="Chào {user} đến với {server}! <:moon:123456789012345678>",
+            use_embed=False,
+            reply_to_message=True,
+            delete_trigger=False,
+            cooldown_seconds=5,
+            allowed_channel_ids=[201, 202],
+            enabled=True,
+        )
+        rule_b = AutoResponderRule(
+            rule_id="cc22dd",
+            guild_id=97,
+            trigger=r"^(help|hỗ trợ)\b",
+            match_mode="regex",
+            response_text="Liên hệ staff tại {channel}\nTổng TV: {member_count}",
+            use_embed=True,
+            embed_title="Hỗ trợ {server}",
+            embed_color="#FF73FA",
+            embed_image_url="https://cdn.example.com/help.gif",
+            reply_to_message=False,
+            delete_trigger=True,
+            cooldown_seconds=12,
+            allowed_channel_ids=[],
+            enabled=False,
+        )
+        await self.repo.save_autoresponder_rule(rule_a)
+        await self.repo.save_autoresponder_rule(rule_b)
+
+        # Updating rule_a preserves priority ordering (rule_a stays before rule_b)
+        rule_a_updated = AutoResponderRule(
+            rule_id="aa11bb",
+            guild_id=97,
+            trigger="chào mọi người",
+            match_mode="startswith",
+            response_text="Hello {username}!",
+            cooldown_seconds=8,
+            allowed_channel_ids=[201],
+            enabled=True,
+        )
+        await self.repo.save_autoresponder_rule(rule_a_updated)
+
+        await self.repo.close()
+        self.repo = await open_repository(self.settings)
+
+        reloaded = await self.repo.autoresponder_rules(97)
+        self.assertEqual([r.rule_id for r in reloaded], ["aa11bb", "cc22dd"])
+        self.assertEqual(reloaded[0].trigger, "chào mọi người")
+        self.assertEqual(reloaded[0].match_mode, "startswith")
+        self.assertEqual(reloaded[0].cooldown_seconds, 8)
+        self.assertEqual(reloaded[0].allowed_channel_ids, [201])
+        self.assertTrue(reloaded[1].use_embed)
+        self.assertEqual(reloaded[1].embed_title, "Hỗ trợ {server}")
+        self.assertEqual(reloaded[1].embed_color, "#FF73FA")
+        self.assertEqual(
+            reloaded[1].embed_image_url, "https://cdn.example.com/help.gif"
+        )
+        self.assertTrue(reloaded[1].delete_trigger)
+        self.assertFalse(reloaded[1].enabled)
+
+        deleted, remaining = await self.repo.delete_autoresponder_rule(97, "aa11bb")
+        self.assertTrue(deleted)
+        self.assertEqual([r.rule_id for r in remaining], ["cc22dd"])
+        deleted_again, _ = await self.repo.delete_autoresponder_rule(97, "aa11bb")
+        self.assertFalse(deleted_again)

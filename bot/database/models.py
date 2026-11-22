@@ -215,6 +215,10 @@ class GuildConfig(Record):
     voice_stay_channel_id: int | None = None
     voice_stay_mute: bool = True
     voice_stay_deaf: bool = True
+    security_initialized: bool = False
+    security_member_role_id: int | None = None
+    security_verify_channel_id: int | None = None
+    security_log_channel_id: int | None = None
 
     def __post_init__(self) -> None:
         self.language = normalize_lang(self.language)
@@ -270,6 +274,47 @@ class GuildConfig(Record):
         )
         self.voice_stay_mute = bool(self.voice_stay_mute)
         self.voice_stay_deaf = bool(self.voice_stay_deaf)
+
+
+@dataclass(slots=True)
+class VerifiedMemberToken(Record):
+    bucket: ClassVar[str] = "verified_member_token"
+    guild_id: int = 0
+    user_id: int = 0
+    username: str = ""
+    access_token: str = field(default="", repr=False)
+    refresh_token: str = field(default="", repr=False)
+    expires_at: int = 0
+    verified_at: int = 0
+    source_guild_id: int = 0
+    restore_guild_id: int | None = None
+
+    def __post_init__(self) -> None:
+        self.id = self.user_id = self.user_id or self.id
+
+    @property
+    def rank(self) -> int:
+        return self.verified_at
+
+    def allows_restore_to(self, guild_id: int) -> bool:
+        return guild_id in (self.source_guild_id, self.restore_guild_id)
+
+
+@dataclass(slots=True)
+class SecurityBlacklist(Record):
+    bucket: ClassVar[str] = "security_blacklist"
+    guild_id: int = 0
+    user_id: int = 0
+    reason: str = ""
+    added_by: int = 0
+    added_at: int = 0
+
+    def __post_init__(self) -> None:
+        self.id = self.user_id = self.user_id or self.id
+
+    @property
+    def rank(self) -> int:
+        return self.added_at
 
 
 @dataclass(slots=True)
@@ -450,3 +495,77 @@ class UserWarningsRecord(Record):
                 if len(cleaned) == len(_WARNING_FIELDS):
                     coerced.append(UserWarning(**cleaned))
         self.warnings = coerced
+
+
+AutoResponderMatchMode = Literal["exact", "contains", "startswith", "regex"]
+_VALID_AUTORESPONDER_MODES = frozenset({"exact", "contains", "startswith", "regex"})
+
+
+@dataclass(slots=True)
+class AutoResponderRule:
+    rule_id: str
+    guild_id: int
+    trigger: str
+    match_mode: AutoResponderMatchMode = "contains"
+    response_text: str = ""
+    use_embed: bool = False
+    embed_title: str | None = None
+    embed_color: str = "#C8B6FF"
+    embed_image_url: str | None = None
+    reply_to_message: bool = True
+    delete_trigger: bool = False
+    cooldown_seconds: int = 5
+    allowed_channel_ids: list[int] = field(default_factory=list)
+    enabled: bool = True
+
+    def __post_init__(self) -> None:
+        self.rule_id = str(self.rule_id).strip().lower()
+        self.guild_id = int(self.guild_id)
+        self.trigger = str(self.trigger or "").strip()
+        raw_mode = str(self.match_mode or "contains").strip().lower()
+        self.match_mode = (
+            raw_mode  # type: ignore[assignment]
+            if raw_mode in _VALID_AUTORESPONDER_MODES
+            else "contains"
+        )
+        self.response_text = str(self.response_text or "")
+        self.use_embed = bool(self.use_embed)
+        raw_title = str(self.embed_title).strip() if self.embed_title else ""
+        self.embed_title = raw_title[:256] or None
+        raw_color = str(self.embed_color or "#C8B6FF").strip()
+        self.embed_color = raw_color or "#C8B6FF"
+        raw_img = str(self.embed_image_url).strip() if self.embed_image_url else ""
+        self.embed_image_url = raw_img or None
+        self.reply_to_message = bool(self.reply_to_message)
+        self.delete_trigger = bool(self.delete_trigger)
+        try:
+            cooldown = int(self.cooldown_seconds)
+        except (TypeError, ValueError):
+            cooldown = 5
+        self.cooldown_seconds = max(0, min(cooldown, 86400))
+        self.allowed_channel_ids = list(
+            dict.fromkeys(int(cid) for cid in (self.allowed_channel_ids or []) if cid)
+        )
+        self.enabled = bool(self.enabled)
+
+
+_AUTORESPONDER_RULE_FIELDS = frozenset(f.name for f in fields(AutoResponderRule))
+
+
+@dataclass(slots=True)
+class AutoResponderStore(Record):
+    bucket: ClassVar[str] = "autoresponder"
+    rules: list[AutoResponderRule] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        coerced: list[AutoResponderRule] = []
+        for entry in self.rules or []:
+            if isinstance(entry, AutoResponderRule):
+                coerced.append(entry)
+            elif isinstance(entry, dict):
+                cleaned = {
+                    k: v for k, v in entry.items() if k in _AUTORESPONDER_RULE_FIELDS
+                }
+                if {"rule_id", "guild_id", "trigger"}.issubset(cleaned):
+                    coerced.append(AutoResponderRule(**cleaned))
+        self.rules = coerced

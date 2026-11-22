@@ -163,8 +163,8 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_command_inventory_and_setup_payloads(self) -> None:
-        self.assertEqual(len(self.bot.cogs), 14)
-        self.assertEqual(len(self.bot.tree.get_commands()), 52)
+        self.assertEqual(len(self.bot.cogs), 15)
+        self.assertEqual(len(self.bot.tree.get_commands()), 53)
         self.assertIsNone(self.bot.help_command)
         self.assertIn("bot.cogs.help", self.bot.extensions)
         self.assertIn("bot.cogs.admin", self.bot.extensions)
@@ -173,6 +173,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("bot.cogs.greeter", self.bot.extensions)
         self.assertIn("bot.cogs.moderation", self.bot.extensions)
         self.assertIn("bot.cogs.voice_stay", self.bot.extensions)
+        self.assertIn("bot.cogs.autoresponder", self.bot.extensions)
         panel = self.bot.tree.get_command("setup")
         self.assertIsNone(self.bot.get_command("setup"))
         self.assertEqual(
@@ -196,6 +197,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         for name in (
             "addrole",
             "afk",
+            "autores",
             "backup",
             "ban",
             "clearwarns",
@@ -3472,14 +3474,14 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         # 1. Default target guild is 1516046884609720350 and in-memory tree stays intact
         self.assertEqual(DEFAULT_TARGET_GUILD_ID, 1516046884609720350)
         self.assertEqual(self.bot.settings.target_guild_id, 1516046884609720350)
-        self.assertEqual(len(self.bot.tree.get_commands()), 52)
+        self.assertEqual(len(self.bot.tree.get_commands()), 53)
         self.assertEqual(
             len(
                 self.bot.tree.get_commands(
                     guild=discord.Object(id=DEFAULT_TARGET_GUILD_ID)
                 )
             ),
-            52,
+            53,
         )
 
         # 2. sync_target_guild copies global -> guild, syncs guild, clears global via HTTP without wiping self.tree
@@ -3497,13 +3499,13 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         ):
             target_id, synced = await self.bot.sync_target_guild()
             self.assertEqual(target_id, 1516046884609720350)
-            self.assertEqual(len(synced), 52)
+            self.assertEqual(len(synced), 53)
             mock_sync.assert_awaited_once_with(
                 guild=discord.Object(id=1516046884609720350)
             )
             mock_clear_global.assert_awaited_once_with(999888777, [])
             # In-memory global command tree MUST NOT be wiped
-            self.assertEqual(len(self.bot.tree.get_commands()), 52)
+            self.assertEqual(len(self.bot.tree.get_commands()), 53)
 
         # 3. /sync & !sync reject regular members and Guild Owners (Owner BOT only)
         def _make_ctx(author: discord.Member) -> MagicMock:
@@ -3538,9 +3540,9 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             mock_clear_global.assert_awaited_once_with(999888777, [])
             embed = ok_ctx.send.await_args.kwargs["embed"]
             self.assertIn("Đã đồng bộ lệnh Slash thành công", embed.title)
-            self.assertIn("52", embed.description)
+            self.assertIn("53", embed.description)
             self.assertIn("1516046884609720350", embed.description)
-            self.assertEqual(len(self.bot.tree.get_commands()), 52)
+            self.assertEqual(len(self.bot.tree.get_commands()), 53)
 
         # 5. /help displays sync under [Owner BOT] only for Owner BOT
         self.assertNotIn("sync", await help_cog._visible_commands(guild_owner))
@@ -4890,3 +4892,351 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         owner_vis = await help_cog._visible_commands(guild_owner)
         self.assertEqual(owner_vis["treoroom"].badge, "[Owner Server]")
         self.assertEqual(owner_vis["roiroom"].badge, "[Owner Server]")
+
+    async def test_autoresponder_cache_matching_cooldowns_dashboard_v2_and_help(
+        self,
+    ) -> None:
+        from bot.ui.autoresponder_v2 import (
+            AddAutoResponderModal,
+            AutoResponderPanelView,
+            EditAutoResponderModal,
+        )
+
+        guild = self.guild
+        cog = self.bot.get_cog("AutoResponder")
+        help_cog = self.bot.get_cog("Help")
+        member_regular = guild.get_member(41)
+        member_admin = guild.get_member(42)
+        guild_owner = guild.get_member(99)
+        bot_owner = MagicMock(spec=discord.Member)
+        bot_owner.id = 777
+        bot_owner.guild = guild
+        bot_owner.guild_permissions = discord.Permissions.none()
+
+        now = 1000.0
+        cog.clock = lambda: now
+
+        # 1. Alias check (mar / m!ar / m!autoresponder / m!autoreply) & strict @is_guild_owner() lock
+        ar_cmd = self.bot.get_command("autores")
+        self.assertIsNotNone(ar_cmd)
+        self.assertEqual(set(ar_cmd.aliases), {"ar", "autoresponder", "autoreply"})
+
+        def _make_ctx(author: discord.Member, *, slash: bool = False) -> MagicMock:
+            ctx = MagicMock(spec=commands.Context)
+            ctx.bot = self.bot
+            ctx.guild = guild
+            ctx.author = author
+            ctx.channel = guild.get_channel(201)
+            msg = MagicMock()
+            msg.edit = AsyncMock()
+            if slash:
+                inter = MagicMock(spec=discord.Interaction)
+                inter.client = self.bot
+                inter.guild = guild
+                inter.user = author
+                inter.response.is_done.return_value = False
+                inter.response.defer = AsyncMock()
+                inter.edit_original_response = AsyncMock(return_value=msg)
+                ctx.interaction = inter
+            else:
+                ctx.interaction = None
+            ctx.send = AsyncMock(return_value=msg)
+            return ctx
+
+        for denied in (member_regular, member_admin):
+            with self.assertRaises(RankDenied) as err:
+                await cog.autores_panel.callback(cog, _make_ctx(denied))
+            self.assertEqual(err.exception.rank, "Owner Server")
+
+        with patch.object(self.bot, "is_owner", AsyncMock(return_value=True)):
+            bo_ctx = _make_ctx(bot_owner, slash=True)
+            await cog.autores_panel.callback(cog, bo_ctx)
+            bo_ctx.interaction.response.defer.assert_awaited_once_with(
+                ephemeral=True, thinking=True
+            )
+            self.assertIsInstance(
+                bo_ctx.interaction.edit_original_response.await_args.kwargs["view"],
+                AutoResponderPanelView,
+            )
+
+        # 2. Guild Owner opens Components V2 dashboard & adds Rule 1 via Add Modal
+        owner_ctx = _make_ctx(guild_owner)
+        await cog.autores_panel.callback(cog, owner_ctx)
+        panel: AutoResponderPanelView = owner_ctx.send.await_args.kwargs["view"]
+        self.assertIsInstance(panel, discord.ui.LayoutView)
+        self.assertLessEqual(panel.total_children_count, 40)
+        self.assertEqual(
+            panel.to_components()[0]["type"], discord.ComponentType.container.value
+        )
+
+        def _panel_btn(action: str) -> discord.ui.Button:
+            return next(
+                c
+                for c in panel.walk_children()
+                if isinstance(c, discord.ui.Button)
+                and getattr(c, "action", None) == action
+            )
+
+        def _make_inter(user: discord.Member) -> MagicMock:
+            inter = MagicMock(spec=discord.Interaction)
+            inter.client = self.bot
+            inter.guild = guild
+            inter.user = user
+            inter.message = panel.message
+            inter.response.is_done.return_value = False
+            inter.response.send_modal = AsyncMock()
+            inter.response.edit_message = AsyncMock()
+            inter.edit_original_response = AsyncMock()
+            return inter
+
+        with self.assertRaises(RankDenied):
+            await panel.interaction_check(_make_inter(member_admin))
+
+        add_inter = _make_inter(guild_owner)
+        await _panel_btn("add").callback(add_inter)
+        add_modal = add_inter.response.send_modal.await_args.args[0]
+        self.assertIsInstance(add_modal, AddAutoResponderModal)
+        add_modal.trigger_input._value = "mọi người ơi"
+        add_modal.mode_input._value = "contains"
+        add_modal.response_input._value = (
+            "Chào {user} ({username}) tại {channel}!\\n"
+            "Chào mừng đến **{server}** ({member_count} TV) <:moon:123456789012345678>"
+        )
+        add_modal.options_input._value = "embed=no, reply=yes, cooldown=5"
+        sub_add = _make_inter(guild_owner)
+        await add_modal.on_submit(sub_add)
+        self.assertEqual(len(panel.rules), 1)
+        rule1_id = panel.rules[0].rule_id
+        self.assertEqual(len(rule1_id), 6)
+        self.assertLessEqual(panel.total_children_count, 40)
+        self.assertIn(rule1_id, panel.full_text)
+
+        # Invalid regex rejected cleanly on Add Modal
+        add_modal.trigger_input._value = "[unclosed"
+        add_modal.mode_input._value = "regex"
+        with self.assertRaises(Problem):
+            await add_modal.on_submit(_make_inter(guild_owner))
+
+        # Add Rule 2 (regex + embed + delete_trigger)
+        add_modal.trigger_input._value = r"^(mua|buy)\s+nitro$"
+        add_modal.mode_input._value = "regex"
+        add_modal.response_input._value = "Ghé kênh shop của {server} nha {user}!"
+        add_modal.options_input._value = "embed=yes, reply=no, delete=yes, cooldown=10"
+        await add_modal.on_submit(_make_inter(guild_owner))
+        self.assertEqual(len(panel.rules), 2)
+        rule2_id = panel.rules[1].rule_id
+
+        # 3. Rule Selector Select + Edit Modal + Toggle Embed + Toggle Enabled + ChannelSelect
+        rule_select = next(
+            c for c in panel.walk_children() if isinstance(c, discord.ui.Select)
+        )
+        rule_select._values = [rule2_id]
+        await rule_select.callback(_make_inter(guild_owner))
+        self.assertEqual(panel.selected_rule_id, rule2_id)
+
+        edit_inter = _make_inter(guild_owner)
+        await _panel_btn("edit").callback(edit_inter)
+        edit_modal = edit_inter.response.send_modal.await_args.args[0]
+        self.assertIsInstance(edit_modal, EditAutoResponderModal)
+        edit_modal.trigger_input._value = r"^(mua|buy)\s+nitro$"
+        edit_modal.mode_cooldown_input._value = "regex | 10"
+        edit_modal.response_input._value = "Ghé kênh shop của {server} nha {user}!"
+        edit_modal.embed_title_color_input._value = "Shop Nitro {server} | #FF73FA"
+        edit_modal.embed_image_input._value = "https://cdn.example.com/nitro.gif"
+        await edit_modal.on_submit(_make_inter(guild_owner))
+        self.assertEqual(panel.selected_rule.embed_title, "Shop Nitro {server}")
+        self.assertEqual(panel.selected_rule.embed_color, "#FF73FA")
+        self.assertEqual(
+            panel.selected_rule.embed_image_url, "https://cdn.example.com/nitro.gif"
+        )
+
+        # Restrict Rule 2 to channel 202 via ChannelSelect
+        ch_select = next(
+            c for c in panel.walk_children() if isinstance(c, discord.ui.ChannelSelect)
+        )
+        ch_select._values = [SimpleNamespace(id=202)]
+        await ch_select.callback(_make_inter(guild_owner))
+        self.assertEqual(panel.selected_rule.allowed_channel_ids, [202])
+
+        # 4. In-memory cache: on_message executes with ZERO DB reads
+        def _make_msg(
+            content: str,
+            *,
+            channel_id: int = 201,
+            author: discord.Member | MagicMock = member_regular,
+            in_dm: bool = False,
+        ) -> MagicMock:
+            msg = MagicMock(spec=discord.Message)
+            msg.content = content
+            msg.author = author
+            msg.guild = None if in_dm else guild
+            ch = MagicMock(spec=discord.TextChannel)
+            ch.id = channel_id
+            ch.send = AsyncMock()
+            msg.channel = ch
+            msg.reply = AsyncMock()
+            msg.delete = AsyncMock()
+            return msg
+
+        with patch.object(
+            self.bot.db,
+            "autoresponder_rules",
+            AsyncMock(
+                side_effect=AssertionError("DB must not be queried on cache hit")
+            ),
+        ):
+            # Bot message, DM, empty message, m! command, compact m-command are all ignored
+            bot_author = MagicMock(spec=discord.Member)
+            bot_author.bot = True
+            for ignored in (
+                _make_msg("mọi người ơi", author=bot_author),
+                _make_msg("mọi người ơi", in_dm=True),
+                _make_msg("   "),
+                _make_msg("m!bal mọi người ơi"),
+                _make_msg("mar mọi người ơi"),
+                _make_msg("mbal mọi người ơi"),
+            ):
+                await cog.on_message(ignored)
+                ignored.reply.assert_not_awaited()
+                ignored.channel.send.assert_not_awaited()
+
+            # Normal Vietnamese message starting with 'm' STILL triggers Rule 1!
+            msg1 = _make_msg("MỌI NGƯỜI ƠI giúp mình với", channel_id=201)
+            await cog.on_message(msg1)
+            msg1.reply.assert_awaited_once()
+            r_kwargs = msg1.reply.await_args.kwargs
+            self.assertFalse(r_kwargs["mention_author"])
+            self.assertTrue(r_kwargs["allowed_mentions"].users)
+            self.assertFalse(r_kwargs["allowed_mentions"].roles)
+            self.assertFalse(r_kwargs["allowed_mentions"].everyone)
+            self.assertIn(f"<@{member_regular.id}>", r_kwargs["content"])
+            self.assertIn(member_regular.display_name, r_kwargs["content"])
+            self.assertIn("<#201>", r_kwargs["content"])
+            self.assertIn(guild.name, r_kwargs["content"])
+            self.assertIn("\n", r_kwargs["content"])
+            self.assertIn("<:moon:123456789012345678>", r_kwargs["content"])
+
+            # Per-channel cooldown blocks immediate repeat in channel 201
+            now += 2.0
+            msg1_cd = _make_msg("mọi người ơi lần 2", channel_id=201)
+            await cog.on_message(msg1_cd)
+            msg1_cd.reply.assert_not_awaited()
+
+            # Different channel 202 is NOT blocked by channel 201 cooldown
+            msg1_other_ch = _make_msg("mọi người ơi ở kênh khác", channel_id=202)
+            await cog.on_message(msg1_other_ch)
+            msg1_other_ch.reply.assert_awaited_once()
+
+            # After cooldown expires (5s), channel 201 works again
+            now += 4.0
+            msg1_after_cd = _make_msg("mọi người ơi sau cooldown", channel_id=201)
+            await cog.on_message(msg1_after_cd)
+            msg1_after_cd.reply.assert_awaited_once()
+
+            # Rule 2 restricted to channel 202: ignored in 201, fires in 202 with delete_trigger + Embed
+            msg2_wrong_ch = _make_msg("buy nitro", channel_id=201)
+            await cog.on_message(msg2_wrong_ch)
+            msg2_wrong_ch.channel.send.assert_not_awaited()
+
+            msg2_ok = _make_msg("BUY NITRO", channel_id=202)
+            await cog.on_message(msg2_ok)
+            msg2_ok.delete.assert_awaited_once()
+            msg2_ok.reply.assert_not_awaited()
+            msg2_ok.channel.send.assert_awaited_once()
+            sent_embed = msg2_ok.channel.send.await_args.kwargs["embed"]
+            self.assertEqual(sent_embed.title, f"Shop Nitro {guild.name}")
+            self.assertEqual(sent_embed.color, discord.Color(0xFF73FA))
+            self.assertEqual(sent_embed.image.url, "https://cdn.example.com/nitro.gif")
+
+            # Exact & startswith match modes + true priority stop when 2 rules both match
+            from bot.database.models import AutoResponderRule
+
+            await cog.save_rule(
+                AutoResponderRule(
+                    rule_id="ex0001",
+                    guild_id=guild.id,
+                    trigger="ping",
+                    match_mode="exact",
+                    response_text="pong!",
+                    cooldown_seconds=0,
+                )
+            )
+            await cog.save_rule(
+                AutoResponderRule(
+                    rule_id="sw0002",
+                    guild_id=guild.id,
+                    trigger="mọi người",
+                    match_mode="startswith",
+                    response_text="SECOND RULE SHOULD NOT FIRE",
+                    cooldown_seconds=0,
+                )
+            )
+            msg_exact_miss = _make_msg("ping pong", channel_id=201)
+            await cog.on_message(msg_exact_miss)
+            msg_exact_miss.reply.assert_not_awaited()
+
+            msg_exact_hit = _make_msg("  PING  ", channel_id=201)
+            await cog.on_message(msg_exact_hit)
+            msg_exact_hit.reply.assert_awaited_once()
+            self.assertEqual(msg_exact_hit.reply.await_args.kwargs["content"], "pong!")
+
+            msg_sw_hit = _make_msg("Mọi người khỏe không", channel_id=201)
+            await cog.on_message(msg_sw_hit)
+            msg_sw_hit.reply.assert_awaited_once()
+            self.assertEqual(
+                msg_sw_hit.reply.await_args.kwargs["content"],
+                "SECOND RULE SHOULD NOT FIRE",
+            )
+
+            # Priority stop: "mọi người ơi" matches BOTH Rule 1 (contains) & sw0002 (startswith) -> only Rule 1 fires!
+            now += 15.0
+            msg_both = _make_msg("mọi người ơi", channel_id=202)
+            await cog.on_message(msg_both)
+            msg_both.reply.assert_awaited_once()
+            self.assertIn("Chào mừng đến", msg_both.reply.await_args.kwargs["content"])
+
+            # Delete trigger Forbidden fallback does not crash and still sends reply
+            now += 15.0
+            msg_forbid = _make_msg("buy nitro", channel_id=202)
+            msg_forbid.delete = AsyncMock(
+                side_effect=discord.Forbidden(MagicMock(), "Missing Manage Messages")
+            )
+            await cog.on_message(msg_forbid)
+            msg_forbid.channel.send.assert_awaited_once()
+
+            await cog.delete_rule(guild.id, "ex0001")
+            await cog.delete_rule(guild.id, "sw0002")
+
+        # 5. Toggle enabled, toggle embed, delete rule, and timeout lock
+        await _panel_btn("toggle_enabled").callback(_make_inter(guild_owner))
+        self.assertFalse(panel.selected_rule.enabled)
+        await _panel_btn("toggle_embed").callback(_make_inter(guild_owner))
+        self.assertFalse(panel.selected_rule.use_embed)
+
+        # Disabled Rule 2 no longer fires
+        now += 20.0
+        msg2_disabled = _make_msg("mua nitro", channel_id=202)
+        await cog.on_message(msg2_disabled)
+        msg2_disabled.channel.send.assert_not_awaited()
+
+        # Delete Rule 2 via button
+        await _panel_btn("delete").callback(_make_inter(guild_owner))
+        self.assertEqual([r.rule_id for r in panel.rules], [rule1_id])
+
+        # Timeout disables all interactive controls
+        await panel.on_timeout()
+        self.assertTrue(
+            all(
+                c.disabled
+                for c in panel.walk_children()
+                if isinstance(
+                    c, (discord.ui.Button, discord.ui.Select, discord.ui.ChannelSelect)
+                )
+            )
+        )
+
+        # 6. /help integration under [Owner Server] with mar alias
+        self.assertNotIn("autores", await help_cog._visible_commands(member_regular))
+        owner_vis = await help_cog._visible_commands(guild_owner)
+        self.assertEqual(owner_vis["autores"].badge, "[Owner Server]")
+        self.assertIn("ar", owner_vis["autores"].aliases)
