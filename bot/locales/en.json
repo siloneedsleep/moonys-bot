@@ -1268,11 +1268,17 @@
   "aio.report.verify_warn": "### 🛡️ Moonys Security Verify\n• ⚠️ {note}",
   "aio.report.pull_done": "### 👥 OAuth2 Member Pull\n• **Auto-assigned Role:** {role}\n• ✅ Pulled: **{pulled}** • ⏭️ Already present: **{already_in}** • ❌ Failed: **{failed}**",
   "aio.report.pull_note": "### 👥 OAuth2 Member Pull\n• ⚠️ {note}",
+  "aio.report.botnick": "### 🤖 Bot Nickname Sync (`.gg/moonys`)\n• ✅ Renamed: **{updated}** bot(s) • ⚠️ Skipped (higher role): **{skipped}** bot(s)",
   "aio.report.no_role": "*None*",
   "aio.err.invalid_guild_id": "Invalid server ID. Provide a numeric Discord server ID (or `here`).",
   "aio.err.same_guild": "Source and destination servers cannot be the same.",
   "aio.err.no_source": "Source server `{guild_id}` is not accessible and no saved frame backup exists in DB for it.",
   "aio.err.no_saved_frame": "No saved server frame backup exists in DB yet. Run `/aio backup` first.",
   "aio.err.target_not_found": "Moonys BOT is not currently in target server `{guild_id}`. Invite the bot there before running `/aio restore`.",
-  "aio.err.in_progress": "An `/aio` migration is already running for this server. Please wait for it to finish."
+  "aio.err.in_progress": "An `/aio` migration is already running for this server. Please wait for it to finish.",
+
+  "help.cmd.botnick": "Sync the `.gg/moonys` nickname (or custom name) across all bot accounts in this server (`mbotnick`, `m!botnick`).",
+  "botnick.title": "🤖 Bot Nickname Sync",
+  "botnick.body": "• **Target Nickname:** `{nickname}`\n• ✅ Renamed: **{updated}** bot(s)\n• ⚠️ Skipped (higher role): **{skipped}** bot(s)\n• ⏭️ Already synced: **{already}** bot(s)",
+  "botnick.err.invalid_length": "Bot nickname must be between **1 and 32 characters** long."
 }

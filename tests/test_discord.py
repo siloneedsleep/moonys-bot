@@ -164,7 +164,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_command_inventory_and_setup_payloads(self) -> None:
         self.assertEqual(len(self.bot.cogs), 18)
-        self.assertEqual(len(self.bot.tree.get_commands()), 66)
+        self.assertEqual(len(self.bot.tree.get_commands()), 67)
         self.assertIsNone(self.bot.help_command)
         self.assertIn("bot.cogs.help", self.bot.extensions)
         self.assertIn("bot.cogs.admin", self.bot.extensions)
@@ -3531,14 +3531,14 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         # 1. Default target guild is 1363104385135153192 and in-memory tree stays intact
         self.assertEqual(DEFAULT_TARGET_GUILD_ID, 1363104385135153192)
         self.assertEqual(self.bot.settings.target_guild_id, 1363104385135153192)
-        self.assertEqual(len(self.bot.tree.get_commands()), 66)
+        self.assertEqual(len(self.bot.tree.get_commands()), 67)
         self.assertEqual(
             len(
                 self.bot.tree.get_commands(
                     guild=discord.Object(id=DEFAULT_TARGET_GUILD_ID)
                 )
             ),
-            66,
+            67,
         )
 
         # 2. sync_target_guild copies global -> guild, syncs guild, clears global via HTTP without wiping self.tree
@@ -3556,13 +3556,13 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         ):
             target_id, synced = await self.bot.sync_target_guild()
             self.assertEqual(target_id, 1363104385135153192)
-            self.assertEqual(len(synced), 66)
+            self.assertEqual(len(synced), 67)
             mock_sync.assert_awaited_once_with(
                 guild=discord.Object(id=1363104385135153192)
             )
             mock_clear_global.assert_awaited_once_with(999888777, [])
             # In-memory global command tree MUST NOT be wiped
-            self.assertEqual(len(self.bot.tree.get_commands()), 66)
+            self.assertEqual(len(self.bot.tree.get_commands()), 67)
 
         # 3. /sync & !sync reject regular members and Guild Owners (Owner BOT only)
         def _make_ctx(author: discord.Member) -> MagicMock:
@@ -3597,9 +3597,9 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             mock_clear_global.assert_awaited_once_with(999888777, [])
             embed = ok_ctx.send.await_args.kwargs["embed"]
             self.assertIn("Đã đồng bộ lệnh Slash thành công", embed.title)
-            self.assertIn("66", embed.description)
+            self.assertIn("67", embed.description)
             self.assertIn("1363104385135153192", embed.description)
-            self.assertEqual(len(self.bot.tree.get_commands()), 66)
+            self.assertEqual(len(self.bot.tree.get_commands()), 67)
 
         # 5. /help displays sync under [Owner BOT] only for Owner BOT
         self.assertNotIn("sync", await help_cog._visible_commands(guild_owner))
@@ -8237,7 +8237,9 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             ) as main_sync,
             patch.object(sec_bot.tree, "sync", AsyncMock(return_value=[])) as sec_sync,
             patch.object(self.bot, "fetch_user", AsyncMock(return_value=None)),
+            patch.object(discord.Member, "edit", AsyncMock()) as aio_bot_nick_edit,
             patch("bot.services.migration.asyncio.sleep", AsyncMock()),
+            patch("bot.cogs.utility.asyncio.sleep", AsyncMock()),
         ):
             await mig_cog.aio_restore.callback(
                 mig_cog, restore_ctx, str(target_guild.id), None, True, None
@@ -8253,6 +8255,13 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         default_role_edit.assert_awaited_once()
         main_sync.assert_awaited_once()
         sec_sync.assert_awaited_once()
+        self.assertGreaterEqual(aio_bot_nick_edit.await_count, 1)
+        self.assertTrue(
+            all(
+                call.kwargs.get("nick") == ".gg/moonys"
+                for call in aio_bot_nick_edit.await_args_list
+            )
+        )
 
         target_cfg = await self.bot.db.config(target_guild.id)
         self.assertTrue(target_cfg.security_initialized)
@@ -8368,3 +8377,250 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(verified_guild.id, target_guild.id)
             grant_role_mock.assert_awaited_once()
             self.assertEqual(grant_role_mock.await_args.args[0].id, 9101)
+
+    async def test_bot_nickname_enforcement_events_command_aio_and_help(self) -> None:
+        from bot.cogs.help import Help, can_view_command, discover_commands
+        from bot.cogs.utility import (
+            DEFAULT_BOT_NICKNAME,
+            Utility,
+            enforce_bot_nicknames,
+        )
+        from bot.config import ALLOWED_GUILD_ID
+        from bot.utils.discord_io import Problem, RankDenied
+
+        utility = self.bot.cog(Utility)
+        utility._boot_nick_delay = 0.0
+        utility._join_nick_delay = 0.0
+        utility._nick_pace = 0.0
+        help_cog = self.bot.cog(Help)
+
+        class _Role:
+            def __init__(self, position: int) -> None:
+                self.position = position
+
+            def __lt__(self, other: object) -> bool:
+                return isinstance(other, _Role) and self.position < other.position
+
+        def _make_role(pos: int) -> _Role:
+            return _Role(pos)
+
+        def _make_member(
+            uid: int,
+            *,
+            bot: bool,
+            nick: str | None,
+            top_role_pos: int,
+            guild: Any,
+            manage_nicknames: bool = False,
+            edit_side_effect: Any = None,
+        ) -> MagicMock:
+            m = MagicMock(spec=discord.Member)
+            m.id = uid
+            m.bot = bot
+            m.nick = nick
+            m.name = f"user-{uid}"
+            m.display_name = nick or m.name
+            m.guild = guild
+            m.top_role = _make_role(top_role_pos)
+            m.guild_permissions = discord.Permissions(manage_nicknames=manage_nicknames)
+
+            async def _edit(
+                *, nick: str | None = None, reason: str | None = None
+            ) -> None:
+                if edit_side_effect is not None:
+                    raise edit_side_effect
+                m.nick = nick
+
+            m.edit = AsyncMock(side_effect=_edit)
+            return m
+
+        guild = MagicMock(spec=discord.Guild)
+        guild.id = ALLOWED_GUILD_ID
+        guild.name = "Moonys Official"
+        guild.owner_id = 10
+
+        me_bot = _make_member(
+            1,
+            bot=True,
+            nick=None,
+            top_role_pos=50,
+            guild=guild,
+            manage_nicknames=True,
+        )
+        bot_lower = _make_member(
+            201, bot=True, nick="MusicBot", top_role_pos=20, guild=guild
+        )
+        bot_already = _make_member(
+            202, bot=True, nick=DEFAULT_BOT_NICKNAME, top_role_pos=15, guild=guild
+        )
+        bot_higher = _make_member(
+            203, bot=True, nick="HigherBot", top_role_pos=80, guild=guild
+        )
+        bot_err = _make_member(
+            204,
+            bot=True,
+            nick="ErrBot",
+            top_role_pos=10,
+            guild=guild,
+            edit_side_effect=discord.Forbidden(
+                SimpleNamespace(status=403, reason="Forbidden"), "Missing Permissions"
+            ),
+        )
+        human = _make_member(
+            301, bot=False, nick="MemberOne", top_role_pos=5, guild=guild
+        )
+        guild.me = me_bot
+        guild.members = [me_bot, bot_lower, bot_already, bot_higher, bot_err, human]
+        guild.get_member = lambda uid: next(
+            (m for m in guild.members if m.id == uid), None
+        )
+
+        # 1. enforce_bot_nicknames renames self + lower bots, skips synced/higher/forbidden/humans
+        updated, skipped = await enforce_bot_nicknames(
+            guild, DEFAULT_BOT_NICKNAME, pace_seconds=0.0
+        )
+        self.assertEqual((updated, skipped), (2, 2))
+        self.assertEqual(me_bot.nick, DEFAULT_BOT_NICKNAME)
+        self.assertEqual(bot_lower.nick, DEFAULT_BOT_NICKNAME)
+        bot_already.edit.assert_not_awaited()
+        bot_higher.edit.assert_not_awaited()
+        human.edit.assert_not_awaited()
+        self.assertEqual(
+            bot_lower.edit.await_args.kwargs["reason"],
+            "Tự động đồng bộ biệt danh Bot (.gg/moonys)",
+        )
+
+        # 2. Without manage_nicknames, guild.me can still rename itself while other bots are skipped
+        me_bot.nick = None
+        me_bot.guild_permissions = discord.Permissions(manage_nicknames=False)
+        bot_lower.nick = "ResetNick"
+        bot_lower.edit.reset_mock()
+        updated_no_perm, skipped_no_perm = await enforce_bot_nicknames(
+            guild, DEFAULT_BOT_NICKNAME, pace_seconds=0.0
+        )
+        self.assertEqual((updated_no_perm, skipped_no_perm), (1, 3))
+        self.assertEqual(me_bot.nick, DEFAULT_BOT_NICKNAME)
+        bot_lower.edit.assert_not_awaited()
+        me_bot.guild_permissions = discord.Permissions(manage_nicknames=True)
+
+        # 3. on_ready runs once per boot across allowed guilds only
+        other_guild = MagicMock(spec=discord.Guild)
+        other_guild.id = 999999999
+        other_me = _make_member(
+            1,
+            bot=True,
+            nick=None,
+            top_role_pos=50,
+            guild=other_guild,
+            manage_nicknames=True,
+        )
+        other_guild.me = other_me
+        other_guild.members = [other_me]
+
+        bot_lower.nick = "BootTarget"
+        with patch.object(
+            type(self.bot), "guilds", property(lambda _: [guild, other_guild])
+        ):
+            await utility.on_ready()
+            self.assertIsNotNone(utility._boot_nick_task)
+            await utility._boot_nick_task
+            self.assertEqual(bot_lower.nick, DEFAULT_BOT_NICKNAME)
+            other_me.edit.assert_not_awaited()
+
+            # Second on_ready (reconnect) does NOT re-run boot sync
+            bot_lower.nick = "AfterReconnect"
+            first_task = utility._boot_nick_task
+            await utility.on_ready()
+            self.assertIs(utility._boot_nick_task, first_task)
+            self.assertEqual(bot_lower.nick, "AfterReconnect")
+
+        # 4. on_member_join automatically sets .gg/moonys for newly joined bots only
+        joined_bot = _make_member(
+            205, bot=True, nick=None, top_role_pos=12, guild=guild
+        )
+        guild.members.append(joined_bot)
+        await utility.on_member_join(joined_bot)
+        self.assertEqual(joined_bot.nick, DEFAULT_BOT_NICKNAME)
+        self.assertEqual(
+            joined_bot.edit.await_args.kwargs["reason"],
+            "Tự động đặt biệt danh cho Bot mới",
+        )
+        await utility.on_member_join(human)
+        human.edit.assert_not_awaited()
+
+        # 5. on_member_update anti-tamper lock + 3s per-member cooldown guard
+        before_bot = _make_member(
+            206, bot=True, nick=DEFAULT_BOT_NICKNAME, top_role_pos=12, guild=guild
+        )
+        after_bot = _make_member(
+            206, bot=True, nick="TamperedName", top_role_pos=12, guild=guild
+        )
+        await utility.on_member_update(before_bot, after_bot)
+        after_bot.edit.assert_awaited_once_with(
+            nick=DEFAULT_BOT_NICKNAME,
+            reason="Khóa biệt danh Bot mặc định (.gg/moonys)",
+        )
+        # Immediate repeat within 3s is blocked by cooldown guard (no edit loop)
+        after_bot.nick = "SecondTamper"
+        await utility.on_member_update(before_bot, after_bot)
+        after_bot.edit.assert_awaited_once()
+        # Same nick update or human update ignored
+        same_after = _make_member(
+            207, bot=True, nick="Unchanged", top_role_pos=12, guild=guild
+        )
+        await utility.on_member_update(same_after, same_after)
+        same_after.edit.assert_not_awaited()
+
+        # 6. /botnick command (@is_guild_owner() + aliases + EmbedFactory summary + validation)
+        owner_member = _make_member(
+            guild.owner_id, bot=False, nick=None, top_role_pos=99, guild=guild
+        )
+        regular_member = _make_member(
+            404, bot=False, nick=None, top_role_pos=1, guild=guild
+        )
+
+        def _ctx_for(author: Any) -> MagicMock:
+            ctx = MagicMock(spec=commands.Context)
+            ctx.bot = self.bot
+            ctx.guild = guild
+            ctx.author = author
+            ctx.interaction = None
+            ctx.send = AsyncMock()
+            return ctx
+
+        with self.assertRaises(RankDenied):
+            await utility.botnick.callback(utility, _ctx_for(regular_member))
+
+        with self.assertRaises(Problem):
+            await utility.botnick.callback(
+                utility, _ctx_for(owner_member), nickname="x" * 33
+            )
+
+        bot_lower.nick = "ManualSyncBot"
+        owner_ctx = _ctx_for(owner_member)
+        await utility.botnick.callback(utility, owner_ctx)
+        self.assertEqual(bot_lower.nick, DEFAULT_BOT_NICKNAME)
+        summary_embed = owner_ctx.send.await_args.kwargs["embed"]
+        self.assertIn("✅ Đã đổi tên: **1** bot", summary_embed.description)
+        self.assertIn("⚠️ Bỏ qua do role cao hơn: **2** bot", summary_embed.description)
+
+        # Prefix aliases & compact prefix discovery + /help [Owner Server] visibility
+        cmd = self.bot.get_command("botnick")
+        self.assertIsNotNone(cmd)
+        self.assertEqual(tuple(cmd.aliases), ("syncbotnick", "botname"))
+        self.assertIs(self.bot.get_command("syncbotnick"), cmd)
+        self.assertIs(self.bot.get_command("botname"), cmd)
+
+        discovered = discover_commands(self.bot)
+        self.assertIn("botnick", discovered)
+        info = discovered["botnick"]
+        self.assertTrue(info.has_slash)
+        self.assertTrue(info.has_prefix)
+        self.assertEqual(info.rank, "OWNER_SERVER")
+        self.assertEqual(info.badge, "[Owner Server]")
+        self.assertFalse(await can_view_command(self.bot, info, regular_member))
+        self.assertTrue(await can_view_command(self.bot, info, owner_member))
+        reg_help = await help_cog._visible_commands(regular_member)
+        own_help = await help_cog._visible_commands(owner_member)
+        self.assertNotIn("botnick", reg_help)
+        self.assertIn("botnick", own_help)

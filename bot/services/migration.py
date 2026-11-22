@@ -14,6 +14,11 @@ from bot.cogs.security_verify import (
     SecurityVerify,
     find_existing_verify_channel,
 )
+from bot.cogs.utility import (
+    BOT_NICK_PACE_SECONDS,
+    DEFAULT_BOT_NICKNAME,
+    enforce_bot_nicknames,
+)
 from bot.database.models import (
     _AUTORESPONDER_RULE_FIELDS,
     _GUILD_CONFIG_FIELDS,
@@ -126,6 +131,8 @@ class AioMigrationResult:
     pull: PullMigrationResult
     slash_synced: bool = False
     anchor_cleaned: bool = True
+    bots_renamed: int = 0
+    bots_nick_skipped: int = 0
     report_channel_id: int | None = None
     dm_sent: bool = False
     notes: tuple[str, ...] = field(default_factory=tuple)
@@ -1102,6 +1109,7 @@ async def run_aio_restore(
     wipe_pacing: float = WIPE_PACE_SECONDS,
     rebuild_pacing: float = REBUILD_PACE_SECONDS,
     pull_pacing: float = PULL_PACE_SECONDS,
+    botnick_pacing: float = BOT_NICK_PACE_SECONDS,
 ) -> AioMigrationResult:
     if source_guild_id is not None and source_guild_id == target_guild.id:
         raise Problem.from_key("aio.err.same_guild")
@@ -1221,6 +1229,12 @@ async def run_aio_restore(
 
         # 9. Sync slash commands to target_guild
         slash_synced = await _sync_slash_to_target(bot, target_guild.id)
+
+        bots_renamed, bots_nick_skipped = await enforce_bot_nicknames(
+            target_guild,
+            DEFAULT_BOT_NICKNAME,
+            pace_seconds=botnick_pacing,
+        )
     finally:
         if anchor_ch is not None:
             try:
@@ -1245,6 +1259,8 @@ async def run_aio_restore(
         pull=pull_result,
         slash_synced=slash_synced,
         anchor_cleaned=anchor_cleaned,
+        bots_renamed=bots_renamed,
+        bots_nick_skipped=bots_nick_skipped,
     )
 
 

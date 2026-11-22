@@ -1268,11 +1268,17 @@
   "aio.report.verify_warn": "### 🛡️ Moonys Security Verify\n• ⚠️ {note}",
   "aio.report.pull_done": "### 👥 Kéo thành viên OAuth2\n• **Role cấp tự động:** {role}\n• ✅ Đã kéo: **{pulled}** • ⏭️ Đã có sẵn: **{already_in}** • ❌ Thất bại: **{failed}**",
   "aio.report.pull_note": "### 👥 Kéo thành viên OAuth2\n• ⚠️ {note}",
+  "aio.report.botnick": "### 🤖 Đồng bộ biệt danh Bot (`.gg/moonys`)\n• ✅ Đã đổi tên: **{updated}** bot • ⚠️ Bỏ qua do role cao hơn: **{skipped}** bot",
   "aio.report.no_role": "*Không chỉ định*",
   "aio.err.invalid_guild_id": "ID server không hợp lệ. Hãy nhập ID số của server Discord (hoặc `here`).",
   "aio.err.same_guild": "Server nguồn và server đích không thể trùng nhau.",
   "aio.err.no_source": "Không tìm thấy server nguồn `{guild_id}` đang kết nối và cũng chưa có bản sao lưu khung nào trong DB cho server này.",
   "aio.err.no_saved_frame": "Chưa có bản sao lưu khung server nào trong DB. Hãy chạy `/aio backup` trước.",
   "aio.err.target_not_found": "Moonys BOT hiện chưa có mặt trong server đích `{guild_id}`. Hãy mời bot vào server đích trước khi chạy `/aio restore`.",
-  "aio.err.in_progress": "Đang có một tiến trình `/aio` chạy cho máy chủ này. Hãy chờ hoàn tất."
+  "aio.err.in_progress": "Đang có một tiến trình `/aio` chạy cho máy chủ này. Hãy chờ hoàn tất.",
+
+  "help.cmd.botnick": "Đồng bộ biệt danh `.gg/moonys` (hoặc tên tùy chọn) cho toàn bộ Bot trong máy chủ (`mbotnick`, `m!botnick`).",
+  "botnick.title": "🤖 Đồng bộ biệt danh Bot",
+  "botnick.body": "• **Biệt danh mục tiêu:** `{nickname}`\n• ✅ Đã đổi tên: **{updated}** bot\n• ⚠️ Bỏ qua do role cao hơn: **{skipped}** bot\n• ⏭️ Đã khớp sẵn: **{already}** bot",
+  "botnick.err.invalid_length": "Biệt danh Bot phải có độ dài từ **1 đến 32 ký tự**."
 }

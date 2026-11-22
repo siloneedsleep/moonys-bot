@@ -142,6 +142,16 @@ def _format_aio_report(result: AioMigrationResult, lang: str) -> tuple[str, Tone
                 )
             )
 
+    if result.bots_renamed > 0 or result.bots_nick_skipped > 0:
+        sections.append(
+            t(
+                lang,
+                "aio.report.botnick",
+                updated=result.bots_renamed,
+                skipped=result.bots_nick_skipped,
+            )
+        )
+
     has_warnings = bool(
         w.errors
         or (result.structure and result.structure.errors)

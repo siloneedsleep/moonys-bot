@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import logging
 import time
 from time import monotonic
 from typing import TYPE_CHECKING, Any
@@ -9,18 +11,34 @@ from discord import app_commands
 from discord.ext import commands
 
 from bot.database.models import LockdownSnapshot, UserAFKData
-from bot.utils.checks import MoonCog, guild_of, hybrid, member_of
-from bot.utils.discord_io import api, respond
+from bot.utils.checks import (
+    MoonCog,
+    guild_of,
+    hybrid,
+    is_guild_owner,
+    member_of,
+    require_guild_owner,
+)
+from bot.utils.discord_io import Problem, acknowledge, api, respond
 from bot.utils.embed_factory import EmbedFactory, Tone
+from bot.utils.guild_guard import is_allowed_guild
 from bot.utils.i18n import guild_lang, t
 
 if TYPE_CHECKING:
     from bot.main import Moonys
 
+log = logging.getLogger(__name__)
+
 AFK_PREFIX = "[AFK] "
 AFK_MENTION_COOLDOWN = 10.0
 AFK_MAX_MENTIONS = 10
 AFK_DEFAULT_REASON = "Đang bận việc cá nhân"
+
+DEFAULT_BOT_NICKNAME = ".gg/moonys"
+BOT_NICK_PACE_SECONDS = 0.35
+BOT_NICK_BOOT_DELAY_SECONDS = 5.0
+BOT_NICK_JOIN_DELAY_SECONDS = 1.0
+BOT_NICK_LOCK_COOLDOWN = 3.0
 
 
 def _can_edit_nickname(member: discord.Member) -> bool:
@@ -31,6 +49,63 @@ def _can_edit_nickname(member: discord.Member) -> bool:
     if member.id == guild.owner_id or member.id == me.id:
         return False
     return member.top_role < me.top_role
+
+
+def _can_edit_bot_nickname(member: discord.Member) -> bool:
+    guild = member.guild
+    me = guild.me
+    if me is None:
+        return False
+    if member.id == me.id:
+        return True
+    if not me.guild_permissions.manage_nicknames:
+        return False
+    if member.id == guild.owner_id:
+        return False
+    return member.top_role < me.top_role
+
+
+async def enforce_bot_nicknames(
+    guild: discord.Guild,
+    target_nick: str = DEFAULT_BOT_NICKNAME,
+    *,
+    pace_seconds: float = BOT_NICK_PACE_SECONDS,
+) -> tuple[int, int]:
+    clean_nick = (target_nick or DEFAULT_BOT_NICKNAME).strip()[
+        :32
+    ] or DEFAULT_BOT_NICKNAME
+    me = guild.me
+    targets = [m for m in guild.members if m.bot and m.nick != clean_nick]
+    if (
+        me is not None
+        and me.bot
+        and me.nick != clean_nick
+        and all(m.id != me.id for m in targets)
+    ):
+        targets.insert(0, me)
+
+    if me is None:
+        return 0, len(targets)
+
+    updated = 0
+    skipped = 0
+    attempted = 0
+    reason = f"Tự động đồng bộ biệt danh Bot ({clean_nick})"
+
+    for member in targets:
+        if not _can_edit_bot_nickname(member):
+            skipped += 1
+            continue
+        if attempted > 0 and pace_seconds > 0:
+            await asyncio.sleep(pace_seconds)
+        attempted += 1
+        try:
+            await member.edit(nick=clean_nick, reason=reason)
+            updated += 1
+        except (discord.Forbidden, discord.NotFound, discord.HTTPException):
+            skipped += 1
+
+    return updated, skipped
 
 
 async def _try_set_afk_nick(member: discord.Member, *, enable: bool) -> None:
@@ -59,6 +134,95 @@ class Utility(MoonCog):
     def __init__(self, bot: Moonys) -> None:
         super().__init__(bot)
         self._afk_reply_cooldown: dict[tuple[int, int], float] = {}
+        self._bot_nick_cooldown: dict[tuple[int, int], float] = {}
+        self._boot_nick_sync_started: bool = False
+        self._boot_nick_task: asyncio.Task[None] | None = None
+        self._boot_nick_delay: float = BOT_NICK_BOOT_DELAY_SECONDS
+        self._join_nick_delay: float = BOT_NICK_JOIN_DELAY_SECONDS
+        self._nick_pace: float = BOT_NICK_PACE_SECONDS
+
+    async def cog_unload(self) -> None:
+        if self._boot_nick_task is not None and not self._boot_nick_task.done():
+            self._boot_nick_task.cancel()
+
+    async def _run_boot_bot_nick_sync(self) -> None:
+        try:
+            if self._boot_nick_delay > 0:
+                await asyncio.sleep(self._boot_nick_delay)
+            seen: set[int] = set()
+            for guild in list(self.bot.guilds):
+                if guild.id in seen:
+                    continue
+                if not (
+                    is_allowed_guild(guild.id)
+                    or guild.id == self.bot.settings.target_guild_id
+                    or (
+                        self.bot.settings.dev_guild_id is not None
+                        and guild.id == self.bot.settings.dev_guild_id
+                    )
+                ):
+                    continue
+                seen.add(guild.id)
+                await enforce_bot_nicknames(
+                    guild,
+                    DEFAULT_BOT_NICKNAME,
+                    pace_seconds=self._nick_pace,
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Lỗi khi đồng bộ biệt danh Bot tự động lúc khởi động")
+
+    @commands.Cog.listener()
+    async def on_ready(self) -> None:
+        if self._boot_nick_sync_started:
+            return
+        self._boot_nick_sync_started = True
+        self._boot_nick_task = asyncio.create_task(self._run_boot_bot_nick_sync())
+
+    @commands.Cog.listener()
+    async def on_member_join(self, member: discord.Member) -> None:
+        if not member.bot or member.nick == DEFAULT_BOT_NICKNAME:
+            return
+        if self._join_nick_delay > 0:
+            await asyncio.sleep(self._join_nick_delay)
+        target = member.guild.get_member(member.id) or member
+        if not target.bot or target.nick == DEFAULT_BOT_NICKNAME:
+            return
+        if not _can_edit_bot_nickname(target):
+            return
+        try:
+            await target.edit(
+                nick=DEFAULT_BOT_NICKNAME,
+                reason="Tự động đặt biệt danh cho Bot mới",
+            )
+        except (discord.Forbidden, discord.NotFound, discord.HTTPException):
+            pass
+
+    @commands.Cog.listener()
+    async def on_member_update(
+        self, before: discord.Member, after: discord.Member
+    ) -> None:
+        if (
+            not after.bot
+            or before.nick == after.nick
+            or after.nick == DEFAULT_BOT_NICKNAME
+        ):
+            return
+        if not _can_edit_bot_nickname(after):
+            return
+        key = (after.guild.id, after.id)
+        now = monotonic()
+        if now - self._bot_nick_cooldown.get(key, 0.0) < BOT_NICK_LOCK_COOLDOWN:
+            return
+        self._bot_nick_cooldown[key] = now
+        try:
+            await after.edit(
+                nick=DEFAULT_BOT_NICKNAME,
+                reason="Khóa biệt danh Bot mặc định (.gg/moonys)",
+            )
+        except (discord.Forbidden, discord.NotFound, discord.HTTPException):
+            pass
 
     async def _is_afk_invocation(self, message: discord.Message) -> bool:
         prefixes = await self.bot.get_prefix(message)
@@ -365,6 +529,55 @@ class Utility(MoonCog):
             icon_url=ctx.author.display_avatar.url,
         )
         await api("Gửi thông tin máy chủ", ctx.send(embed=embed))
+
+    @hybrid(name="botnick", aliases=["syncbotnick", "botname"])
+    @app_commands.default_permissions(administrator=True)
+    @is_guild_owner()
+    @app_commands.describe(
+        nickname="Biệt danh muốn đồng bộ cho toàn bộ Bot (mặc định: .gg/moonys)"
+    )
+    async def botnick(
+        self,
+        ctx: commands.Context[Any],
+        *,
+        nickname: str = DEFAULT_BOT_NICKNAME,
+    ) -> None:
+        """Đồng bộ biệt danh (mặc định .gg/moonys) cho toàn bộ tài khoản Bot trong máy chủ."""
+        guild = guild_of(ctx)
+        await require_guild_owner(self.bot, guild, ctx.author)
+        lang = await guild_lang(self.bot, guild.id)
+        clean_nick = nickname.strip()
+        if not clean_nick or len(clean_nick) > 32:
+            raise Problem.from_key("botnick.err.invalid_length")
+
+        await acknowledge(ctx)
+        if clean_nick != DEFAULT_BOT_NICKNAME:
+            now = monotonic()
+            for member in guild.members:
+                if member.bot:
+                    self._bot_nick_cooldown[(guild.id, member.id)] = now
+        updated, skipped = await enforce_bot_nicknames(
+            guild,
+            clean_nick,
+            pace_seconds=self._nick_pace,
+        )
+        total_bots = sum(1 for m in guild.members if m.bot)
+        already_synced = max(total_bots - updated - skipped, 0)
+        tone = Tone.WARN if skipped > 0 and updated == 0 else Tone.SUCCESS
+        await respond(
+            ctx,
+            t(lang, "botnick.title"),
+            t(
+                lang,
+                "botnick.body",
+                nickname=clean_nick,
+                updated=updated,
+                skipped=skipped,
+                already=already_synced,
+            ),
+            tone,
+            lang=lang,
+        )
 
 
 async def setup(bot: Moonys) -> None:
