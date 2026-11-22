@@ -163,7 +163,11 @@ def find_existing_log_channel(
     for target_name in COMMON_LOG_CHANNEL_NAMES:
         for ch in text_channels:
             raw_name = (getattr(ch, "name", "") or "").strip().lower()
-            if raw_name == target_name or _clean_channel_slug(raw_name) == target_name:
+            if (
+                raw_name == target_name
+                or _clean_channel_slug(raw_name) == target_name
+                or (target_name != "logs" and target_name in raw_name)
+            ):
                 return ch
     return None
 
@@ -391,10 +395,21 @@ class SecurityVerify(commands.Cog):
     )
     @app_commands.guild_only()
     async def start(self, interaction: discord.Interaction) -> None:
-        config = await self.bot.db.config(guild_of(interaction).id)
+        guild = guild_of(interaction)
+        config = await self.bot.db.config(guild.id)
         if config.security_initialized:
-            await self.already_initialized(interaction)
-            return
+            if config.security_verify_channel_id is not None:
+                await self.already_initialized(interaction)
+                return
+            lock = self.bot.locks.for_key(("security_setup", guild.id))
+            if lock.locked():
+                await self.already_initialized(interaction)
+                return
+            await self.bot.db.configure(
+                guild.id,
+                security_initialized=False,
+                security_verify_channel_id=None,
+            )
         await api(
             "Mở thiết lập xác minh",
             interaction.response.send_message(
@@ -431,9 +446,16 @@ class SecurityVerify(commands.Cog):
             await self.already_initialized(interaction)
             return
         async with lock, self.bot.locks.for_key(("panic", guild.id)):
-            if (await self.bot.db.config(guild.id)).security_initialized:
-                await self.already_initialized(interaction)
-                return
+            current_cfg = await self.bot.db.config(guild.id)
+            if current_cfg.security_initialized:
+                if current_cfg.security_verify_channel_id is not None:
+                    await self.already_initialized(interaction)
+                    return
+                await self.bot.db.configure(
+                    guild.id,
+                    security_initialized=False,
+                    security_verify_channel_id=None,
+                )
             role = await self.member_role(guild, role_id)
             await self.preflight(guild, role, clean_exempt_ids)
             if not await self.bot.oauth.public_ready():
@@ -457,7 +479,8 @@ class SecurityVerify(commands.Cog):
             try:
                 verification = await self.finish_setup(guild, role)
             except Problem as exc:
-                if exc.abort_retry or is_long_ratelimit(exc):
+                hit_rl, _ = _is_channel_create_ratelimit(exc)
+                if exc.abort_retry or is_long_ratelimit(exc) or hit_rl:
                     log.warning(
                         "Moonys Security setup aborted due to rate limit guild=%s: %s",
                         guild.id,
