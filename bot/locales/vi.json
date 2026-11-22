@@ -1043,6 +1043,7 @@
   "autores.err.no_rule_selected": "Hãy chọn một rule Autoresponder trước khi thực hiện thao tác này.",
 
   "help.cmd.security": "Mở bảng điều khiển Moonys Security (Components V2) để cấu hình bảo mật, gỡ ban và mời/thêm Bot tin cậy.",
+  "help.cmd.invite-security": "Kiểm tra sự hiện diện của Moonys Security và nhận link mời 1-click vào máy chủ.",
 
   "secpanel.heading": "## 🛡️ TRUNG TÂM CẤU HÌNH MOONYS SECURITY",
   "secpanel.subtitle": "Quản lý **Moonys Security Bot**, gỡ Ban, đưa Bot vào danh sách tin cậy và lấy link mời trực tiếp vào **{guild}**.",

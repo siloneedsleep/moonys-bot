@@ -10,10 +10,10 @@ from discord.ext import commands
 from bot.ui.greeter_v2 import GreeterPanelView
 from bot.utils.checks import (
     MoonCog,
+    check_guild_owner,
     guild_of,
     hybrid,
-    is_guild_owner,
-    require_guild_owner,
+    require_admin,
 )
 from bot.utils.discord_io import api
 from bot.utils.greeter_helper import dispatch_greeter_slot
@@ -99,13 +99,13 @@ class Greeter(MoonCog):
                 lang=config.language,
             )
 
-    @hybrid(name="welcome", aliases=["greeter"])
+    @hybrid(name="welcome", aliases=["greeter", "wlc"])
     @app_commands.default_permissions(administrator=True)
-    @is_guild_owner()
     async def welcome_panel(self, ctx: commands.Context[Any]) -> None:
         """Mở bảng cấu hình Chào mừng 2 kênh, Tạm biệt & Auto-Role (Components V2)."""
         guild = guild_of(ctx)
-        await require_guild_owner(self.bot, guild, ctx.author)
+        if not await check_guild_owner(self.bot, guild, ctx.author):
+            require_admin(ctx.author)
         if ctx.interaction is not None:
             await api(
                 "Mở bảng cấu hình Chào mừng & Tạm biệt",

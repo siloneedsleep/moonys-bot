@@ -164,7 +164,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_command_inventory_and_setup_payloads(self) -> None:
         self.assertEqual(len(self.bot.cogs), 15)
-        self.assertEqual(len(self.bot.tree.get_commands()), 54)
+        self.assertEqual(len(self.bot.tree.get_commands()), 55)
         self.assertIsNone(self.bot.help_command)
         self.assertIn("bot.cogs.help", self.bot.extensions)
         self.assertIn("bot.cogs.admin", self.bot.extensions)
@@ -209,6 +209,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             "greroll",
             "glist",
             "help",
+            "invite-security",
             "kick",
             "language",
             "mute",
@@ -794,7 +795,8 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             "Non-community guild",
         )
         with (
-            patch.object(discord.Guild, "fetch_channels", AsyncMock(return_value=[])),
+            patch.object(discord.Guild, "channels", property(lambda _: [])),
+            patch.object(discord.Guild, "categories", property(lambda _: [])),
             patch.object(
                 discord.Guild, "fetch_roles", AsyncMock(return_value=guild.roles)
             ),
@@ -3515,14 +3517,14 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         # 1. Default target guild is 1516046884609720350 and in-memory tree stays intact
         self.assertEqual(DEFAULT_TARGET_GUILD_ID, 1516046884609720350)
         self.assertEqual(self.bot.settings.target_guild_id, 1516046884609720350)
-        self.assertEqual(len(self.bot.tree.get_commands()), 54)
+        self.assertEqual(len(self.bot.tree.get_commands()), 55)
         self.assertEqual(
             len(
                 self.bot.tree.get_commands(
                     guild=discord.Object(id=DEFAULT_TARGET_GUILD_ID)
                 )
             ),
-            54,
+            55,
         )
 
         # 2. sync_target_guild copies global -> guild, syncs guild, clears global via HTTP without wiping self.tree
@@ -3540,13 +3542,13 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         ):
             target_id, synced = await self.bot.sync_target_guild()
             self.assertEqual(target_id, 1516046884609720350)
-            self.assertEqual(len(synced), 54)
+            self.assertEqual(len(synced), 55)
             mock_sync.assert_awaited_once_with(
                 guild=discord.Object(id=1516046884609720350)
             )
             mock_clear_global.assert_awaited_once_with(999888777, [])
             # In-memory global command tree MUST NOT be wiped
-            self.assertEqual(len(self.bot.tree.get_commands()), 54)
+            self.assertEqual(len(self.bot.tree.get_commands()), 55)
 
         # 3. /sync & !sync reject regular members and Guild Owners (Owner BOT only)
         def _make_ctx(author: discord.Member) -> MagicMock:
@@ -3581,9 +3583,9 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             mock_clear_global.assert_awaited_once_with(999888777, [])
             embed = ok_ctx.send.await_args.kwargs["embed"]
             self.assertIn("Đã đồng bộ lệnh Slash thành công", embed.title)
-            self.assertIn("54", embed.description)
+            self.assertIn("55", embed.description)
             self.assertIn("1516046884609720350", embed.description)
-            self.assertEqual(len(self.bot.tree.get_commands()), 54)
+            self.assertEqual(len(self.bot.tree.get_commands()), 55)
 
         # 5. /help displays sync under [Owner BOT] only for Owner BOT
         self.assertNotIn("sync", await help_cog._visible_commands(guild_owner))
@@ -4117,10 +4119,17 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(Problem):
             parse_color_and_thumbnail("#ZZZZZZ | invalid", "#C8B6FF", "user")
 
-        # 2. /welcome strictly locked to Owner Server / Owner BOT & has alias greeter
+        # 2. /welcome allows Administrator, Owner Server & Owner BOT; denies non-admins; has greeter & wlc aliases
         welcome_cmd = self.bot.get_command("welcome")
         self.assertIsNotNone(welcome_cmd)
         self.assertIn("greeter", welcome_cmd.aliases)
+        self.assertIn("wlc", welcome_cmd.aliases)
+
+        real_admin = MagicMock(spec=discord.Member)
+        real_admin.id = 88
+        real_admin.guild = guild
+        real_admin.top_role = guild.get_role(101)
+        real_admin.guild_permissions = discord.Permissions(administrator=True)
 
         def _make_interaction(user: discord.Member) -> MagicMock:
             inter = MagicMock(spec=discord.Interaction)
@@ -4148,9 +4157,26 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             return ctx
 
         for denied in (member_target, non_owner_admin):
-            with self.assertRaises(RankDenied) as err:
+            with self.assertRaises(Problem) as err:
                 await greeter_cog.welcome_panel.callback(greeter_cog, _make_ctx(denied))
-            self.assertEqual(err.exception.rank, "Owner Server")
+            self.assertEqual(err.exception.key, "checks.admin_required")
+
+        # Non-owner Administrator CAN open /welcome and edit Welcome settings
+        admin_slash_ctx = _make_ctx(real_admin, with_inter=True)
+        await greeter_cog.welcome_panel.callback(greeter_cog, admin_slash_ctx)
+        admin_panel = (
+            admin_slash_ctx.interaction.edit_original_response.await_args.kwargs["view"]
+        )
+        self.assertIsInstance(admin_panel, GreeterPanelView)
+        admin_ch_inter = _make_interaction(real_admin)
+        await admin_panel.set_channel(admin_ch_inter, "welcome_1", 201)
+        self.assertTrue((await self.bot.db.config(guild.id)).greeter.welcome_1_enabled)
+        # Non-owner Administrator cannot assign an Auto-Role >= their own top role
+        with self.assertRaises(Problem) as hier_err:
+            await admin_panel.set_auto_roles(
+                _make_interaction(real_admin), [guild.get_role(101)]
+            )
+        self.assertEqual(hier_err.exception.key, "security.below_your_role")
 
         # 3. Owner opens /welcome (slash) -> Components V2 LayoutView + Container
         slash_ctx = _make_ctx(guild_owner, with_inter=True)
@@ -4350,9 +4376,13 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertNotIn("welcome", await help_cog._visible_commands(member_target))
         self.assertNotIn("welcome", await help_cog._visible_commands(non_owner_admin))
+        admin_visible = await help_cog._visible_commands(real_admin)
+        self.assertIn("welcome", admin_visible)
+        self.assertEqual(admin_visible["welcome"].rank, "ADMIN")
         owner_visible = await help_cog._visible_commands(guild_owner)
-        self.assertEqual(owner_visible["welcome"].badge, "[Owner Server]")
+        self.assertEqual(owner_visible["welcome"].rank, "ADMIN")
         self.assertIn("greeter", owner_visible["welcome"].aliases)
+        self.assertIn("wlc", owner_visible["welcome"].aliases)
         self.assertIsNotNone(
             build_greeter_payload(reloaded.greeter, "welcome_1", member_target, guild)[
                 1
@@ -5769,3 +5799,555 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         owner_vis = await help_cog._visible_commands(guild_owner)
         self.assertEqual(owner_vis["security"].badge, "[Owner Server]")
         self.assertIn("sec", owner_vis["security"].aliases)
+
+    async def test_security_verify_start_whitelist_categories_channels_and_post_setup_sync(
+        self,
+    ) -> None:
+        from bot.cogs.security_verify import (
+            EXEMPT_CHANNEL_TYPES,
+            EXEMPT_SELECT_PLACEHOLDER,
+            ROLE_SELECT_PLACEHOLDER,
+            VERIFY_NAME,
+            VERIFY_TOPIC,
+            SecurityExemptChannelSelect,
+            SecurityRoleSelect,
+            SecurityStartView,
+            SecurityVerify,
+            SecurityWhitelistView,
+            resolve_exempt_channel_ids,
+        )
+
+        guild = self.guild
+        guild_owner = guild.get_member(99)
+        member_regular = guild.get_member(41)
+        role_member = guild.get_role(102)
+        role_staff = guild.get_role(101)
+        role_top = guild.get_role(109)
+        assert (
+            guild_owner is not None
+            and member_regular is not None
+            and role_member is not None
+            and role_staff is not None
+            and role_top is not None
+        )
+        role_top._permissions = discord.Permissions.all().value
+
+        sec_bot = SimpleNamespace(
+            db=self.bot.db,
+            locks=self.bot.locks,
+            settings=self.bot.settings,
+            user=self.bot.user,
+            application_id=500,
+            guilds=[guild],
+            oauth=SimpleNamespace(
+                public_ready=AsyncMock(return_value=True),
+                authorization_url=lambda gid, uid: (
+                    f"https://example.com/oauth/{gid}/{uid}"
+                ),
+                restore_consent_text=lambda g: "Consent text",
+                has_valid_verification=AsyncMock(return_value=False),
+            ),
+            add_view=MagicMock(),
+            is_owner=AsyncMock(return_value=False),
+        )
+        cog = SecurityVerify(sec_bot)  # type: ignore[arg-type]
+
+        def _make_inter(user: discord.Member) -> MagicMock:
+            inter = MagicMock(spec=discord.Interaction)
+            inter.client = sec_bot
+            inter.guild = guild
+            inter.user = user
+            inter.response.is_done.return_value = False
+            inter.response.defer = AsyncMock()
+            inter.response.send_message = AsyncMock()
+            inter.response.edit_message = AsyncMock()
+            inter.edit_original_response = AsyncMock()
+            inter.delete_original_response = AsyncMock()
+            inter.followup.send = AsyncMock()
+            inter.is_expired.return_value = False
+            return inter
+
+        # 1. /start opens Components V2 SecurityStartView with Step 1 RoleSelect + Step 2 ChannelSelect
+        open_inter = _make_inter(guild_owner)
+        await cog.start.callback(cog, open_inter)
+        start_view = open_inter.response.send_message.await_args.kwargs["view"]
+        self.assertIsInstance(start_view, SecurityStartView)
+        self.assertIsInstance(start_view, discord.ui.LayoutView)
+        self.assertTrue(start_view.confirm.disabled)
+
+        role_sel = next(
+            item
+            for item in start_view.walk_children()
+            if isinstance(item, SecurityRoleSelect)
+        )
+        exempt_sel = next(
+            item
+            for item in start_view.walk_children()
+            if isinstance(item, SecurityExemptChannelSelect)
+        )
+        self.assertEqual(role_sel.placeholder, ROLE_SELECT_PLACEHOLDER)
+        self.assertEqual((role_sel.min_values, role_sel.max_values), (1, 1))
+        self.assertEqual(exempt_sel.placeholder, EXEMPT_SELECT_PLACEHOLDER)
+        self.assertEqual((exempt_sel.min_values, exempt_sel.max_values), (0, 25))
+        self.assertEqual(tuple(exempt_sel.channel_types), EXEMPT_CHANNEL_TYPES)
+
+        # Non-owner blocked from interacting with SecurityStartView
+        with self.assertRaises(Problem):
+            await start_view.interaction_check(_make_inter(member_regular))
+
+        # Step 1 validation rejects @everyone, bot's top role, and staff/admin role
+        await self.bot.db.configure(guild.id, staff_roles=[101])
+        for bad_role in (guild.default_role, role_top, role_staff):
+            with self.assertRaises(Problem):
+                await start_view.select_role(_make_inter(guild_owner), bad_role)
+        self.assertTrue(start_view.confirm.disabled)
+
+        # Valid Member role enables Confirmation button & updates Live Selection Preview
+        role_inter = _make_inter(guild_owner)
+        await start_view.select_role(role_inter, role_member)
+        self.assertFalse(start_view.confirm.disabled)
+        self.assertEqual(start_view.role_id, role_member.id)
+        self.assertIn(role_member.mention, start_view.selection.content)
+
+        # 2. Build mock Categories and Channels to test category expansion & @everyone view_channel preservation
+        def _make_channel(
+            cid: int,
+            name: str,
+            *,
+            is_category: bool = False,
+            category_id: int | None = None,
+            default_view: bool | None = None,
+            children: list[MagicMock] | None = None,
+        ) -> MagicMock:
+            spec_cls = discord.CategoryChannel if is_category else discord.TextChannel
+            ch = MagicMock(spec=spec_cls)
+            ch.id = cid
+            ch.name = name
+            ch.mention = f"<#{cid}>"
+            ch.guild = guild
+            ch.type = (
+                discord.ChannelType.category
+                if is_category
+                else discord.ChannelType.text
+            )
+            ch.category_id = category_id
+            ch.topic = None
+            ch.channels = list(children or [])
+            overwrites: dict[object, discord.PermissionOverwrite] = {}
+            if default_view is not None:
+                overwrites[guild.default_role] = discord.PermissionOverwrite(
+                    view_channel=default_view
+                )
+            ch.overwrites = overwrites
+
+            def _edit(**kwargs: object) -> None:
+                if "overwrites" in kwargs and isinstance(kwargs["overwrites"], dict):
+                    ch.overwrites = kwargs["overwrites"]
+
+            ch.edit = AsyncMock(side_effect=_edit)
+            ch.permissions_for.side_effect = lambda target: discord.Permissions(
+                view_channel=True,
+                manage_roles=True,
+                manage_channels=True,
+            )
+            return ch
+
+        # Category 300 (whitelisted) has child 301 (#ticket, default_view=None) and child 302 (#staff-hidden, default_view=False)
+        ch_ticket = _make_channel(301, "ticket", category_id=300, default_view=None)
+        ch_staff_hidden = _make_channel(
+            302, "staff-hidden", category_id=300, default_view=False
+        )
+        cat_support = _make_channel(
+            300,
+            "Hỗ trợ",
+            is_category=True,
+            default_view=None,
+            children=[ch_ticket, ch_staff_hidden],
+        )
+
+        # Category 400 (NOT whitelisted) has child 401 (#rules, individually whitelisted) and child 402 (#general, NOT whitelisted)
+        ch_rules = _make_channel(401, "rules", category_id=400, default_view=None)
+        ch_general = _make_channel(402, "general", category_id=400, default_view=None)
+        cat_community = _make_channel(
+            400,
+            "Cộng đồng",
+            is_category=True,
+            default_view=None,
+            children=[ch_rules, ch_general],
+        )
+
+        all_channels = [
+            cat_support,
+            ch_ticket,
+            ch_staff_hidden,
+            cat_community,
+            ch_rules,
+            ch_general,
+        ]
+        channel_map = {c.id: c for c in all_channels}
+
+        # Step 2: Owner selects Category 300 (📁 Hỗ trợ) and Channel 401 (#rules) in Whitelist ChannelSelect
+        ex_inter = _make_inter(guild_owner)
+        await start_view.select_exempt_channels(ex_inter, [cat_support, ch_rules])
+        self.assertEqual(start_view.exempt_channel_ids, [300, 401])
+        self.assertIn("📁 Hỗ trợ", start_view.selection.content)
+        self.assertIn("#rules", start_view.selection.content)
+        self.assertIn("<#401>", start_view.selection.content)
+
+        # Verify resolve_exempt_channel_ids expands Category 300 -> includes 301 & 302 plus verify_channel 501
+        expanded = resolve_exempt_channel_ids(
+            all_channels, [300, 401], verify_channel_id=501
+        )
+        self.assertEqual(expanded, {300, 301, 302, 401, 501})
+
+        # 3. Owner clicks Confirm ("🚀 Xác nhận & Kích hoạt Bảo mật")
+        verify_ch = _make_channel(501, VERIFY_NAME)
+        verify_ch.topic = VERIFY_TOPIC
+        panel_msg = MagicMock()
+        panel_msg.pinned = False
+        panel_msg.pin = AsyncMock()
+
+        async def _empty_history(limit: int = 25) -> AsyncIterator[MagicMock]:
+            if False:
+                yield panel_msg
+
+        verify_ch.history = _empty_history
+        verify_ch.send = AsyncMock(return_value=panel_msg)
+        log_ch = _make_channel(502, "nhat-ky-xac-minh")
+
+        orig_get_channel = guild.get_channel
+        with (
+            patch.object(
+                discord.Guild,
+                "get_channel",
+                side_effect=lambda cid: channel_map.get(cid) or orig_get_channel(cid),
+            ),
+            patch.object(
+                discord.Guild,
+                "channels",
+                property(lambda _: all_channels),
+            ),
+            patch.object(
+                discord.Guild,
+                "categories",
+                property(lambda _: [cat_support, cat_community]),
+            ),
+            patch.object(
+                discord.Guild,
+                "fetch_channels",
+                AsyncMock(side_effect=discord.InvalidData("Unknown channel type 20")),
+            ),
+            patch.object(
+                discord.Guild,
+                "create_text_channel",
+                AsyncMock(side_effect=[verify_ch, log_ch]),
+            ),
+            patch.object(discord.Member, "remove_roles", AsyncMock()) as remove_roles,
+            patch("bot.cogs.security_verify.asyncio.sleep", AsyncMock()),
+        ):
+            confirm_inter = _make_inter(guild_owner)
+            confirm_inter.response.is_done.return_value = True
+            await start_view.activate(confirm_inter)
+
+            cfg = await self.bot.db.config(guild.id)
+            self.assertTrue(cfg.security_initialized)
+            self.assertEqual(cfg.security_member_role_id, role_member.id)
+            self.assertEqual(cfg.security_exempt_channel_ids, [300, 401])
+            self.assertEqual(cfg.security_verify_channel_id, 501)
+
+            # Whitelisted Category 300, child 301 (#ticket), and whitelisted Channel 401 (#rules) have @everyone view_channel=True
+            self.assertIs(cat_support.overwrites[guild.default_role].view_channel, True)
+            self.assertIs(ch_ticket.overwrites[guild.default_role].view_channel, True)
+            self.assertIs(ch_rules.overwrites[guild.default_role].view_channel, True)
+            self.assertNotIn(role_member, ch_rules.overwrites)
+
+            # Private child 302 (#staff-hidden) inside whitelisted Category 300 kept its explicit @everyone view_channel=False
+            self.assertIs(
+                ch_staff_hidden.overwrites[guild.default_role].view_channel, False
+            )
+
+            # Non-exempt Category 400 and Channel 402 (#general) are locked (@everyone False, Member Role True)
+            self.assertIs(
+                cat_community.overwrites[guild.default_role].view_channel, False
+            )
+            self.assertIs(cat_community.overwrites[role_member].view_channel, True)
+            self.assertIs(ch_general.overwrites[guild.default_role].view_channel, False)
+            self.assertIs(ch_general.overwrites[role_member].view_channel, True)
+
+            # Existing member had Member role stripped & verification panel was posted + pinned
+            remove_roles.assert_awaited()
+            verify_ch.send.assert_awaited_once()
+            panel_msg.pin.assert_awaited_once()
+
+            # Completion embed lists verification channel and whitelisted categories/channels
+            final_embed = confirm_inter.followup.send.await_args_list[-1].kwargs[
+                "embed"
+            ]
+            self.assertIn("<#501>", final_embed.description)
+            self.assertIn("📁 Hỗ trợ", final_embed.description)
+            self.assertIn("#rules", final_embed.description)
+
+            # One-time /start lock blocks running /start a second time
+            second_start = _make_inter(guild_owner)
+            await cog.start.callback(cog, second_start)
+            warn_embed = second_start.response.send_message.await_args.kwargs["embed"]
+            self.assertIn("một lần", warn_embed.description)
+
+            # 4. Post-setup /security-whitelist command updates exemptions & syncs channel permissions live
+            wl_open = _make_inter(guild_owner)
+            await cog.security_whitelist.callback(cog, wl_open)
+            wl_view = wl_open.response.send_message.await_args.kwargs["view"]
+            self.assertIsInstance(wl_view, SecurityWhitelistView)
+            self.assertEqual(wl_view.exempt_channel_ids, [300, 401])
+            self.assertIn("📁 Hỗ trợ", wl_view.selection.content)
+
+            # Owner updates whitelist to [402] (removes Category 300 & #rules 401, adds #general 402)
+            wl_update_inter = _make_inter(guild_owner)
+            await wl_view.select_exempt_channels(wl_update_inter, [ch_general])
+            self.assertEqual(
+                (await self.bot.db.config(guild.id)).security_exempt_channel_ids,
+                [402],
+            )
+            # Newly whitelisted #general (402) is unlocked (@everyone view_channel=True)
+            self.assertIs(ch_general.overwrites[guild.default_role].view_channel, True)
+            # Removed Category 300, #ticket (301), and #rules (401) are now locked (@everyone view_channel=False)
+            self.assertIs(
+                cat_support.overwrites[guild.default_role].view_channel, False
+            )
+            self.assertIs(ch_ticket.overwrites[guild.default_role].view_channel, False)
+            self.assertIs(ch_rules.overwrites[guild.default_role].view_channel, False)
+
+            # Owner clicks Clear All button -> empties whitelist & locks #general (402)
+            await wl_view.clear_all(_make_inter(guild_owner))
+            self.assertEqual(
+                (await self.bot.db.config(guild.id)).security_exempt_channel_ids,
+                [],
+            )
+            self.assertIs(ch_general.overwrites[guild.default_role].view_channel, False)
+
+        # 5. safe_guild_channels HTTP fallback ignores unknown channel types (e.g. type 20)
+        from bot.utils.discord_io import safe_guild_channels
+
+        fake_bot_http = SimpleNamespace(
+            http=SimpleNamespace(
+                get_all_guild_channels=AsyncMock(
+                    return_value=[
+                        {"id": "401", "type": 0},
+                        {"id": "999999", "type": 20},
+                    ]
+                )
+            )
+        )
+        with (
+            patch.object(discord.Guild, "channels", property(lambda _: [])),
+            patch.object(discord.Guild, "categories", property(lambda _: [])),
+            patch.object(
+                discord.Guild,
+                "get_channel",
+                side_effect=lambda cid: ch_rules if cid == 401 else None,
+            ),
+        ):
+            resolved_channels = await safe_guild_channels(guild, fake_bot_http)
+            self.assertEqual(resolved_channels, [ch_rules])
+
+    async def test_auto_detect_missing_security_bot_and_invite_security_command(
+        self,
+    ) -> None:
+        from bot.cogs.security import (
+            INVITE_SECURITY_BUTTON_LABEL,
+            MISSING_SECURITY_BOT_TITLE,
+            build_security_bot_invite_url,
+        )
+
+        guild = self.guild
+        security = self.bot.get_cog("Security")
+        antiscam = self.bot.get_cog("Antiscam")
+        quarantine = self.bot.get_cog("Quarantine")
+        guild_owner = guild.get_member(99)
+        member_regular = guild.get_member(41)
+        assert (
+            security is not None
+            and antiscam is not None
+            and quarantine is not None
+            and guild_owner is not None
+            and member_regular is not None
+        )
+
+        security_bot_id = 135792468013579246
+        self.bot.settings = Settings(
+            "offline",
+            "!",
+            "",
+            "test",
+            Path(":memory:"),
+            None,
+            owner_id=None,
+            security_client_id=str(security_bot_id),
+        )
+        await self.bot.db.configure(guild.id, alerts=201, trap=201)
+
+        expected_url = (
+            f"https://discord.com/oauth2/authorize?client_id={security_bot_id}"
+            f"&permissions=8&scope=bot%20applications.commands"
+            f"&guild_id={guild.id}&disable_guild_select=true"
+        )
+        self.assertEqual(
+            build_security_bot_invite_url(security_bot_id, guild.id),
+            expected_url,
+        )
+
+        # 1. Anti-Scam & Quarantine strictly exempt MoonysSecurityBot
+        companion = MagicMock(spec=discord.Member)
+        companion.id = security_bot_id
+        companion.name = "User99"
+        companion.display_name = "User99"
+        companion.global_name = None
+        companion.bot = (
+            False  # Even if bot flag were missing, system_bot_ids exempts it
+        )
+        companion.guild = guild
+        companion.roles = [guild.default_role, guild.get_role(102)]
+        companion.top_role = guild.get_role(102)
+        companion.guild_permissions = discord.Permissions.none()
+
+        scam_like_msg = block("free d1scord-nitro here @everyone")
+        scam_like_msg.guild = guild
+        scam_like_msg.author = companion
+        scam_like_msg.channel = guild.get_channel(201)
+        scam_like_msg.webhook_id = None
+        scam_like_msg.delete = AsyncMock()
+        await antiscam.on_message(scam_like_msg)
+        scam_like_msg.delete.assert_not_awaited()
+        self.assertFalse(await antiscam.check_impersonation(companion))
+        with self.assertRaises(Problem) as q_err:
+            await quarantine.open_case(companion, "test")
+        self.assertEqual(q_err.exception.key, "quarantine.err.human_only")
+
+        # 2. _ensure_security_bot_present when missing -> DMs guild.owner & OWNER_ID (914831312295165982) + posts to alerts channel
+        owner_bot_user = MagicMock(spec=discord.User)
+        owner_bot_user.id = 914831312295165982
+        owner_bot_user.send = AsyncMock()
+
+        forbidden = discord.Forbidden(
+            SimpleNamespace(status=403, reason="Forbidden"), "Cannot send messages"
+        )
+        with (
+            patch.object(
+                discord.Member, "send", AsyncMock(side_effect=forbidden)
+            ) as owner_dm,
+            patch.object(
+                self.bot,
+                "get_user",
+                side_effect=lambda uid: (
+                    owner_bot_user if uid == 914831312295165982 else None
+                ),
+            ),
+            patch.object(discord.TextChannel, "send", AsyncMock()) as chan_send,
+        ):
+            present = await security._ensure_security_bot_present(guild)
+            self.assertFalse(present)
+            # Guild owner DM attempted (Forbidden caught gracefully) & OWNER_ID DM sent
+            owner_dm.assert_awaited_once()
+            owner_bot_user.send.assert_awaited_once()
+            dm_embed = owner_bot_user.send.await_args.kwargs["embed"]
+            dm_view = owner_bot_user.send.await_args.kwargs["view"]
+            self.assertEqual(dm_embed.title, MISSING_SECURITY_BOT_TITLE)
+            self.assertEqual(dm_view.children[0].label, INVITE_SECURITY_BUTTON_LABEL)
+            self.assertEqual(dm_view.children[0].url, expected_url)
+
+            # Alerts channel (201) also received the Embed + Link Button
+            chan_send.assert_awaited_once()
+            self.assertEqual(
+                chan_send.await_args.kwargs["embed"].title,
+                MISSING_SECURITY_BOT_TITLE,
+            )
+            self.assertEqual(
+                chan_send.await_args.kwargs["view"].children[0].url,
+                expected_url,
+            )
+
+        # When MoonysSecurityBot is already in guild -> does nothing and returns True
+        with (
+            patch.object(
+                discord.Guild,
+                "get_member",
+                side_effect=lambda uid: companion if uid == security_bot_id else None,
+            ),
+            patch.object(discord.Member, "send", AsyncMock()) as owner_dm2,
+            patch.object(discord.TextChannel, "send", AsyncMock()) as chan_send2,
+        ):
+            self.assertTrue(await security._ensure_security_bot_present(guild))
+            owner_dm2.assert_not_awaited()
+            chan_send2.assert_not_awaited()
+
+        # 3. Trigger 1: on_ready waits 5s and runs _ensure_security_bot_present once per boot
+        security._security_presence_checked = False
+        with (
+            patch("bot.cogs.security.asyncio.sleep", AsyncMock()) as sleep_mock,
+            patch.object(
+                security,
+                "_ensure_security_bot_present",
+                AsyncMock(return_value=True),
+            ) as ensure_mock,
+            patch.object(self.bot, "get_guild", return_value=guild),
+        ):
+            await security.on_ready()
+            sleep_mock.assert_awaited_once_with(5)
+            ensure_mock.assert_awaited_once_with(guild)
+            # Second on_ready (reconnect) does not spam again
+            await security.on_ready()
+            self.assertEqual(ensure_mock.await_count, 1)
+
+        # 4. Trigger 2: on_member_remove triggers _ensure_security_bot_present when companion leaves/is kicked
+        with patch.object(
+            security, "_ensure_security_bot_present", AsyncMock(return_value=False)
+        ) as ensure_leave:
+            await security.on_member_remove(companion)
+            ensure_leave.assert_awaited_once_with(guild)
+
+        # 5. Trigger 3: /invite-security command (@is_guild_owner())
+        def _make_ctx(user: discord.Member) -> MagicMock:
+            ctx = MagicMock(spec=commands.Context)
+            ctx.bot = self.bot
+            ctx.guild = guild
+            ctx.author = user
+            ctx.interaction = None
+            ctx.send = AsyncMock()
+            return ctx
+
+        with self.assertRaises(RankDenied):
+            await security.invite_security.callback(security, _make_ctx(member_regular))
+
+        # Missing -> replies ephemerally with 1-click invite link button
+        missing_ctx = _make_ctx(guild_owner)
+        with (
+            patch.object(discord.Member, "send", AsyncMock()),
+            patch.object(discord.TextChannel, "send", AsyncMock()),
+        ):
+            await security.invite_security.callback(security, missing_ctx)
+        self.assertTrue(missing_ctx.send.await_args.kwargs["ephemeral"])
+        self.assertEqual(
+            missing_ctx.send.await_args.kwargs["embed"].title,
+            MISSING_SECURITY_BOT_TITLE,
+        )
+        self.assertEqual(
+            missing_ctx.send.await_args.kwargs["view"].children[0].url,
+            expected_url,
+        )
+
+        # Present -> confirms Moonys Security is already active
+        present_ctx = _make_ctx(guild_owner)
+        orig_get_member = guild.get_member
+        with patch.object(
+            discord.Guild,
+            "get_member",
+            side_effect=lambda uid: (
+                companion if uid == security_bot_id else orig_get_member(uid)
+            ),
+        ):
+            await security.invite_security.callback(security, present_ctx)
+        self.assertTrue(present_ctx.send.await_args.kwargs["ephemeral"])
+        self.assertIn(
+            "Đang Hoạt Động",
+            present_ctx.send.await_args.kwargs["embed"].title,
+        )

@@ -8,7 +8,7 @@ import discord
 from bot.cogs.giveaway import parse_hex_color, validate_image_url
 from bot.database.models import GreeterConfig, GuildConfig
 from bot.ui.views import MoonModal
-from bot.utils.checks import require_guild_owner
+from bot.utils.checks import check_guild_owner, require_admin
 from bot.utils.discord_io import Problem, api, attempt, failure, respond
 from bot.utils.embed_factory import Tone
 from bot.utils.greeter_helper import (
@@ -492,7 +492,8 @@ class GreeterPanelView(discord.ui.LayoutView):
         self.add_item(box)
 
     async def authorize(self, interaction: discord.Interaction) -> None:
-        await require_guild_owner(self.bot, self.guild, interaction.user)
+        if not await check_guild_owner(self.bot, self.guild, interaction.user):
+            require_admin(interaction.user)
         if interaction.user.id != self.owner_id:
             raise Problem.from_key("greeter.err.owner_only")
 
@@ -564,6 +565,7 @@ class GreeterPanelView(discord.ui.LayoutView):
         self, interaction: discord.Interaction, roles: list[discord.Role]
     ) -> None:
         await self.authorize(interaction)
+        is_owner = await check_guild_owner(self.bot, self.guild, interaction.user)
         for role in roles:
             if role.is_default():
                 raise Problem.from_key("setup.err.everyone_role")
@@ -571,6 +573,12 @@ class GreeterPanelView(discord.ui.LayoutView):
                 raise Problem.from_key("addrole.err.managed")
             if not role.is_assignable():
                 raise Problem.from_key("addrole.err.hierarchy", role=role.mention)
+            if (
+                not is_owner
+                and isinstance(interaction.user, discord.Member)
+                and role >= interaction.user.top_role
+            ):
+                raise Problem.from_key("security.below_your_role")
         role_ids = [role.id for role in roles[:MAX_AUTO_ROLES]]
         async with self.bot.locks.for_key(("greeter", self.guild.id)):
             config = await self.bot.db.config(self.guild.id)

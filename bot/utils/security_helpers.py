@@ -80,7 +80,18 @@ def is_trusted_system_actor(
         return False
     if uid in system_bot_ids(bot, guild) or uid in trusted_owner_ids(bot, guild):
         return True
-    return config is not None and uid in config.whitelisted_user_ids
+    if config is not None:
+        if uid in config.whitelisted_user_ids or uid in config.trusted_bot_ids:
+            return True
+        member = (
+            target
+            if not isinstance(target, int) and hasattr(target, "roles")
+            else (guild.get_member(uid) if guild is not None else None)
+        )
+        roles = getattr(member, "roles", ()) or ()
+        if any(getattr(r, "id", None) in config.trusted_roles for r in roles):
+            return True
+    return False
 
 
 def can_assign_security_member_role(role: discord.Role, config: GuildConfig) -> bool:

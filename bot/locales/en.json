@@ -1043,6 +1043,7 @@
   "autores.err.no_rule_selected": "Select an Autoresponder rule before performing this action.",
 
   "help.cmd.security": "Open the Moonys Security dashboard (Components V2) to configure the security bot, unban, and add/invite trusted bots.",
+  "help.cmd.invite-security": "Check Moonys Security presence in the server and receive a 1-click invite link.",
 
   "secpanel.heading": "## 🛡️ MOONYS SECURITY CONTROL CENTER",
   "secpanel.subtitle": "Manage **Moonys Security Bot**, unban & whitelist bots, and generate direct invite links for **{guild}**.",

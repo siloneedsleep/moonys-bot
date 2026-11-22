@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Sequence
 from time import monotonic
 from typing import TYPE_CHECKING
 
@@ -10,13 +11,37 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from bot.database.models import (
+    GuildConfig,
     LockdownSnapshot,
     SecurityBlacklist,
     VerifiedMemberToken,
 )
-from bot.ui.security_verify import PullView, SecurityStartView, VerifyView
+from bot.ui.security_verify import (
+    EXEMPT_CHANNEL_TYPES,
+    EXEMPT_SELECT_PLACEHOLDER,
+    ROLE_SELECT_PLACEHOLDER,
+    PullView,
+    SecurityConfirmButton,
+    SecurityExemptChannelSelect,
+    SecurityRoleSelect,
+    SecurityStartView,
+    SecurityWhitelistClearButton,
+    SecurityWhitelistSyncButton,
+    SecurityWhitelistView,
+    VerifyView,
+    format_exempt_targets,
+    is_category_target,
+)
 from bot.utils.checks import guild_of, is_guild_owner
-from bot.utils.discord_io import Problem, acknowledge, api, attempt, log_event, respond
+from bot.utils.discord_io import (
+    Problem,
+    acknowledge,
+    api,
+    attempt,
+    log_event,
+    respond,
+    safe_guild_channels,
+)
 from bot.utils.embed_factory import EmbedFactory, Tone
 from bot.utils.security_helpers import (
     assignable,
@@ -31,11 +56,32 @@ from bot.web.oauth_server import OAuthError
 if TYPE_CHECKING:
     from bot.security_bot import MoonysSecurityBot
 
+__all__ = [
+    "EXEMPT_CHANNEL_TYPES",
+    "EXEMPT_SELECT_PLACEHOLDER",
+    "ROLE_SELECT_PLACEHOLDER",
+    "PullView",
+    "SecurityConfirmButton",
+    "SecurityExemptChannelSelect",
+    "SecurityRoleSelect",
+    "SecurityStartView",
+    "SecurityVerify",
+    "SecurityWhitelistClearButton",
+    "SecurityWhitelistSyncButton",
+    "SecurityWhitelistView",
+    "VerifyView",
+    "exempt_overwrites",
+    "format_exempt_targets",
+    "locked_overwrites",
+    "resolve_exempt_channel_ids",
+]
+
 log = logging.getLogger(__name__)
 VERIFY_NAME = "✅・xác-minh"
 VERIFY_TOPIC = "Kênh xác minh thành viên do Moonys Security quản lý."
 LOG_TOPIC = "Nhật ký xác minh thành viên do Moonys Security quản lý."
 START_REASON = "Moonys Security: kích hoạt xác minh"
+WHITELIST_SYNC_REASON = "Moonys Security: đồng bộ danh sách miễn trừ khóa"
 ROLE_REASON = "Moonys Security: thành viên chưa xác minh"
 PIN_MESSAGES = 1 << 51  # Discord's flag predates its discord.py 2.7 binding.
 READ_ONLY = discord.PermissionOverwrite(
@@ -49,11 +95,66 @@ READ_ONLY = discord.PermissionOverwrite(
 )
 
 
+def _clone_overwrites(
+    channel: discord.abc.GuildChannel,
+) -> dict[discord.Role | discord.Member | discord.Object, discord.PermissionOverwrite]:
+    return {
+        target: discord.PermissionOverwrite.from_pair(*overwrite.pair())
+        for target, overwrite in channel.overwrites.items()
+    }
+
+
+def resolve_exempt_channel_ids(
+    channels: Sequence[discord.abc.GuildChannel],
+    configured_exempt_ids: Sequence[int],
+    *,
+    verify_channel_id: int | None = None,
+) -> set[int]:
+    exempt_ids: set[int] = {int(cid) for cid in configured_exempt_ids if int(cid) > 0}
+    if verify_channel_id is not None and verify_channel_id > 0:
+        exempt_ids.add(int(verify_channel_id))
+    exempt_category_ids: set[int] = set()
+    for channel in channels:
+        if channel.id in exempt_ids and is_category_target(channel):
+            exempt_category_ids.add(channel.id)
+            for child in getattr(channel, "channels", ()):
+                child_id = getattr(child, "id", None)
+                if isinstance(child_id, int) and child_id > 0:
+                    exempt_ids.add(child_id)
+    if exempt_category_ids:
+        for channel in channels:
+            cat_id = getattr(channel, "category_id", None)
+            if not isinstance(cat_id, int):
+                cat = getattr(channel, "category", None)
+                cat_id = getattr(cat, "id", None)
+            if isinstance(cat_id, int) and cat_id in exempt_category_ids:
+                exempt_ids.add(channel.id)
+    return exempt_ids
+
+
+def exempt_overwrites(
+    channel: discord.abc.GuildChannel,
+    *,
+    reopen_locked: bool = False,
+) -> dict[discord.Role | discord.Member | discord.Object, discord.PermissionOverwrite]:
+    guild = channel.guild
+    overwrites = _clone_overwrites(channel)
+    default_overwrite = overwrites.get(guild.default_role)
+    current_view = (
+        default_overwrite.view_channel if default_overwrite is not None else None
+    )
+    if current_view is None or (reopen_locked and current_view is False):
+        overwrites.setdefault(guild.default_role, discord.PermissionOverwrite()).update(
+            view_channel=True
+        )
+    return overwrites
+
+
 def locked_overwrites(
     channel: discord.abc.GuildChannel, role: discord.Role, bots: list[discord.Member]
 ) -> dict[discord.Role | discord.Member | discord.Object, discord.PermissionOverwrite]:
     guild = channel.guild
-    overwrites = channel.overwrites
+    overwrites = _clone_overwrites(channel)
     public = channel.permissions_for(guild.default_role).view_channel
     if not public and not channel.permissions_for(role).view_channel:
         return overwrites
@@ -119,7 +220,28 @@ class SecurityVerify(commands.Cog):
         self, guild: discord.Guild, role_id: int | None
     ) -> discord.Role:
         role = guild.get_role(role_id) if role_id else None
-        if guild.me is None or role is None or not role.is_assignable():
+        if (
+            guild.me is None
+            or role is None
+            or role.is_default()
+            or role.managed
+            or role.is_bot_managed()
+            or not role.is_assignable()
+        ):
+            raise Problem(
+                "Hãy chọn vai trò Member thông thường nằm dưới vai trò Moonys Security."
+            )
+        top_role = getattr(guild.me, "top_role", None)
+        role_pos = getattr(role, "position", None)
+        top_pos = getattr(top_role, "position", None)
+        if top_role is not None and (
+            role == top_role
+            or (
+                isinstance(role_pos, int)
+                and isinstance(top_pos, int)
+                and role_pos >= top_pos
+            )
+        ):
             raise Problem(
                 "Hãy chọn vai trò Member thông thường nằm dưới vai trò Moonys Security."
             )
@@ -160,9 +282,16 @@ class SecurityVerify(commands.Cog):
         )
 
     async def activate(
-        self, interaction: discord.Interaction, view: SecurityStartView, role_id: int
+        self,
+        interaction: discord.Interaction,
+        view: SecurityStartView,
+        role_id: int,
+        exempt_channel_ids: Sequence[int] = (),
     ) -> None:
         guild = guild_of(interaction)
+        clean_exempt_ids = list(
+            dict.fromkeys(int(cid) for cid in exempt_channel_ids if int(cid) > 0)
+        )
         await api("Xác nhận kích hoạt", interaction.response.defer())
         lock = self.bot.locks.for_key(("security_setup", guild.id))
         if lock.locked():
@@ -173,12 +302,14 @@ class SecurityVerify(commands.Cog):
                 await self.already_initialized(interaction)
                 return
             role = await self.member_role(guild, role_id)
-            await self.preflight(guild, role)
+            await self.preflight(guild, role, clean_exempt_ids)
             if not await self.bot.oauth.public_ready():
                 raise Problem(
                     "Callback OAuth2 chưa truy cập được qua HTTPS. Hãy kiểm tra trang `/health` rồi thử lại."
                 )
-            if not await self.bot.db.claim_security_setup(guild.id, role.id):
+            if not await self.bot.db.claim_security_setup(
+                guild.id, role.id, clean_exempt_ids
+            ):
                 await self.already_initialized(interaction)
                 return
             view.stop()
@@ -206,16 +337,28 @@ class SecurityVerify(commands.Cog):
                     )
                 return
             if not interaction.is_expired():
+                exempt_summary = format_exempt_targets(
+                    guild,
+                    clean_exempt_ids,
+                    getattr(view, "channel_cache", None),
+                )
                 await respond(
                     interaction,
                     "Đã kích hoạt Moonys Security",
-                    f"Thành viên xác minh tại {verification.mention} để nhận {role.mention}.",
+                    f"Thành viên xác minh tại {verification.mention} (`#{VERIFY_NAME}`) để nhận {role.mention}.\n"
+                    f"**Kênh xác minh:** {verification.mention}\n"
+                    f"**Danh mục / Kênh miễn trừ khóa ({len(clean_exempt_ids)}):** {exempt_summary}",
                     Tone.SUCCESS,
                     private=True,
                     lang="vi",
                 )
 
-    async def preflight(self, guild: discord.Guild, role: discord.Role) -> None:
+    async def preflight(
+        self,
+        guild: discord.Guild,
+        role: discord.Role,
+        exempt_channel_ids: Sequence[int] = (),
+    ) -> None:
         if await self.bot.db.find(LockdownSnapshot, guild.id):
             raise Problem(
                 "Hãy chạy `/panic off` trên Moonys BOT trước khi bật xác minh."
@@ -248,8 +391,14 @@ class SecurityVerify(commands.Cog):
                     f"Moonys Security còn thiếu các quyền sau trong máy chủ: `{', '.join(missing)}`."
                 )
         bots = [member for member in await members(guild) if member.bot]
-        for channel in await api("Tải danh sách kênh", guild.fetch_channels()):
-            after = locked_overwrites(channel, role, bots)
+        channels = await safe_guild_channels(guild, self.bot)
+        exempt_ids = resolve_exempt_channel_ids(channels, exempt_channel_ids)
+        for channel in channels:
+            after = (
+                exempt_overwrites(channel)
+                if channel.id in exempt_ids
+                else locked_overwrites(channel, role, bots)
+            )
             if after == channel.overwrites:
                 continue
             access = channel.permissions_for(me) if me else discord.Permissions.none()
@@ -277,7 +426,9 @@ class SecurityVerify(commands.Cog):
                     if not await self.bot.oauth.public_ready():
                         continue
                     role = await self.member_role(guild, config.security_member_role_id)
-                    await self.preflight(guild, role)
+                    await self.preflight(
+                        guild, role, config.security_exempt_channel_ids
+                    )
                     await self.finish_setup(guild, role)
                 except Problem as exc:
                     log.warning(
@@ -298,7 +449,7 @@ class SecurityVerify(commands.Cog):
             raise Problem(
                 "Moonys Security chưa tải xong máy chủ. Hãy đợi bot kết nối lại."
             )
-        channels = await api("Tải danh sách kênh", guild.fetch_channels())
+        channels = await safe_guild_channels(guild, self.bot)
         config = await self.bot.db.config(guild.id)
         verification = next(
             (
@@ -356,12 +507,21 @@ class SecurityVerify(commands.Cog):
 
         guild_members = await members(guild)
         bots = [member for member in guild_members if member.bot]
+        exempt_ids = resolve_exempt_channel_ids(
+            channels,
+            config.security_exempt_channel_ids,
+            verify_channel_id=verification.id,
+        )
         for channel in sorted(
             channels, key=lambda item: not isinstance(item, discord.CategoryChannel)
         ):
             if channel.id in (verification.id, logs.id):
                 continue
-            after = locked_overwrites(channel, role, bots)
+            after = (
+                exempt_overwrites(channel)
+                if channel.id in exempt_ids
+                else locked_overwrites(channel, role, bots)
+            )
             if after != channel.overwrites:
                 await api(
                     f"Cập nhật quyền kênh <#{channel.id}>",
@@ -674,6 +834,144 @@ class SecurityVerify(commands.Cog):
 
     @is_guild_owner()
     @app_commands.command(
+        name="security-whitelist",
+        description="Quản lý danh mục và kênh miễn trừ khóa xác minh",
+    )
+    @app_commands.guild_only()
+    async def security_whitelist(self, interaction: discord.Interaction) -> None:
+        guild = guild_of(interaction)
+        config = await self.bot.db.config(guild.id)
+        await api(
+            "Mở bảng miễn trừ khóa kênh",
+            interaction.response.send_message(
+                view=SecurityWhitelistView(
+                    self,
+                    interaction.user.id,
+                    guild,
+                    config.security_exempt_channel_ids,
+                ),
+                ephemeral=True,
+            ),
+        )
+
+    async def update_whitelist(
+        self,
+        interaction: discord.Interaction,
+        view: SecurityWhitelistView,
+        exempt_channel_ids: Sequence[int],
+    ) -> None:
+        guild = guild_of(interaction)
+        clean_ids = list(
+            dict.fromkeys(int(cid) for cid in exempt_channel_ids if int(cid) > 0)
+        )
+        async with (
+            self.bot.locks.for_key(("security_setup", guild.id)),
+            self.bot.locks.for_key(("panic", guild.id)),
+        ):
+            config = await self.bot.db.config(guild.id)
+            previous_ids = list(config.security_exempt_channel_ids)
+            config = await self.bot.db.configure(
+                guild.id, security_exempt_channel_ids=clean_ids
+            )
+            view.set_exempt_channels(
+                guild,
+                clean_ids,
+                status=(
+                    "⏳ Đang đồng bộ quyền kênh..."
+                    if config.security_initialized and config.security_member_role_id
+                    else "✅ Đã lưu danh sách miễn trừ cho lượt kích hoạt `/start`."
+                ),
+            )
+            await api(
+                "Cập nhật danh sách miễn trừ khóa",
+                interaction.response.edit_message(view=view),
+            )
+            if config.security_initialized and config.security_member_role_id:
+                role = await self.member_role(guild, config.security_member_role_id)
+                synced = await self.sync_whitelist_channels(
+                    guild,
+                    config,
+                    role,
+                    previous_ids,
+                    clean_ids,
+                )
+                view.set_exempt_channels(
+                    guild,
+                    clean_ids,
+                    status=f"✅ Đã lưu và đồng bộ quyền cho **{synced}** danh mục/kênh.",
+                )
+                await attempt(
+                    "Cập nhật trạng thái đồng bộ miễn trừ",
+                    interaction.edit_original_response(view=view),
+                )
+
+    async def sync_whitelist_channels(
+        self,
+        guild: discord.Guild,
+        config: GuildConfig,
+        role: discord.Role,
+        previous_exempt_ids: Sequence[int],
+        new_exempt_ids: Sequence[int],
+    ) -> int:
+        channels = await safe_guild_channels(guild, self.bot)
+        old_resolved = resolve_exempt_channel_ids(
+            channels,
+            previous_exempt_ids,
+            verify_channel_id=config.security_verify_channel_id,
+        )
+        new_resolved = resolve_exempt_channel_ids(
+            channels,
+            new_exempt_ids,
+            verify_channel_id=config.security_verify_channel_id,
+        )
+        guild_members = await members(guild)
+        bots = [member for member in guild_members if member.bot]
+        skip_ids = {
+            cid
+            for cid in (
+                config.security_verify_channel_id,
+                config.security_log_channel_id,
+            )
+            if cid is not None
+        }
+        updated = 0
+        for channel in sorted(
+            channels, key=lambda item: not isinstance(item, discord.CategoryChannel)
+        ):
+            if channel.id in skip_ids or (
+                isinstance(channel, discord.TextChannel)
+                and (
+                    (channel.name == VERIFY_NAME and channel.topic == VERIFY_TOPIC)
+                    or channel.topic == LOG_TOPIC
+                )
+            ):
+                continue
+            if channel.id in new_resolved:
+                role_overwrite = channel.overwrites.get(role)
+                was_locked_for_member = bool(
+                    role_overwrite is not None and role_overwrite.view_channel
+                )
+                after = exempt_overwrites(
+                    channel,
+                    reopen_locked=(channel.id not in old_resolved)
+                    or was_locked_for_member,
+                )
+            else:
+                after = locked_overwrites(channel, role, bots)
+            if after != channel.overwrites:
+                await api(
+                    f"Cập nhật quyền kênh <#{channel.id}>",
+                    channel.edit(
+                        overwrites=after,
+                        reason=WHITELIST_SYNC_REASON,
+                    ),
+                )
+                updated += 1
+                await asyncio.sleep(0.25)
+        return updated
+
+    @is_guild_owner()
+    @app_commands.command(
         name="security-stats", description="Xem thống kê xác minh thành viên"
     )
     @app_commands.guild_only()
@@ -700,6 +998,11 @@ class SecurityVerify(commands.Cog):
         )
         if config.security_verify_channel_id:
             body += f"\nKênh xác minh · <#{config.security_verify_channel_id}>"
+        if config.security_exempt_channel_ids:
+            body += (
+                f"\nDanh mục / Kênh miễn trừ ({len(config.security_exempt_channel_ids)}) · "
+                f"{format_exempt_targets(guild, config.security_exempt_channel_ids)}"
+            )
         await respond(
             interaction, "Thống kê Moonys Security", body, private=True, lang="vi"
         )

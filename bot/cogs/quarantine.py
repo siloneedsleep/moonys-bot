@@ -137,13 +137,13 @@ class Quarantine(MoonCog):
             case = await self.bot.db.find(Case, guild.id, member.id)
             if case and case.phase not in ("opening", "open"):
                 raise Problem.from_key("quarantine.err.pending")
-            check_target(member)
             if (
                 member.bot
                 or member.id in system_bot_ids(self.bot, guild)
                 or staff(member, config)
             ):
                 raise Problem.from_key("quarantine.err.human_only")
+            check_target(member)
             room_id = case.room if case else config.room
             role_id = case.quarantine_role if case else config.quarantine_role
             config.room, config.quarantine_role = room_id, role_id

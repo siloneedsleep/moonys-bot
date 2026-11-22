@@ -726,9 +726,8 @@ class Help(MoonCog):
 
         visible = await self._visible_commands(member)
         is_owner_server = await check_guild_owner(self.bot, guild, member)
-        categories = build_categories(
-            self.bot, visible, show_admin_category=is_owner_server
-        )
+        show_admin = is_owner_server or member.guild_permissions.administrator
+        categories = build_categories(self.bot, visible, show_admin_category=show_admin)
         spec_map = {spec.key: spec for spec in categories}
         options = self._build_options(categories, lang)
 

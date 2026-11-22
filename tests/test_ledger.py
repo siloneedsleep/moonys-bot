@@ -527,3 +527,37 @@ class LedgerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([r.rule_id for r in remaining], ["cc22dd"])
         deleted_again, _ = await self.repo.delete_autoresponder_rule(97, "aa11bb")
         self.assertFalse(deleted_again)
+
+    async def test_security_exempt_channel_ids_and_claim_setup_persistence(
+        self,
+    ) -> None:
+        coerced = GuildConfig(
+            98,
+            security_exempt_channel_ids=[201, "202", 201, -5, "bad", 300],  # type: ignore[list-item]
+        )
+        self.assertEqual(coerced.security_exempt_channel_ids, [201, 202, 300])
+
+        claimed = await self.repo.claim_security_setup(
+            98, 102, exempt_channel_ids=[300, 201, 300]
+        )
+        self.assertTrue(claimed)
+        # Second claim on already-initialized guild returns False without overwriting
+        claimed_again = await self.repo.claim_security_setup(
+            98, 105, exempt_channel_ids=[999]
+        )
+        self.assertFalse(claimed_again)
+
+        await self.repo.close()
+        self.repo = await open_repository(self.settings)
+
+        cfg = await self.repo.config(98)
+        self.assertTrue(cfg.security_initialized)
+        self.assertEqual(cfg.security_member_role_id, 102)
+        self.assertEqual(cfg.security_exempt_channel_ids, [300, 201])
+
+        await self.repo.configure(98, security_exempt_channel_ids=[300, 205, 205, 400])
+        await self.repo.close()
+        self.repo = await open_repository(self.settings)
+
+        updated = await self.repo.config(98)
+        self.assertEqual(updated.security_exempt_channel_ids, [300, 205, 400])

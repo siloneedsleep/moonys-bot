@@ -42,9 +42,11 @@ from bot.utils.checks import (
 )
 from bot.utils.discord_io import Problem, acknowledge, api, attempt, log_event, respond
 from bot.utils.embed_factory import EmbedFactory, Tone
+from bot.utils.guild_guard import handle_primary_guild_join
 from bot.utils.i18n import DEFAULT_LANGUAGE, guild_lang, t
 from bot.utils.security_helpers import (
     DANGEROUS_PERMISSIONS,
+    DEFAULT_BOT_OWNER_ID,
     JoinTracker,
     Velocity,
     assess_member_threat,
@@ -61,6 +63,8 @@ if TYPE_CHECKING:
     from bot.main import Moonys
 
 log = logging.getLogger(__name__)
+MISSING_SECURITY_BOT_TITLE = "🛡️ Thiếu Bot Bảo An (Moonys Security)"
+INVITE_SECURITY_BUTTON_LABEL = "🔗 Thêm Moonys Security ngay"
 USER_MENTION_RE = re.compile(r"<@!?(\d+)>")
 AUTOBAN_SCORE = 90
 QUARANTINE_SCORE = 65
@@ -73,6 +77,47 @@ FLOOD_MESSAGE_THRESHOLD = 3
 FLOOD_UNIQUE_MENTIONS = 5
 AUDIT_RECENT_SECONDS = 30.0
 AUDIT_RETRY_DELAYS: tuple[float, ...] = (0.0, 0.4, 1.0)
+
+
+def build_security_bot_invite_url(security_client_id: int | str, guild_id: int) -> str:
+    return (
+        f"https://discord.com/oauth2/authorize?client_id={security_client_id}"
+        f"&permissions=8&scope=bot%20applications.commands"
+        f"&guild_id={guild_id}&disable_guild_select=true"
+    )
+
+
+def build_security_invite_view(invite_url: str) -> discord.ui.View:
+    view = discord.ui.View()
+    view.add_item(
+        discord.ui.Button(
+            label=INVITE_SECURITY_BUTTON_LABEL,
+            url=invite_url,
+        )
+    )
+    return view
+
+
+def build_missing_security_bot_payload(
+    guild: discord.Guild,
+    security_bot_id: int,
+    *,
+    lang: str = DEFAULT_LANGUAGE,
+) -> tuple[str, discord.Embed, discord.ui.View]:
+    invite_url = build_security_bot_invite_url(security_bot_id, guild.id)
+    embed = EmbedFactory.build(
+        MISSING_SECURITY_BOT_TITLE,
+        (
+            f"**Moonys Security** (<@{security_bot_id}> • `{security_bot_id}`) hiện "
+            f"**chưa có mặt** trong máy chủ **{guild.name}** (`{guild.id}`).\n\n"
+            "• Bot bảo an đã được **tự động miễn trừ** trong hệ thống Anti-Nuke & BotGuard.\n"
+            "• Nhấn nút **🔗 Thêm Moonys Security ngay** bên dưới để cấp quyền "
+            "**Administrator** và đưa bot vào máy chủ chỉ với 1-click."
+        ),
+        Tone.WARN,
+        lang=lang,
+    )
+    return invite_url, embed, build_security_invite_view(invite_url)
 
 
 def _audit_actor_id(entry: discord.AuditLogEntry | None) -> int | None:
@@ -281,6 +326,8 @@ class Security(MoonCog):
             tuple[int, str, int], deque[tuple[float, discord.Message]]
         ] = {}
         self._flood_cleanup_at = 0.0
+        self._security_presence_checked = False
+        self._removing_security_bot_guilds: set[int] = set()
 
     async def cog_load(self) -> None:
         if not self.auto_backup_loop.is_running():
@@ -792,6 +839,168 @@ class Security(MoonCog):
         )
         view.message = sent_prefix
 
+    async def _resolve_dm_recipient(
+        self, guild: discord.Guild, user_id: int
+    ) -> discord.abc.Messageable | None:
+        if user_id <= 0:
+            return None
+        if guild.owner is not None and getattr(guild.owner, "id", None) == user_id:
+            return guild.owner
+        member = guild.get_member(user_id)
+        if member is not None:
+            return member
+        get_user = getattr(self.bot, "get_user", None)
+        if callable(get_user):
+            cached = get_user(user_id)
+            if cached is not None and callable(getattr(cached, "send", None)):
+                return cached
+        fetch_user = getattr(self.bot, "fetch_user", None)
+        if callable(fetch_user):
+            try:
+                fetched = await fetch_user(user_id)
+                if fetched is not None and callable(getattr(fetched, "send", None)):
+                    return fetched
+            except (discord.HTTPException, AttributeError, RuntimeError, TypeError):
+                return None
+        return None
+
+    async def _ensure_security_bot_present(self, guild: discord.Guild) -> bool:
+        security_bot_id = self._security_bot_id()
+        if security_bot_id is None:
+            return False
+        if (
+            guild.id not in self._removing_security_bot_guilds
+            and guild.get_member(security_bot_id) is not None
+        ):
+            log.info(
+                "Moonys Security đã có mặt trong server %s (%s)",
+                guild.name,
+                guild.id,
+            )
+            return True
+
+        config = await self.bot.db.config(guild.id)
+        invite_url, embed, _ = build_missing_security_bot_payload(
+            guild, security_bot_id, lang=config.language
+        )
+
+        # 1. DM guild.owner and OWNER_ID (914831312295165982 / configured owner_id)
+        recipient_ids: list[int] = []
+        if guild.owner is not None and isinstance(
+            getattr(guild.owner, "id", None), int
+        ):
+            recipient_ids.append(guild.owner.id)
+        elif isinstance(guild.owner_id, int) and guild.owner_id > 0:
+            recipient_ids.append(guild.owner_id)
+        for owner_uid in (
+            DEFAULT_BOT_OWNER_ID,
+            getattr(self.bot.settings, "owner_id", None),
+        ):
+            if (
+                isinstance(owner_uid, int)
+                and owner_uid > 0
+                and owner_uid not in recipient_ids
+            ):
+                recipient_ids.append(owner_uid)
+
+        sent_recipients: set[int] = set()
+        for uid in recipient_ids:
+            if uid in sent_recipients:
+                continue
+            target = await self._resolve_dm_recipient(guild, uid)
+            if target is None:
+                continue
+            sent_recipients.add(uid)
+            try:
+                await target.send(
+                    embed=embed,
+                    view=build_security_invite_view(invite_url),
+                )
+            except (discord.Forbidden, discord.HTTPException, Problem):
+                log.debug(
+                    "Could not DM missing security bot invite to %s in guild %s",
+                    uid,
+                    guild.id,
+                )
+
+        # 2. Send to configured staff_alerts_channel_id (or alerts / security_log_channel_id)
+        candidate_channel_ids: list[int] = []
+        for raw_cid in (
+            getattr(config, "staff_alerts_channel_id", None),
+            config.alerts,
+            config.security_log_channel_id,
+        ):
+            if (
+                isinstance(raw_cid, int)
+                and raw_cid > 0
+                and raw_cid not in candidate_channel_ids
+            ):
+                candidate_channel_ids.append(raw_cid)
+
+        for cid in candidate_channel_ids:
+            channel = guild.get_channel(cid)
+            if channel is not None and callable(getattr(channel, "send", None)):
+                try:
+                    await channel.send(  # type: ignore[union-attr]
+                        embed=embed,
+                        view=build_security_invite_view(invite_url),
+                    )
+                except (discord.Forbidden, discord.HTTPException, Problem):
+                    log.debug(
+                        "Could not send missing security bot invite to channel %s in guild %s",
+                        cid,
+                        guild.id,
+                    )
+                break
+        return False
+
+    @hybrid(name="invite-security", aliases=["invitesecurity", "invitesec"])
+    @app_commands.default_permissions(administrator=True)
+    @is_guild_owner()
+    async def invite_security(
+        self, ctx: commands.Context[Any] | discord.Interaction
+    ) -> None:
+        """Kiểm tra sự hiện diện của Moonys Security và nhận link mời 1-click vào server."""
+        guild = guild_of(ctx)
+        actor = (
+            ctx.user
+            if isinstance(ctx, discord.Interaction)
+            else getattr(ctx, "author", None) or getattr(ctx, "user", None)
+        )
+        assert actor is not None
+        await require_guild_owner(self.bot, guild, actor)
+        security_bot_id = self._security_bot_id()
+        if security_bot_id is None:
+            raise Problem.from_key("secpanel.err.companion_unconfigured")
+        config = await self.bot.db.config(guild.id)
+        lang = config.language
+        present = await self._ensure_security_bot_present(guild)
+        if present:
+            await respond(
+                ctx,
+                "🛡️ Moonys Security Đang Hoạt Động",
+                (
+                    f"**Moonys Security** (<@{security_bot_id}> • `{security_bot_id}`) "
+                    f"đã có mặt và đang hoạt động trong máy chủ **{guild.name}**."
+                ),
+                Tone.SUCCESS,
+                private=True,
+                lang=lang,
+            )
+            return
+        invite_url, embed, view = build_missing_security_bot_payload(
+            guild, security_bot_id, lang=lang
+        )
+        await respond(
+            ctx,
+            embed.title or MISSING_SECURITY_BOT_TITLE,
+            embed.description or invite_url,
+            Tone.WARN,
+            private=True,
+            lang=lang,
+            view=view,
+        )
+
     @hybrid()
     @app_commands.default_permissions(administrator=True)
     @is_guild_owner()
@@ -1029,6 +1238,10 @@ class Security(MoonCog):
                 await self.lockdown.channel(channel, snap, True)
 
     @commands.Cog.listener()
+    async def on_guild_join(self, guild: discord.Guild) -> None:
+        await handle_primary_guild_join(self.bot, guild)
+
+    @commands.Cog.listener()
     async def on_ready(self) -> None:
         for guild in self.bot.guilds:
             snap = await self.bot.db.find(LockdownSnapshot, guild.id)
@@ -1043,6 +1256,21 @@ class Security(MoonCog):
                     )
                 except Problem as exc:
                     log.warning("Panic recovery in %s: %s", guild.id, exc)
+        if not self._security_presence_checked and self._security_bot_id() is not None:
+            self._security_presence_checked = True
+            await asyncio.sleep(5)
+            target_id = getattr(self.bot.settings, "target_guild_id", None)
+            get_guild = getattr(self.bot, "get_guild", None)
+            official_guild = (
+                get_guild(target_id)
+                if callable(get_guild) and isinstance(target_id, int)
+                else None
+            )
+            if isinstance(official_guild, discord.Guild):
+                await self._ensure_security_bot_present(official_guild)
+            else:
+                for guild in list(self.bot.guilds):
+                    await self._ensure_security_bot_present(guild)
 
     async def _guard_bot_addition(
         self, member: discord.Member, config: GuildConfig
@@ -1621,6 +1849,13 @@ class Security(MoonCog):
     @commands.Cog.listener()
     async def on_member_remove(self, member: discord.Member) -> None:
         guild = member.guild
+        sec_bot_id = self._security_bot_id()
+        if sec_bot_id is not None and member.id == sec_bot_id:
+            self._removing_security_bot_guilds.add(guild.id)
+            try:
+                await self._ensure_security_bot_present(guild)
+            finally:
+                self._removing_security_bot_guilds.discard(guild.id)
         after = discord.utils.utcnow() - timedelta(seconds=AUDIT_RECENT_SECONDS)
 
         async def scan() -> discord.AuditLogEntry | None:
@@ -1644,7 +1879,7 @@ class Security(MoonCog):
                 await asyncio.sleep(delay)
             try:
                 entry = await api("Đọc nhật ký kick/prune", scan())
-            except Problem:
+            except (Problem, TypeError, AttributeError):
                 return
             if entry is not None:
                 break

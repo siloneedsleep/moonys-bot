@@ -179,3 +179,50 @@ async def log_event(
             channel.send(embed=EmbedFactory.build(title, text, tone, lang=lang)),
         )
     return False
+
+
+async def safe_guild_channels(guild: discord.Guild, bot: Any = None) -> list[Any]:
+    """Return cached guild categories & channels without calling guild.fetch_channels().
+
+    discord.py's guild.fetch_channels() raises discord.InvalidData on newly added
+    Discord channel types (e.g. channel type 20), whereas Gateway caching in
+    guild.channels / guild.categories safely skips unknown channel types.
+    """
+    seen_ids: set[int] = set()
+    channels: list[Any] = []
+    for source in (
+        getattr(guild, "categories", ()) or (),
+        getattr(guild, "channels", ()) or (),
+    ):
+        for ch in source:
+            cid = getattr(ch, "id", None)
+            if isinstance(cid, int) and cid not in seen_ids:
+                seen_ids.add(cid)
+                channels.append(ch)
+    if channels:
+        return channels
+
+    http = getattr(bot, "http", None) or getattr(
+        getattr(guild, "_state", None), "http", None
+    )
+    get_raw = getattr(http, "get_all_guild_channels", None)
+    if callable(get_raw):
+        try:
+            raw_items = await api("Tải danh sách kênh", get_raw(guild.id))
+        except (Problem, AttributeError, RuntimeError):
+            return channels
+        if isinstance(raw_items, list):
+            for raw in raw_items:
+                if not isinstance(raw, dict) or "id" not in raw:
+                    continue
+                try:
+                    cid = int(raw["id"])
+                except (TypeError, ValueError):
+                    continue
+                if cid in seen_ids:
+                    continue
+                resolved = guild.get_channel(cid)
+                if resolved is not None:
+                    seen_ids.add(cid)
+                    channels.append(resolved)
+    return channels

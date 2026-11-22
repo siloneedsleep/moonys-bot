@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 import discord
 
 from bot.database.models import LockdownSnapshot
-from bot.utils.discord_io import Problem, api
+from bot.utils.discord_io import Problem, api, safe_guild_channels
 from bot.utils.i18n import t
 from bot.utils.security_helpers import LOCK_FLAGS, stripped
 
@@ -122,7 +122,7 @@ class Lockdown:
                 )
             if enable and snapshot and snapshot.phase == "restoring":
                 raise Problem.from_key("lockdown.finish_restore_first")
-            channels = await api("Đọc danh sách kênh", guild.fetch_channels())
+            channels = await safe_guild_channels(guild, self.bot)
             surfaces = [c for c in channels if isinstance(c, Channel)]
             if snapshot is None:
                 roles = await api("Đọc danh sách vai trò", guild.fetch_roles())

@@ -119,8 +119,9 @@ class Repository(ABC):
                     "trusted_bot_ids",
                     "event_manager_role_ids",
                     "event_manager_user_ids",
+                    "security_exempt_channel_ids",
                 ):
-                    value = list(dict.fromkeys(int(uid) for uid in value))
+                    value = list(dict.fromkeys(int(uid) for uid in value if uid))
                 elif name == "greeter" and isinstance(value, dict):
                     value = GreeterConfig(**value)
                 elif name == "giveaway_presets" and isinstance(value, dict):
@@ -151,13 +152,23 @@ class Repository(ABC):
             self._config[guild] = config
             return deepcopy(config)
 
-    async def claim_security_setup(self, guild: int, member_role_id: int) -> bool:
+    async def claim_security_setup(
+        self,
+        guild: int,
+        member_role_id: int,
+        exempt_channel_ids: list[int] | tuple[int, ...] = (),
+    ) -> bool:
+        cleaned_exempt = list(
+            dict.fromkeys(int(cid) for cid in exempt_channel_ids if cid)
+        )
+
         async def claim(tx: Transaction) -> tuple[GuildConfig, bool]:
             config = await tx.get(GuildConfig, guild)
             if config.security_initialized:
                 return config, False
             config.security_initialized = True
             config.security_member_role_id = member_role_id
+            config.security_exempt_channel_ids = cleaned_exempt
             await tx.put(config)
             return config, True
 

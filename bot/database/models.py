@@ -219,6 +219,7 @@ class GuildConfig(Record):
     security_member_role_id: int | None = None
     security_verify_channel_id: int | None = None
     security_log_channel_id: int | None = None
+    security_exempt_channel_ids: list[int] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.language = normalize_lang(self.language)
@@ -239,6 +240,17 @@ class GuildConfig(Record):
         self.event_manager_user_ids = list(
             dict.fromkeys(int(uid) for uid in self.event_manager_user_ids)
         )
+        exempt_ids: list[int] = []
+        for raw_cid in self.security_exempt_channel_ids or []:
+            if isinstance(raw_cid, bool):
+                continue
+            try:
+                cid = int(raw_cid)
+            except (TypeError, ValueError):
+                continue
+            if cid > 0 and cid not in exempt_ids:
+                exempt_ids.append(cid)
+        self.security_exempt_channel_ids = exempt_ids
         self.giveaway_template = _coerce_giveaway_template(self.giveaway_template)
         raw_presets = (
             self.giveaway_presets if isinstance(self.giveaway_presets, dict) else {}
