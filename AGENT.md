@@ -24,6 +24,7 @@ Repo đích là [siloneedsleep/moonys-bot](https://github.com/siloneedsleep/moon
 | Bảo vệ máy chủ & Whitelist Guild | [guild_guard.py](bot/utils/guild_guard.py), [security.py](bot/cogs/security.py) | Khóa single-tenant theo `ALLOWED_GUILD_ID`. Xử lý safe-leave cho MoonysBot (bảo vệ tick xanh) và trừng phạt cho MoonysSecurityBot, chống friendly-fire. |
 | Raid, anti-nuke, panic | [security.py](bot/cogs/security.py), [security_helpers.py](bot/utils/security_helpers.py), [lockdown.py](bot/services/lockdown.py) | Theo dõi lượt vào, đối chiếu audit log, kiểm tra thứ bậc role và lưu hoặc khôi phục quyền. |
 | Bẫy scam và phòng cách ly | [antiscam.py](bot/cogs/antiscam.py), [quarantine.py](bot/cogs/quarantine.py) | Phân loại tin nhắn, nhận kháng nghị, lưu role gốc, quản lý private thread và quyết định của staff. |
+| Cổng xác minh thành viên (Verification Gate) | [verify_start.py](bot/cogs/verify_start.py), [verify_start_v2.py](bot/ui/verify_start_v2.py) | Cấu hình `/start`, `/security-whitelist`, nút xác minh bền vững (DynamicItem), modal captcha, tự khóa kênh mới, phân loại kênh bảo vệ an toàn. |
 | Tiền và hôn nhân (Backend Service) | [economy.py](bot/cogs/economy.py), [marriage.py](bot/cogs/marriage.py), [ledger.py](bot/services/ledger.py) | Cog nhận lệnh và dựng tương tác. Ledger sở hữu giá, phần thưởng, cooldown và giao dịch nhiều tài khoản. |
 
 Ví dụ, khi sửa `/couple-bank withdraw`, bắt đầu ở `marriage.py` để xem tham số, rồi theo lệnh đến `Ledger.household`. Kiểm tra tư cách thành viên, số dư ngân hàng và cập nhật ví trong cùng giao dịch. Nếu hai người rút cùng lúc, tổng tiền đã rút phải nằm trong số dư ban đầu. Callback giao dịch MongoDB có thể chạy lại, vì vậy hãy gửi phản hồi Discord sau khi giao dịch hoàn tất.
@@ -105,13 +106,56 @@ Từ gốc repo trên Windows, chạy test trước khi kết nối Discord:
    - Cơ chế miễn trừ chống xung đột/friendly-fire (`is_trusted_system_actor`) bảo vệ MoonysBot, MoonysSecurityBot, Owner BOT và Guild Owner.
 
 5. **Kết quả kiểm thử & Chất lượng mã nguồn:**
-   - **Unit Tests:** **77/77 tests vượt qua 100%** (chạy trong ~29.5s qua Python `unittest`):
-     - `tests/test_discord.py`: 59 tests bao quát toàn bộ commands, cogs, moderation, global sync.
-     - `tests/test_ledger.py`: 5 tests kiểm tra giao dịch tài chính, rollback và concurrency.
-     - `tests/test_v2_factory.py`: 5 tests kiểm tra palette, responsive degradation và layout limits.
-     - `tests/test_v2_migration.py`: 4 tests tích hợp luồng V2 của Economy, Marriage, Leaderboard, Security.
-     - `tests/test_emoji_helper.py`: 9 tests kiểm tra toàn diện phân giải shortcode emoji và edge cases.
-   - **Static Analysis:**
-     - `ruff check .`: All checks passed.
-     - `mypy bot`: 0 lỗi trên toàn bộ 52 source files.
+   - **Unit Tests:** **77/77 tests vượt qua 100%** (chạy trong ~29.5s qua Python `unittest`).
+   - **Static Analysis:** `ruff check .` và `mypy bot` 0 lỗi trên toàn bộ source files.
    - **Git Status:** Đã commit và push sạch sẽ lên nhánh `main` của repository GitHub `siloneedsleep/moonys-bot` với commit hash `5f75eb0`.
+
+### Mốc nâng cấp mới nhất: Cổng Xác Minh Tự Động (Verification Gate System - Part 1 & Part 2)
+
+1. **Mở rộng lược đồ cơ sở dữ liệu (`GuildConfig` & `Repository`):**
+   - Bổ sung 7 trường cấu hình bảo mật vào `bot/database/models.py` và `bot/database/adapter.py` với khả năng tương thích 2 chiều (SQLite/MongoDB):
+     - `verify_initialized: bool = False`
+     - `verify_member_role_id: Optional[int] = None`
+     - `verify_channel_id: Optional[int] = None`
+     - `verify_message_id: Optional[int] = None`
+     - `verify_exempt_channel_ids: list[int] = field(default_factory=list)`
+     - `verify_mode: str = "button"` (`"button"` hoặc `"captcha"`)
+     - `verify_lock_new_channels: bool = True`
+
+2. **Cơ chế cốt lõi & Runtime cổng xác minh (`bot/cogs/verify_start.py`):**
+   - **Hàm kiểm định an toàn thuần túy:**
+     - `validate_verify_member_role`: Chặn `@everyone`, role hệ thống (`managed`, `tags is not None`), role cao hơn hoặc ngang quyền bot (`role >= guild.me.top_role`), role có quyền nguy hiểm (`administrator`, `manage_guild`, `manage_roles`, `manage_channels`, `ban_members`, `kick_members`, `mention_everyone`).
+     - `classify_channel_lock_action`: Phân loại kênh chính xác thành `"SKIP_PRIVATE"` (bảo toàn kênh nội bộ staff), `"SKIP_EXEMPT"` (kênh/danh mục whitelist miễn trừ), `"SKIP_GATEWAY"` (kênh cổng xác minh), hoặc `"LOCK_FOR_VERIFY"`.
+     - `is_strip_exempt_member`: Miễn trừ gỡ role đối với bot, Server Owner, Owner BOT và thành viên có role quản trị nguy hiểm.
+   - **Nút tương tác bền vững & Captcha:**
+     - `VerifyGateButton` (`discord.ui.DynamicItem` với pattern `r"^verify:gate:(?P<guild_id>\d+)$"`): Đăng ký toàn cục tại `setup_hook` của bot, hoạt động vĩnh viễn qua mọi lần bot restart mà không phụ thuộc message cache.
+     - `CaptchaVerifyModal`: Hiển thị mã bảo mật ngẫu nhiên (6 ký tự) yêu cầu người dùng gõ lại chính xác trước khi cấp role.
+     - Cơ chế chống spam đa luồng (`get_verify_user_lock` + `asyncio.Lock` per user/guild).
+     - Chặn tương tác nếu người dùng đang bị cách ly (`QuarantineSnapshot`).
+   - **Tương tác Greeter & Event Listeners:**
+     - `Greeter.on_member_join`: Tự động lọc bỏ `verify_member_role_id` khỏi danh sách auto-role khi `verify_initialized = True` để buộc thành viên mới phải xác minh qua cổng.
+     - `on_guild_channel_create`: Tự động thiết lập quyền ẩn `@everyone` và hiện cho role xác minh trên các kênh công khai mới tạo (nếu `verify_lock_new_channels = True`).
+     - `on_raw_message_delete`: Tự động đặt lại `verify_message_id = None` khi tin nhắn cổng xác minh bị xóa.
+
+3. **Giao diện Components V2 & Các lệnh quản trị (`bot/ui/verify_start_v2.py`):**
+   - **Lệnh `/start` (`@is_guild_owner()`):**
+     - Bảng điều khiển thiết lập Components V2 khóa người gọi (`author_id` check).
+     - Cho phép chọn role thành viên chính thức (`RoleSelect`), chọn danh mục/kênh miễn trừ (`ChannelSelect`), nút chuyển đổi chế độ (`1 chạm / Captcha`), nút bật tắt gỡ role cũ (`strip_old_roles`), nút bật tắt tự động khóa kênh mới (`lock_new_channels`).
+     - Quy trình kích hoạt chuẩn: tái sử dụng kênh có sẵn chứa tên `xác-minh`/`verify` trước khi tạo mới kênh `#✅・xác-minh`, gửi và ghim thẻ xác minh trước, sau đó khóa các kênh công khai an toàn (bắt lỗi `350003` của Discord Onboarding và giãn cách `asyncio.sleep(0.25)` tránh rate-limit). Chỉ lưu `verify_initialized = True` sau khi thẻ cổng đã gửi thành công.
+   - **Lệnh `/security-whitelist` (`@is_guild_owner()`):**
+     - Quản lý danh sách kênh miễn trừ, gửi lại thẻ xác minh (`_handle_whitelist_repost`), đồng bộ quyền cho toàn bộ kênh (`_handle_whitelist_sync`), hoặc đặt lại hoàn toàn hệ thống cổng xác minh với xác nhận 2 bước (`_handle_whitelist_reset`).
+   - **Thẻ xác minh thành viên V2:** Xây dựng bằng `BaseV2LayoutView` và `Container` màu thành công (`V2Palette.SUCCESS`), kèm nút xác minh bền vững.
+   - **Bản địa hóa song ngữ:** Đồng bộ 100% key giữa `bot/locales/vi.json` và `en.json` (1.169 keys).
+
+4. **Kết quả kiểm thử & Chất lượng mã nguồn:**
+   - **Unit Tests:** **87/87 tests vượt qua 100%** (chạy trong ~25s qua Python `unittest`):
+     - `tests/test_verify_start.py`: 10 tests kiểm tra toàn diện role validation, channel classification, Onboarding 350003 resilience, DynamicItem VerifyGateButton, Captcha modal, Greeter coordination, role strip exemptions, listeners và luồng lệnh `/start` & `/security-whitelist`.
+     - `tests/test_discord.py`: 36 tests commands, moderation, slash sync global (cập nhật 65 commands).
+     - `tests/test_ledger.py`: 5 tests.
+     - `tests/test_v2_factory.py`: 5 tests.
+     - `tests/test_v2_migration.py`: 4 tests.
+     - `tests/test_emoji_helper.py`: 9 tests.
+   - **Static Analysis:**
+     - `ruff check bot tests`: All checks passed! (0 issues).
+     - `mypy bot`: Success: no issues found in 54 source files!
+     - `compileall -q bot tests`: 0 errors.

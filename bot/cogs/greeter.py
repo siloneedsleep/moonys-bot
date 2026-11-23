@@ -69,7 +69,13 @@ class Greeter(MoonCog):
         if greeter.auto_role_ids:
             async with self.bot.locks.for_key(("case", member.guild.id, member.id)):
                 if not await self.bot.db.find(QuarantineSnapshot, member.guild.id, member.id):
-                    await self._assign_auto_roles(member, greeter.auto_role_ids)
+                    role_ids = greeter.auto_role_ids
+                    if config.verify_initialized and config.verify_member_role_id:
+                        role_ids = [
+                            rid for rid in role_ids if rid != config.verify_member_role_id
+                        ]
+                    if role_ids:
+                        await self._assign_auto_roles(member, role_ids)
         if greeter.welcome_1_enabled and greeter.welcome_1_channel_id:
             await dispatch_greeter_slot(
                 member.guild,

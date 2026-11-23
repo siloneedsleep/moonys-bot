@@ -270,6 +270,13 @@ class GuildConfig(Record):
     voice_stay_channel_id: int | None = None
     voice_stay_mute: bool = True
     voice_stay_deaf: bool = True
+    verify_initialized: bool = False
+    verify_member_role_id: int | None = None
+    verify_channel_id: int | None = None
+    verify_message_id: int | None = None
+    verify_exempt_channel_ids: list[int] = field(default_factory=list)
+    verify_mode: str = "button"
+    verify_lock_new_channels: bool = True
 
     def __post_init__(self) -> None:
         self.language = normalize_lang(self.language)
@@ -332,6 +339,42 @@ class GuildConfig(Record):
         )
         self.voice_stay_mute = bool(self.voice_stay_mute)
         self.voice_stay_deaf = bool(self.voice_stay_deaf)
+        self.verify_initialized = bool(self.verify_initialized)
+        self.verify_member_role_id = (
+            int(self.verify_member_role_id) if self.verify_member_role_id else None
+        )
+        self.verify_channel_id = (
+            int(self.verify_channel_id) if self.verify_channel_id else None
+        )
+        self.verify_message_id = (
+            int(self.verify_message_id) if self.verify_message_id else None
+        )
+        self.verify_exempt_channel_ids = list(
+            dict.fromkeys(int(cid) for cid in self.verify_exempt_channel_ids if cid)
+        )
+        mode = str(self.verify_mode or "button").strip().lower()
+        self.verify_mode = "captcha" if mode == "captcha" else "button"
+        self.verify_lock_new_channels = bool(self.verify_lock_new_channels)
+
+    @property
+    def security_log_channel_id(self) -> int:
+        return self.logs
+
+    @property
+    def staff_alerts_channel_id(self) -> int:
+        return self.alerts
+
+    @property
+    def honeypot_channel_id(self) -> int:
+        return self.trap
+
+    @property
+    def quarantine_channel_id(self) -> int:
+        return self.room
+
+    @property
+    def quarantine_role_id(self) -> int:
+        return self.quarantine_role
 
 
 @dataclass(slots=True)

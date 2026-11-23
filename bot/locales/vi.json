@@ -1,6 +1,5 @@
 {
   "embed.footer": "Moonys BOT",
-
   "errors.action_unavailable": "Không thể thực hiện",
   "errors.forbidden": "Bị từ chối quyền khi thực hiện {action}. Hãy kiểm tra quyền và vị trí role của bot.",
   "errors.not_found": "Không thể hoàn tất {action} vì tài nguyên Discord không còn tồn tại.",
@@ -15,7 +14,6 @@
   "errors.rank_server": "Thao tác này yêu cầu quyền **Owner Server** (hoặc **Owner BOT**).",
   "errors.rank_event_manager": "Chỉ **Owner Server**, **Owner BOT** hoặc **Event Manager** được cấp quyền mới có thể thực hiện lệnh này.",
   "errors.module_unavailable": "Module {module} hiện không khả dụng.",
-
   "checks.guild_only": "Hãy sử dụng thao tác này bên trong server.",
   "checks.admin_required": "Chỉ quản trị viên server mới có thể thực hiện thao tác này.",
   "checks.command_restricted_title": "Lệnh bị giới hạn",
@@ -24,14 +22,12 @@
   "checks.module.marriage": "Hôn nhân",
   "checks.use_allowed_channels": "Hãy dùng tại kênh được phép: {channels}",
   "checks.no_allowed_channels": "Không có kênh nào được bật quyền dùng lệnh này. Hãy liên hệ quản trị viên.",
-
   "lang.name.vi": "Tiếng Việt",
   "lang.name.en": "English",
   "lang.toggle_button": "🌐 Ngôn ngữ: Tiếng Việt / English",
   "lang.title": "Đã cập nhật ngôn ngữ server",
   "lang.updated": "Ngôn ngữ của server hiện là **{language}** (`{code}`).\nMọi Embed, bảng điều khiển, cảnh báo và nút tương tác sẽ hiển thị bằng ngôn ngữ này.",
   "lang.err.invalid": "Ngôn ngữ không hợp lệ. Hãy chọn `vi` (Tiếng Việt) hoặc `en` (English).",
-
   "buttons.unlock": "Mở khóa Server",
   "buttons.logs": "Xem Nhật ký",
   "buttons.restore": "Minh oan & Khôi phục Role",
@@ -45,7 +41,6 @@
   "buttons.choice_owner_only": "Chỉ thành viên được nhắc trong thông báo này mới có thể bấm nút.",
   "buttons.choice_recorded": "Lựa chọn này đã được ghi nhận trước đó.",
   "v2.err.owner_only": "Chỉ người mở bảng tương tác này mới có thể sử dụng các nút điều khiển.",
-
   "setup.title": "## Cài đặt Moonys\n{page}",
   "setup.page.0": "Kênh bảo mật",
   "setup.page.1": "Cách ly & vai trò",
@@ -96,11 +91,9 @@
   "setup.err.dedicated_trap": "Kênh Honeypot phải là một kênh riêng biệt.",
   "setup.err.outside_trap": "Hãy chọn kênh khác ngoài kênh Honeypot.",
   "setup.err.quarantine_separate": "Role cách ly không được trùng với role Staff hoặc role miễn Anti-Nuke.",
-
   "security.outside_hierarchy": "Thành viên này nằm ngoài thứ bậc role mà bot có thể quản lý.",
   "security.below_your_role": "Hãy chọn thành viên có role thấp hơn role cao nhất của bạn.",
   "security.member_unidentified": "Discord không xác định được thành viên này.",
-
   "lockdown.stale_incident": "Cảnh báo này thuộc về một sự cố đã đóng.",
   "lockdown.already_unlocked": "Server hiện đã được mở khóa.",
   "lockdown.existing_incident": "Đang có sự cố hoạt động • {phase}.",
@@ -108,7 +101,6 @@
   "lockdown.pending_updates": "**Còn {count} cập nhật chưa xong.** Đã giữ nguyên snapshot. Hãy chạy lại `/panic {mode}`.\n{details}",
   "lockdown.active": "Đã kích hoạt chế độ phong tỏa (Lockdown).",
   "lockdown.restored": "Đã khôi phục quyền kênh và mức xác minh server.",
-
   "panic.title": "Chế độ khẩn cấp (Panic Mode)",
   "panic.emergency_title": "Khẩn cấp • {guild}",
   "panic.requested_by": "Yêu cầu bởi {user} ({user_id})",
@@ -119,12 +111,8 @@
   "panic.auto_burst": "tăng đột biến ({count} lượt vào trong {window}s)",
   "panic.auto_slow": "raid nhỏ giọt ({count} lượt vào trong {window}s)",
   "panic.auto_reason": "Tự động Panic • {reasons}",
-
   "botguard.antinuke_title": "Can thiệp Anti-Nuke",
   "botguard.antinuke_banned": "Đã Ban vĩnh viễn khỏi server.",
-
-
-
   "antiscam.warning_title": "🚫 Bẫy chống Scam • Cấm nhắn tin",
   "antiscam.warning_body": "Không trò chuyện, gửi liên kết hay chuyển tiếp tin nhắn vào đây. Kênh này dùng để bắt tài khoản bị chiếm quyền. Gửi link, tệp đính kèm, nhắc toàn server hoặc từ khóa scam sẽ bị Ban ngay. Tin nhắn thường sẽ bị Timeout 24 giờ — dùng nút kháng nghị trong DM nếu bạn lỡ tay.",
   "antiscam.err.text_channel": "Kênh Honeypot phải là kênh văn bản (Text Channel).",
@@ -172,7 +160,6 @@
   "antiscam.appeal_log_body": "Thành viên <@{user_id}> • tin nhắn bẫy {incident}\n{statement}",
   "antiscam.appeal_submitted_title": "Đã gửi kháng nghị",
   "antiscam.appeal_submitted_body": "Staff đã nhận được giải trình của bạn và sẽ xem xét gỡ timeout.",
-
   "quarantine.err.role_invalid": "Hãy chọn role cách ly có thể gán và không có quyền kiểm duyệt.",
   "quarantine.err.role_conflict": "Role cách ly không được trùng với role Staff hoặc role tin cậy.",
   "quarantine.err.room_type": "Hãy chọn kênh văn bản thường cho phòng thẩm vấn riêng tư.",
@@ -196,7 +183,6 @@
   "quarantine.decision_body": "Quyết định **{action}** • thành viên <@{user_id}> • staff <@{staff_id}>\nBằng chứng <#{thread_id}> • {reason}",
   "quarantine.action.restore": "Minh oan & Khôi phục",
   "quarantine.action.ban": "Xác nhận Scam & Ban",
-
   "giveaway.err.duration_empty": "Nhập thời lượng hợp lệ như 30s, 10m, 2h, 1d hoặc 1d12h.",
   "giveaway.err.duration_invalid": "Sai định dạng thời lượng. Ví dụ: 30s, 10m, 2h, 1d, 1d12h.",
   "giveaway.err.duration_range": "Thời lượng phải nằm trong khoảng 5 giây đến 365 ngày.",
@@ -237,7 +223,6 @@
   "giveaway.list_modal.row": "**{index}.** <@{uid}> • **×{weight}** ({chance}%)",
   "giveaway.list_modal.page": "Trang {page}/{total}",
   "giveaway.list_modal.owner_only": "Chỉ người mở danh sách tham gia này mới có thể chuyển trang.",
-
   "gconfig.btn.header": "📝 Chỉnh Chữ Ngoài & Tiêu Đề",
   "gconfig.btn.fields": "✨ Chỉnh Icon & Dòng Chi Tiết",
   "gconfig.btn.media": "🖼️ Chỉnh GIF Banner, Thumbnail & Màu",
@@ -340,7 +325,6 @@
   "giveaway.announce_payout": "\n💰 Đã tự động cộng **{payout:,} MoonCoin** vào ví mỗi người thắng!",
   "giveaway.announce_empty_title": "🎉 Giveaway đã kết thúc",
   "giveaway.announce_empty_body": "**Phần thưởng:** {prize}\nKhông có người tham gia hợp lệ.",
-
   "economy.err.amount_range": "Nhập số tiền từ 1 đến {max_amount:,}.",
   "economy.err.admin_amount_range": "Số MoonCoin phải nằm trong khoảng từ 0 đến {max_amount:,}.",
   "economy.err.setbal_action": "Thao tác không hợp lệ. Hãy chọn `set`, `add` hoặc `remove`.",
@@ -447,7 +431,6 @@
   "economy.coinflip.bet_pill": "Kèo cược: `{bet:,}` MoonCoin",
   "economy.coinflip.footer": "Độ minh bạch CSPRNG • Chọn Mặt Ngửa hoặc Mặt Sấp",
   "economy.rob.footer": "Kiểm tra lá chắn & hồi chiêu cướp",
-
   "marriage.err.other_human": "Hãy chọn một thành viên thật khác.",
   "marriage.err.single_and_ring": "Cả hai phải còn độc thân và người cầu hôn phải sở hữu nhẫn.",
   "marriage.err.different_partner": "Hãy chọn một người bạn đời khác.",
@@ -500,7 +483,6 @@
   "marriage.v2.bank_amount_line": "▸ Giao dịch: `{amount:,}` MoonCoin\n▸ {detail}",
   "marriage.v2.divorce_preview": "▸ Ngân hàng chung hiện có: `{bank:,}` MoonCoin\n▸ Phí tòa án (20%): `{fee:,}` MoonCoin\n▸ Tổng chia đều hai bên: `{split:,}` MoonCoin",
   "marriage.v2.footer": "Hôn nhân Moonys • Đồng hành cùng nhau mỗi ngày",
-
   "say.err.empty": "Hãy nhập nội dung tin nhắn hoặc đính kèm tệp ảnh/GIF.",
   "say.err.too_long": "Tin nhắn vượt quá giới hạn {limit:,} ký tự của Discord.",
   "say.err.channel_type": "Hãy chọn kênh văn bản hoặc thread để gửi tin nhắn.",
@@ -509,7 +491,6 @@
   "say.err.no_permission": "Bot không có quyền xem hoặc gửi tin nhắn tại {channel}.",
   "say.ephemeral_done": "✅ Đã gửi.",
   "say.warn_mention_everyone": "⚠️ Lưu ý: Moonys BOT đang thiếu quyền **\"Đề cập @everyone, @here và tất cả vai trò\"** tại kênh này — hãy cấp quyền để thông báo ping đến tất cả mọi người.",
-
   "rules.embed.author": "HỆ THỐNG QUẢN TRỊ {guild}",
   "rules.embed.title": "📜 NỘI QUY CỘNG ĐỒNG MOONYS",
   "rules.embed.description": "Chào mừng bạn đến với cộng đồng **Moonys**! Để xây dựng một không gian giao lưu vui vẻ, an toàn và văn minh, mọi thành viên cần tuân thủ 5 điều dưới đây:\n\n**1. Tôn trọng & Văn hóa ứng xử**\n• Luôn tôn trọng tất cả thành viên và Ban Quản Trị (Staff).\n• Nghiêm cấm xúc phạm, công kích cá nhân, phân biệt đối xử, kỳ thị vùng miền, tôn giáo hoặc gây war.\n• Giữ thái độ lịch sự, tránh ngôn từ thô tục quá mức hay khiêu khích người khác.\n\n**2. An toàn, Chống Scam & Bảo mật**\n• Tuyệt đối không gửi link lừa đảo (phishing), mã độc, Nitro/Steam/Crypto giả mạo hoặc quảng cáo trái phép (kể cả qua DM).\n• Nghiêm cấm mạo danh Chủ Server, Quản trị viên, Staff hoặc thành viên khác.\n• Không nhắn tin vào kênh bẫy chống scam — hệ thống **BotGuard** sẽ tự động xử lý (Timeout/Cách ly/Ban) ngay lập tức.\n\n**3. Trật tự kênh & Chống Spam**\n• Sử dụng đúng mục đích từng kênh (chat, lệnh bot, giveaway, voice).\n• Không spam tin nhắn, lặp nội dung qua nhiều kênh, lạm dụng chữ in hoa, emoji, tệp đính kèm hoặc ping `@everyone`/`@here`/Staff vô lý do.\n• Không lạm dụng lỗ hổng (bug/exploit) trong hệ thống Kinh tế, Hôn nhân hoặc Giveaway.\n\n**4. Nội dung phù hợp & Điều khoản Discord**\n• Nghiêm cấm nội dung NSFW, 18+, bạo lực, máu me, vi phạm pháp luật hoặc chia sẻ thông tin cá nhân (doxxing) của người khác.\n• Tuân thủ đầy đủ [Điều khoản Dịch vụ Discord (ToS)](https://discord.com/terms) và [Nguyên tắc Cộng đồng Discord (Guidelines)](https://discord.com/guidelines).\n\n**5. Quyền quyết định của BQT & Hỗ trợ**\n• Tùy mức độ vi phạm, BQT có quyền áp dụng nhắc nhở, Timeout, Cách ly thẩm vấn hoặc Ban vĩnh viễn mà không cần báo trước.\n• Quyết định cuối cùng thuộc về Chủ Server và Ban Quản Trị.\n\n> 💬 **Cần hỗ trợ hoặc báo cáo vi phạm?**\n> Hãy liên hệ trực tiếp đội ngũ **Staff** trong server hoặc gửi đơn kháng nghị khi nhận thông báo từ hệ thống. Chúc bạn có những phút giây thật vui tại cộng đồng!",
@@ -524,7 +505,6 @@
   "rules.already_verified_body": "Bạn hiện đã sở hữu role {role} và đã đồng ý với Nội quy của server.",
   "rules.err.invalid_role": "Hãy chọn role xác minh hợp lệ (khác @everyone, không phải role bot/tích hợp và nằm dưới role cao nhất của bot).",
   "rules.err.role_unavailable": "Role xác minh không còn tồn tại hoặc bot không đủ quyền cấp role này. Hãy báo cho Chủ Server.",
-
   "embed_builder.guide": "## 📝 Chỉnh sửa Embed của bạn\n🔴 Chọn tùy chọn từ menu bên dưới để chỉnh sửa.\n-# Bạn phải chỉnh sửa tiêu đề & mô tả để xóa hướng dẫn này.",
   "embed_builder.select_placeholder": "Chọn tùy chọn để chỉnh sửa Embed",
   "embed_builder.opt.content.label": "📌 Chỉnh Tiêu đề & Mô tả",
@@ -570,7 +550,6 @@
   "embed_builder.err.field_required": "Hãy nhập cả **Tên Field** và **Nội dung Field** (hoặc gõ `xóa` để xóa toàn bộ Field).",
   "embed_builder.err.field_limit": "Một Embed chỉ hỗ trợ tối đa 25 Field.",
   "embed_builder.err.inline_value": "Trường cùng hàng chỉ chấp nhận `true`/`false` (hoặc `có`/`không`).",
-
   "help.title": "Moonys BOT • Trung tâm Trợ giúp",
   "help.select_placeholder": "Chọn danh mục lệnh...",
   "help.owner_only": "Chỉ người mở menu trợ giúp này mới có thể thao tác.",
@@ -669,7 +648,6 @@
   "help.cmd.rules": "Đăng bảng Nội quy cộng đồng Moonys kèm avatar server và nút xác minh role tùy chọn.",
   "help.cmd.embed": "Mở trình thiết kế Embed tương tác Components V2 kèm xem trước trực tiếp.",
   "help.cmd.addrole": "Cấp một role cho thành viên trong server.",
-
   "addrole.err.everyone": "Không thể cấp role `@everyone`.",
   "addrole.err.managed": "Role này do bot hoặc tích hợp Discord quản lý tự động nên không thể cấp thủ công.",
   "addrole.err.hierarchy": "Bot không thể cấp role {role}. Hãy đảm bảo bot có quyền **Quản lý Role** và role của bot nằm cao hơn role này.",
@@ -682,7 +660,6 @@
   "help.cmd.lang": "Lệnh tắt chuyển đổi ngôn ngữ server giữa Tiếng Việt (vi) và English (en).",
   "help.cmd.help": "Mở trung tâm trợ giúp tương tác hoặc tra cứu chi tiết một lệnh.",
   "help.cmd.serverinfo": "Xem thông tin chi tiết về máy chủ (chủ sở hữu, thành viên, kênh, boost, bảo mật).",
-
   "serverinfo.title": "📊 THÔNG TIN MÁY CHỦ",
   "serverinfo.unknown": "*Không rõ*",
   "serverinfo.field.owner": "👑 Chủ sở hữu",
@@ -716,7 +693,6 @@
   "help.cmd.add-event-manager": "Cấp quyền Event Manager (quản lý Giveaway) cho Role hoặc thành viên.",
   "help.cmd.remove-event-manager": "Gỡ quyền Event Manager (quản lý Giveaway) khỏi Role hoặc thành viên.",
   "help.cmd.event-managers": "Xem danh sách Role và thành viên đang giữ quyền Event Manager.",
-
   "event_manager.err.target_required": "Hãy chọn ít nhất một **Role** hoặc một **Thành viên** để thực hiện.",
   "event_manager.err.everyone_role": "Không thể cấp quyền Event Manager cho role `@everyone`.",
   "event_manager.err.bot_user": "Không thể cấp quyền Event Manager cho tài khoản bot.",
@@ -748,7 +724,6 @@
   "help.cmd.presence": "Mở bảng điều khiển Trạng thái, Bong bóng Note & Stream của Moonys BOT.",
   "help.cmd.sync": "Đồng bộ toàn bộ lệnh Slash về server đích và dọn lệnh Global cũ.",
   "help.cmd.welcome": "Mở bảng cấu hình Chào mừng 2 kênh, Tạm biệt & Auto-Role (Components V2).",
-
   "greeter.panel_heading": "## 👋 BẢNG CẤU HÌNH CHÀO MỪNG & TẠM BIỆT",
   "greeter.slot_name.welcome_1": "Welcome Kênh 1 (Chính)",
   "greeter.slot_name.welcome_2": "Welcome Kênh 2 (Phụ)",
@@ -819,12 +794,10 @@
   "greeter.err.channel_missing": "Kênh đã chọn không còn tồn tại hoặc không phải kênh văn bản hợp lệ.",
   "greeter.err.empty_content": "Nội dung hiện đang trống — hãy nhập văn bản hoặc tiêu đề/mô tả trước khi gửi thử.",
   "greeter.err.color_thumb": "Định dạng Màu & Thumbnail không hợp lệ. Hãy nhập kiểu `#C8B6FF | user` (Thumbnail hỗ trợ: `user`, `server`, `none`).",
-
   "sync.done_title": "✅ Đã đồng bộ lệnh Slash Global thành công",
   "sync.done_body": "Đã đồng bộ **{count}** lệnh Slash lên **Global** (hồ sơ bot sẽ tự hiển thị mục Lệnh / Commands).\n{guild_note}",
   "sync.guild_cleared": "• **Lệnh cục bộ cũ:** Đã dọn sạch lệnh guild-scoped tại {guilds} để tránh trùng lặp.",
   "sync.guild_skipped": "• **Lệnh cục bộ cũ:** Chưa dọn được server cục bộ nào (bot có thể chưa ở trong server đích).",
-
   "presence.status.online": "🟢 Trực tuyến",
   "presence.status.idle": "🌙 Chờ (Idle)",
   "presence.status.dnd": "⛔ Không làm phiền (DND)",
@@ -862,12 +835,10 @@
   "presence.err.owner_only": "Chỉ Chủ Bot mở bảng điều khiển này mới có thể thao tác.",
   "presence.err.text_length": "Nội dung Note / Hoạt động chỉ được tối đa 128 ký tự.",
   "presence.err.stream_url": "Chế độ Đang Stream yêu cầu link hợp lệ bắt đầu bằng `https://www.twitch.tv/`, `https://twitch.tv/`, `https://www.youtube.com/`, `https://youtube.com/`, hoặc `https://youtu.be/`.",
-
   "time.unit.day": "ngày",
   "time.unit.hour": "giờ",
   "time.unit.minute": "phút",
   "time.unit.second": "giây",
-
   "help.cmd.afk": "Đặt trạng thái AFK, tự gắn [AFK] ở biệt danh và thông báo khi có người nhắc đến.",
   "help.cmd.setbal": "Đặt, cộng hoặc trừ số dư MoonCoin cho thành viên trong máy chủ.",
   "help.cmd.ban": "Ban vĩnh viễn thành viên hoặc ID tài khoản kèm xóa tin nhắn (0-7 ngày).",
@@ -879,7 +850,6 @@
   "help.cmd.warnings": "Xem lịch sử các lần cảnh cáo đã lưu của thành viên.",
   "help.cmd.clearwarns": "Xóa toàn bộ lịch sử cảnh cáo của một thành viên.",
   "help.cmd.purge": "Xóa hàng loạt 1–100 tin nhắn gần nhất trong kênh (có thể lọc theo thành viên).",
-
   "afk.default_reason": "Đang bận việc cá nhân",
   "afk.set_title": "💤 Đã bật trạng thái AFK",
   "afk.set_body": "{user} đã chuyển sang trạng thái **AFK** từ <t:{since}:R>.\n• **Lý do:** {reason}",
@@ -889,7 +859,6 @@
   "afk.back_no_mentions": "• Không có ai nhắc đến bạn trong lúc vắng mặt.",
   "afk.mention_title": "💤 {name} hiện đang AFK",
   "afk.mention_body": "**{name}** đang AFK từ <t:{since}:R>.\n• **Lý do:** {reason}",
-
   "mod.default_reason": "Vi phạm nội quy máy chủ",
   "mod.action.ban": "Ban vĩnh viễn",
   "mod.action.kick": "Kick khỏi máy chủ",
@@ -933,10 +902,8 @@
   "mod.purge_filter_user": " của {user}",
   "mod.purge_done_body": "Đã xóa thành công **{count}** tin nhắn{filter_note} tại {channel}.",
   "mod.purge_log_body": "• **Kênh:** {channel}\n• **Số lượng:** `{count}` tin nhắn{filter_note}\n• **Người xử lý:** {actor}",
-
   "help.cmd.treoroom": "Treo Moonys BOT 24/7 trong phòng thoại kèm tự động kết nối lại khi rớt mạng.",
   "help.cmd.roiroom": "Tắt chế độ treo phòng 24/7 và ngắt kết nối Moonys BOT khỏi phòng thoại.",
-
   "voice.joined_title": "🔊 Đã bật treo phòng thoại 24/7",
   "voice.joined_body": "Moonys BOT đã vào và khóa chế độ treo 24/7 tại phòng thoại:\n• **Phòng thoại:** {channel} (`{channel_id}`)\n• **Trạng thái Mic:** {mute}\n• **Trạng thái Loa:** {deaf}\n• **Tự động kết nối lại:** 🟢 **Đang bật 24/7** *(tự vào lại khi mất kết nối hoặc khởi động lại)*",
   "voice.left_title": "🔇 Đã rời phòng thoại & tắt treo 24/7",
@@ -949,9 +916,7 @@
   "voice.err.no_channel": "Hãy vào một phòng thoại trước hoặc chọn tham số `channel` để chỉ định phòng cần treo 24/7.",
   "voice.err.no_permission": "Moonys BOT thiếu quyền **Xem kênh** hoặc **Kết nối (Connect)** tại {channel}.",
   "voice.err.not_active": "Moonys BOT hiện không treo trong phòng thoại nào của máy chủ này.",
-
   "help.cmd.autores": "Mở bảng điều khiển Autoresponder (Components V2) để quản lý phản hồi tự động theo từ khóa/regex.",
-
   "autores.panel.heading": "## 🤖 BẢNG ĐIỀU KHIỂN AUTORESPONDER",
   "autores.panel.summary": "Tổng số rule: **{total}/{limit}** • Đang bật: **{enabled}**",
   "autores.panel.empty": "*Máy chủ chưa có rule Autoresponder nào. Nhấn **➕ Thêm Autoresponder** bên dưới để tạo mới.*",
@@ -1010,15 +975,11 @@
   "autores.err.limit_reached": "Máy chủ đã đạt giới hạn tối đa **{limit}** rule Autoresponder.",
   "autores.err.rule_not_found": "Không tìm thấy rule Autoresponder này (có thể đã bị xóa).",
   "autores.err.no_rule_selected": "Hãy chọn một rule Autoresponder trước khi thực hiện thao tác này.",
-
-
-
   "help.cmd.birthday": "Xem ngày sinh nhật, cung hoàng đạo, tuổi và đếm ngược sinh nhật của bạn hoặc thành viên khác.",
   "help.cmd.birthday-set": "Đăng ký hoặc cập nhật ngày sinh nhật của bạn trong máy chủ.",
   "help.cmd.birthday-list": "Xem danh sách 10 thành viên có sinh nhật sắp tới gần nhất trong máy chủ.",
   "help.cmd.birthday-remove": "Xóa ngày sinh nhật đã lưu khỏi máy chủ và gỡ Role Sinh nhật nếu đang có.",
   "help.cmd.birthday-config": "Mở bảng cấu hình Hệ thống Sinh nhật (Components V2) dành cho Owner Server.",
-
   "birthday.age_text": "(Chính thức tròn **{age}** tuổi!)",
   "birthday.set_title": "🎂 Đã lưu ngày sinh nhật",
   "birthday.set_body": "{user} đã đăng ký ngày sinh nhật thành công!\n• **Ngày sinh:** `{date}`\n• **Cung hoàng đạo:** {zodiac}\n• **Đếm ngược:** {countdown}\n• **Quyền lợi tại server:** {perks}",
@@ -1087,11 +1048,9 @@
   "birthday.err.text_channel": "Hãy chọn một kênh văn bản thường (Text Channel) hợp lệ.",
   "birthday.err.invalid_role": "Role Sinh nhật không hợp lệ (không chọn `@everyone`, role bot/tích hợp, hoặc role cao hơn/bằng role của Moonys BOT).",
   "birthday.err.no_channel_configured": "Chưa chọn kênh thông báo sinh nhật. Hãy chọn kênh ở danh sách trên trước khi gửi thử.",
-
   "help.perm.manage_expressions": "Quản lý Emoji & Sticker",
   "help.cmd.steal": "Steal một hoặc nhiều custom emoji (tối đa 10), ảnh/GIF hoặc reply tin nhắn chứa emoji/sticker vào server.",
   "help.cmd.steal-sticker": "Steal sticker (PNG/APNG/GIF) từ tin nhắn reply hoặc tải tệp ảnh lên làm sticker máy chủ.",
-
   "steal.kind.static": "Emoji tĩnh",
   "steal.kind.animated": "Emoji động",
   "steal.guide.title": "🎭 Hướng dẫn dùng lệnh `/steal` (`msteal`)",
@@ -1124,11 +1083,9 @@
   "steal.err.no_emoji_found": "Không tìm thấy custom emoji hoặc ảnh hợp lệ nào để thêm vào máy chủ.",
   "steal.err.no_sticker_created": "Không thể tạo sticker nào vào máy chủ.",
   "steal.err.discord_failed": "Discord từ chối tạo tài nguyên: `{detail}`",
-
   "help.perm.move_members": "Di chuyển Thành viên Voice",
   "help.cmd.teleport": "Dịch chuyển bạn hoặc thành viên sang kênh thoại khác (hỗ trợ `mtp #voice`, `mtp @user`, `mtp #voice @user`).",
   "help.cmd.tpall": "Di chuyển toàn bộ thành viên từ một kênh thoại sang kênh thoại đích.",
-
   "voice_tp.no_reason": "Không có lý do",
   "voice_tp.already_title": "ℹ️ Đã ở sẵn kênh thoại",
   "voice_tp.already_body": "Thành viên {user} đã ở sẵn trong kênh thoại {channel} rồi.",
@@ -1147,15 +1104,10 @@
   "voice_tp.err.source_required": "Hãy vào một phòng thoại trước hoặc chỉ định tham số `from_channel`.",
   "voice_tp.err.same_channel": "Kênh thoại nguồn và kênh thoại đích không thể trùng nhau.",
   "voice_tp.err.source_empty": "Kênh thoại {channel} hiện không có thành viên nào để di chuyển.",
-
-
-
-
   "help.cmd.botnick": "Đồng bộ biệt danh `.gg/moonys` (hoặc tên tùy chọn) cho toàn bộ Bot trong máy chủ (`mbotnick`, `m!botnick`).",
   "botnick.title": "🤖 Đồng bộ biệt danh Bot",
   "botnick.body": "• **Biệt danh mục tiêu:** `{nickname}`\n• ✅ Đã đổi tên: **{updated}** bot\n• ⚠️ Bỏ qua do role cao hơn: **{skipped}** bot\n• ⏭️ Đã khớp sẵn: **{already}** bot",
   "botnick.err.invalid_length": "Biệt danh Bot phải có độ dài từ **1 đến 32 ký tự**.",
-
   "guard.err.guild": "Moonys BOT chỉ nhận lệnh trong máy chủ đã được cấu hình.",
   "guard.raid_title": "🚨 Raid Mode",
   "guard.raid_body": "Phát hiện **{count} lượt tham gia trong {window} giây**. Bot đang khóa tạm thời trong **{seconds} giây**.",
@@ -1197,5 +1149,23 @@
   "guard.panel.err.trusted_role": "Danh sách tin cậy không nhận @everyone hoặc role cách ly.",
   "help.cmd.antiraid": "Mở bảng Anti-Raid, Anti-Nuke và Anti-Scam dành cho chủ máy chủ hoặc Owner BOT.",
   "help.cmd.unpanic": "Gỡ khóa khẩn cấp và trả lại quyền đã lưu.",
-  "help.cmd.unquarantine": "Gỡ cách ly và trả role đã lưu cho thành viên."
+  "help.cmd.unquarantine": "Gỡ cách ly và trả role đã lưu cho thành viên.",
+  "verify.cmd.start.desc": "Khởi động và kích hoạt hệ thống cổng xác minh thành viên (Components V2)",
+  "verify.cmd.security_whitelist.desc": "Quản lý danh sách kênh miễn trừ và cấu hình cổng xác minh",
+  "verify.already_initialized": "Cổng xác minh đã được kích hoạt trên máy chủ này. Vui lòng sử dụng lệnh /security-whitelist để quản lý hoặc chỉnh sửa cấu hình.",
+  "verify.not_initialized": "Cổng xác minh chưa được kích hoạt. Hãy dùng /start để thiết lập trước.",
+  "verify.not_owner": "Chỉ Chủ server (Guild Owner) hoặc Owner BOT mới có quyền cấu hình cổng xác minh.",
+  "verify.role_required": "Vui lòng chọn vai trò thành viên chính thức trước khi kích hoạt!",
+  "verify.confirm_cancel": "Đã hủy thiết lập cổng xác minh.",
+  "verify.reset_confirm_prompt": "Bạn có chắc chắn muốn đặt lại cổng xác minh không? Mọi kênh công khai sẽ không còn được kiểm soát bởi cổng này.",
+  "verify.reset_success": "Đã đặt lại và hủy kích hoạt hệ thống cổng xác minh thành công.",
+  "verify.panel.start_title": "Thiết lập Cổng Xác minh Thành viên",
+  "verify.panel.start_subtitle": "Cấu hình vai trò, kênh miễn trừ và chế độ bảo vệ máy chủ",
+  "verify.panel.whitelist_title": "Quản lý Whitelist & Cổng Xác minh",
+  "verify.panel.whitelist_subtitle": "Quản lý các danh mục/kênh được xem tự do và đồng bộ quyền",
+  "verify.gate.card_title": "XÁC MINH THÀNH VIÊN",
+  "verify.gate.card_desc": "Chào mừng bạn đến với **{server}**!\n\nĐể bảo vệ cộng đồng và ngăn chặn bot/raid, vui lòng nhấn nút xác minh bên dưới để mở khóa toàn bộ các kênh trong máy chủ.",
+  "verify.gate.btn_label": "Xác minh ngay",
+  "help.cmd.start": "Khởi động và kích hoạt hệ thống cổng xác minh thành viên (Components V2).",
+  "help.cmd.security-whitelist": "Quản lý danh sách kênh miễn trừ và cấu hình cổng xác minh."
 }

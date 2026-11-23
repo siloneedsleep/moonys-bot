@@ -126,6 +126,7 @@ class Repository(ABC):
                     "trusted_bot_ids",
                     "event_manager_role_ids",
                     "event_manager_user_ids",
+                    "verify_exempt_channel_ids",
                 ):
                     value = list(dict.fromkeys(int(uid) for uid in value if uid))
                 elif name == "greeter" and isinstance(value, dict):
@@ -144,8 +145,21 @@ class Repository(ABC):
                     }
                 elif name == "active_giveaway_preset":
                     value = str(value or "default").strip().lower()
-                elif name in ("voice_stay_channel_id",):
+                elif name in (
+                    "voice_stay_channel_id",
+                    "verify_member_role_id",
+                    "verify_channel_id",
+                    "verify_message_id",
+                ):
                     value = int(value) if value else None
+                elif name == "verify_mode":
+                    value = (
+                        "captcha"
+                        if str(value).strip().lower() == "captcha"
+                        else "button"
+                    )
+                elif name in ("verify_initialized", "verify_lock_new_channels"):
+                    value = bool(value)
                 setattr(config, name, value)
             await tx.put(config)
             return config

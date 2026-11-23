@@ -104,7 +104,7 @@ CORE_CATEGORIES: tuple[CategorySpec, ...] = (
         key="security",
         label_key="help.cat.security.label",
         desc_key="help.cat.security.desc",
-        cogs=("Security", "Quarantine"),
+        cogs=("Security", "Quarantine", "VerifyStart"),
         tone=Tone.DANGER,
         passive_key="help.cat.security.passive",
     ),

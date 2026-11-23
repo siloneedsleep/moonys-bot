@@ -1,6 +1,5 @@
 {
   "embed.footer": "Moonys BOT",
-
   "errors.action_unavailable": "Action unavailable",
   "errors.forbidden": "{action} was denied. Check my permissions and role position.",
   "errors.not_found": "{action} could not finish because the Discord resource is gone.",
@@ -15,7 +14,6 @@
   "errors.rank_server": "This action requires **Owner Server** (or **Owner BOT**) permission.",
   "errors.rank_event_manager": "Only **Owner Server**, **Owner BOT**, or an authorized **Event Manager** can execute this command.",
   "errors.module_unavailable": "The {module} module is unavailable.",
-
   "checks.guild_only": "Use this action inside a server.",
   "checks.admin_required": "A server administrator must perform this action.",
   "checks.command_restricted_title": "Command restricted",
@@ -24,14 +22,12 @@
   "checks.module.marriage": "Marriage",
   "checks.use_allowed_channels": "Use an allowed channel: {channels}",
   "checks.no_allowed_channels": "No accessible channels are enabled. Contact a server administrator.",
-
   "lang.name.vi": "Tiếng Việt",
   "lang.name.en": "English",
   "lang.toggle_button": "🌐 Language: English / Tiếng Việt",
   "lang.title": "Server language updated",
   "lang.updated": "Server language is now **{language}** (`{code}`).\nAll embeds, panels, alerts, and interactive controls will use this language.",
   "lang.err.invalid": "Invalid language. Choose `vi` (Tiếng Việt) or `en` (English).",
-
   "buttons.unlock": "Unlock Server",
   "buttons.logs": "View Logs",
   "buttons.restore": "Exonerate & Restore Roles",
@@ -45,7 +41,6 @@
   "buttons.choice_owner_only": "Only the member named in this prompt can use these buttons.",
   "buttons.choice_recorded": "This choice has already been recorded.",
   "v2.err.owner_only": "Only the user who opened this panel can use these controls.",
-
   "setup.title": "## Moonys setup\n{page}",
   "setup.page.0": "Security channels",
   "setup.page.1": "Quarantine & roles",
@@ -96,11 +91,9 @@
   "setup.err.dedicated_trap": "The honeypot needs a dedicated channel.",
   "setup.err.outside_trap": "Choose a channel outside the honeypot.",
   "setup.err.quarantine_separate": "Keep the quarantine role separate from staff and trusted roles.",
-
   "security.outside_hierarchy": "That member is outside my role hierarchy.",
   "security.below_your_role": "Choose a member below your highest role.",
   "security.member_unidentified": "Discord did not identify this member.",
-
   "lockdown.stale_incident": "This alert belongs to a closed incident.",
   "lockdown.already_unlocked": "The server is already unlocked.",
   "lockdown.existing_incident": "Existing incident • {phase}.",
@@ -108,7 +101,6 @@
   "lockdown.pending_updates": "**{count} update(s) pending.** Snapshot retained. Retry `/panic {mode}`.\n{details}",
   "lockdown.active": "Lockdown active.",
   "lockdown.restored": "Permissions and verification level restored.",
-
   "panic.title": "Panic mode",
   "panic.emergency_title": "Emergency • {guild}",
   "panic.requested_by": "Requested by {user} ({user_id})",
@@ -119,12 +111,8 @@
   "panic.auto_burst": "sudden burst ({count} joins in {window}s)",
   "panic.auto_slow": "slow-drip raid ({count} joins in {window}s)",
   "panic.auto_reason": "Auto-Panic • {reasons}",
-
   "botguard.antinuke_title": "Anti-nuke intervention",
   "botguard.antinuke_banned": "Permanently banned from the server.",
-
-
-
   "antiscam.warning_title": "🚫 Anti-scam trap • Do not post",
   "antiscam.warning_body": "Do not chat, post links, or forward messages here. This channel catches compromised accounts. Posting a link, attachment, mass mention, or scam keyword results in a ban. Other messages receive a 24-hour timeout. Use the appeal button in your DMs if you made a mistake.",
   "antiscam.err.text_channel": "The honeypot must be a text channel.",
@@ -172,7 +160,6 @@
   "antiscam.appeal_log_body": "Member <@{user_id}> • trap message {incident}\n{statement}",
   "antiscam.appeal_submitted_title": "Appeal submitted",
   "antiscam.appeal_submitted_body": "Staff received your statement and can review the timeout.",
-
   "quarantine.err.role_invalid": "Choose an assignable quarantine role without moderation privileges.",
   "quarantine.err.role_conflict": "The quarantine role cannot also be a staff or trusted role.",
   "quarantine.err.room_type": "Select a regular text channel for private interrogations.",
@@ -196,7 +183,6 @@
   "quarantine.decision_body": "Decision **{action}** • member <@{user_id}> • staff <@{staff_id}>\nEvidence <#{thread_id}> • {reason}",
   "quarantine.action.restore": "Exonerate & Restore",
   "quarantine.action.ban": "Confirm Scam & Ban",
-
   "giveaway.err.duration_empty": "Enter a duration such as 30s, 10m, 2h, 1d, or 1d12h.",
   "giveaway.err.duration_invalid": "Invalid duration format. Examples: 30s, 10m, 2h, 1d, 1d12h.",
   "giveaway.err.duration_range": "Duration must be between 5 seconds and 365 days.",
@@ -237,7 +223,6 @@
   "giveaway.list_modal.row": "**{index}.** <@{uid}> • **×{weight}** ({chance}%)",
   "giveaway.list_modal.page": "Page {page}/{total}",
   "giveaway.list_modal.owner_only": "Only the member who opened this participant list can turn pages.",
-
   "gconfig.btn.header": "📝 Edit Header & Titles",
   "gconfig.btn.fields": "✨ Edit Icons & Detail Lines",
   "gconfig.btn.media": "🖼️ Edit Banner, Thumb & Color",
@@ -340,7 +325,6 @@
   "giveaway.announce_payout": "\n💰 Automatically deposited **{payout:,} MoonCoin** to each winner's wallet!",
   "giveaway.announce_empty_title": "🎉 Giveaway Ended",
   "giveaway.announce_empty_body": "**Prize:** {prize}\nNo eligible entrants.",
-
   "economy.err.amount_range": "Enter an amount between 1 and {max_amount:,}.",
   "economy.err.admin_amount_range": "Amount must be between 0 and {max_amount:,} MoonCoin.",
   "economy.err.setbal_action": "Invalid action. Choose `set`, `add`, or `remove`.",
@@ -447,7 +431,6 @@
   "economy.coinflip.bet_pill": "Wager: `{bet:,}` MoonCoin",
   "economy.coinflip.footer": "CSPRNG Fair Flip • Pick Heads or Tails",
   "economy.rob.footer": "Shield & cooldown verified",
-
   "marriage.err.other_human": "Choose another human member.",
   "marriage.err.single_and_ring": "Both partners must be single and the proposer must own a ring.",
   "marriage.err.different_partner": "Choose a different partner.",
@@ -500,7 +483,6 @@
   "marriage.v2.bank_amount_line": "▸ Amount: `{amount:,}` MoonCoin\n▸ {detail}",
   "marriage.v2.divorce_preview": "▸ Current Couple Bank: `{bank:,}` MoonCoin\n▸ Court Fee (20%): `{fee:,}` MoonCoin\n▸ Total Split Between Partners: `{split:,}` MoonCoin",
   "marriage.v2.footer": "Moonys Marriage • Growing stronger together",
-
   "say.err.empty": "Enter a message or attach an image/GIF to send.",
   "say.err.too_long": "Message exceeds the {limit:,}-character Discord limit.",
   "say.err.channel_type": "Choose a text channel or thread to send the message.",
@@ -509,7 +491,6 @@
   "say.err.no_permission": "Moonys BOT does not have permission to view or send messages in {channel}.",
   "say.ephemeral_done": "✅ Sent.",
   "say.warn_mention_everyone": "⚠️ Note: Moonys BOT is missing the **\"Mention @everyone, @here, and All Roles\"** permission in this channel — grant it so mass pings notify everyone.",
-
   "rules.embed.author": "ADMINISTRATION • {guild}",
   "rules.embed.title": "📜 MOONYS COMMUNITY RULES",
   "rules.embed.description": "Welcome to the **Moonys** community! To keep this server friendly, safe, and welcoming for everyone, please follow these 5 articles:\n\n**1. Respect & Conduct**\n• Treat all members and Staff with respect.\n• Harassment, personal attacks, hate speech, discrimination, or instigating drama are strictly prohibited.\n• Keep discussions civil and avoid excessive profanity or provocation.\n\n**2. Safety, Anti-Scam & Security**\n• Never post phishing links, malware, fake Nitro/Steam/Crypto offers, or unsolicited ads (including via DMs).\n• Impersonating the Server Owner, Administrators, Staff, or other members is strictly forbidden.\n• Do not post in the anti-scam honeypot channel — **BotGuard** will automatically take action (Timeout/Quarantine/Ban).\n\n**3. Channel Order & Anti-Spam**\n• Keep conversations in their designated channels (chat, bot commands, giveaways, voice).\n• Do not flood messages, spam across channels, abuse caps/attachments, or ping `@everyone`/`@here`/Staff unnecessarily.\n• Do not exploit bugs in the Economy, Marriage, or Giveaway systems.\n\n**4. Appropriate Content & Discord Policies**\n• NSFW, explicit 18+, gore, illegal content, and doxxing are strictly prohibited.\n• Follow the official [Discord Terms of Service](https://discord.com/terms) and [Discord Community Guidelines](https://discord.com/guidelines) at all times.\n\n**5. Staff Authority & Support**\n• Depending on severity, Staff may issue warnings, Timeouts, Quarantine reviews, or permanent Bans without prior notice.\n• Final moderation decisions rest with the Server Owner and Staff team.\n\n> 💬 **Need help or want to report an issue?**\n> Reach out to our **Staff** team in the server or use the appeal button if notified by the system. Enjoy your stay!",
@@ -524,7 +505,6 @@
   "rules.already_verified_body": "You already have the {role} role and have agreed to the server rules.",
   "rules.err.invalid_role": "Choose a valid assignable role (not @everyone, not a managed/bot role, and below Moonys BOT's top role).",
   "rules.err.role_unavailable": "The verification role no longer exists or cannot be assigned by the bot. Please contact the Server Owner.",
-
   "embed_builder.guide": "## 📝 Edit Your Embed\n🔴 Choose an option from the menu below to customize.\n-# You must edit the title & description to clear this guide.",
   "embed_builder.select_placeholder": "Select an option to edit the Embed",
   "embed_builder.opt.content.label": "📌 Edit Title & Description",
@@ -570,7 +550,6 @@
   "embed_builder.err.field_required": "Enter both **Field Name** and **Field Value** (or type `clear` to remove all fields).",
   "embed_builder.err.field_limit": "A Discord Embed can have at most 25 fields.",
   "embed_builder.err.inline_value": "Inline must be `true`/`false` (or `có`/`không`).",
-
   "help.title": "Moonys BOT • Help Center",
   "help.select_placeholder": "Select a category...",
   "help.owner_only": "Only the member who opened this help menu can use it.",
@@ -669,7 +648,6 @@
   "help.cmd.rules": "Post the Moonys community rules Embed with server avatar thumbnail and optional verify button.",
   "help.cmd.embed": "Open the interactive Components V2 Embed Builder with live preview.",
   "help.cmd.addrole": "Assign a role to a member in this server.",
-
   "addrole.err.everyone": "Cannot assign the `@everyone` role.",
   "addrole.err.managed": "This role is managed by an integration or bot and cannot be assigned manually.",
   "addrole.err.hierarchy": "Cannot assign {role}. Ensure Moonys BOT has **Manage Roles** and its highest role is above this role.",
@@ -682,7 +660,6 @@
   "help.cmd.lang": "Shortcut to switch the server language between Vietnamese (vi) and English (en).",
   "help.cmd.help": "Browse interactive help categories or inspect a single command.",
   "help.cmd.serverinfo": "View detailed server information (owner, members, channels, boosts, Moonys security).",
-
   "serverinfo.title": "📊 SERVER INFORMATION",
   "serverinfo.unknown": "*Unknown*",
   "serverinfo.field.owner": "👑 Owner",
@@ -716,7 +693,6 @@
   "help.cmd.add-event-manager": "Grant Event Manager (Giveaway hosting) permission to a Role or Member.",
   "help.cmd.remove-event-manager": "Revoke Event Manager (Giveaway hosting) permission from a Role or Member.",
   "help.cmd.event-managers": "List all Roles and Members currently authorized as Event Managers.",
-
   "event_manager.err.target_required": "Select at least one **Role** or **Member** to update.",
   "event_manager.err.everyone_role": "You cannot grant Event Manager permission to the `@everyone` role.",
   "event_manager.err.bot_user": "You cannot grant Event Manager permission to a bot account.",
@@ -748,7 +724,6 @@
   "help.cmd.presence": "Open the interactive Moonys BOT Status, Custom Note & Stream control panel.",
   "help.cmd.sync": "Sync all Slash commands to the target guild and clear stale Global commands.",
   "help.cmd.welcome": "Open the dual-channel Welcome, Goodbye & Auto-Role dashboard (Components V2).",
-
   "greeter.panel_heading": "## 👋 WELCOME & GOODBYE CONFIGURATION",
   "greeter.slot_name.welcome_1": "Welcome Channel 1 (Primary)",
   "greeter.slot_name.welcome_2": "Welcome Channel 2 (Secondary)",
@@ -819,12 +794,10 @@
   "greeter.err.channel_missing": "The configured channel no longer exists or is not a valid text channel.",
   "greeter.err.empty_content": "Message content is empty — configure text or title/description before testing.",
   "greeter.err.color_thumb": "Invalid Color & Thumbnail format. Use `#C8B6FF | user` (Thumbnail options: `user`, `server`, `none`).",
-
   "sync.done_title": "✅ Global Slash Commands Synced",
   "sync.done_body": "Synced **{count}** Slash command(s) **globally** (the bot profile will populate the Commands section).\n{guild_note}",
   "sync.guild_cleared": "• **Stale guild commands:** Cleared guild-scoped commands in {guilds} to prevent duplicates.",
   "sync.guild_skipped": "• **Stale guild commands:** No guild-scoped commands were cleared (the bot may not be in the target guild yet).",
-
   "presence.status.online": "🟢 Online",
   "presence.status.idle": "🌙 Idle",
   "presence.status.dnd": "⛔ Do Not Disturb (DND)",
@@ -862,12 +835,10 @@
   "presence.err.owner_only": "Only the Bot Owner who opened this panel can interact with it.",
   "presence.err.text_length": "Note / activity text must be 128 characters or fewer.",
   "presence.err.stream_url": "Streaming mode requires a valid URL starting with `https://www.twitch.tv/`, `https://twitch.tv/`, `https://www.youtube.com/`, `https://youtube.com/`, or `https://youtu.be/`.",
-
   "time.unit.day": "day(s)",
   "time.unit.hour": "hour(s)",
   "time.unit.minute": "minute(s)",
   "time.unit.second": "second(s)",
-
   "help.cmd.afk": "Set your AFK status, prepend [AFK] to your nickname, and track mentions while away.",
   "help.cmd.setbal": "Set, add, or remove MoonCoin from a member's wallet.",
   "help.cmd.ban": "Permanently ban a member or user ID with optional message deletion (0-7 days).",
@@ -879,7 +850,6 @@
   "help.cmd.warnings": "View a member's saved warning history.",
   "help.cmd.clearwarns": "Clear all saved warnings for a member.",
   "help.cmd.purge": "Bulk-delete 1–100 recent messages in the channel (optionally filtered by user).",
-
   "afk.default_reason": "Busy with personal matters",
   "afk.set_title": "💤 AFK Status Enabled",
   "afk.set_body": "{user} is now **AFK** since <t:{since}:R>.\n• **Reason:** {reason}",
@@ -889,7 +859,6 @@
   "afk.back_no_mentions": "• Nobody mentioned you while you were away.",
   "afk.mention_title": "💤 {name} is currently AFK",
   "afk.mention_body": "**{name}** has been AFK since <t:{since}:R>.\n• **Reason:** {reason}",
-
   "mod.default_reason": "Server rule violation",
   "mod.action.ban": "Permanent Ban",
   "mod.action.kick": "Server Kick",
@@ -933,10 +902,8 @@
   "mod.purge_filter_user": " from {user}",
   "mod.purge_done_body": "Deleted **{count}** message(s){filter_note} in {channel}.",
   "mod.purge_log_body": "• **Channel:** {channel}\n• **Deleted:** `{count}` message(s){filter_note}\n• **Moderator:** {actor}",
-
   "help.cmd.treoroom": "Keep Moonys BOT connected to a voice channel 24/7 with auto-reconnect.",
   "help.cmd.roiroom": "Disable 24/7 voice stay and disconnect Moonys BOT from the voice channel.",
-
   "voice.joined_title": "🔊 24/7 Voice Stay Enabled",
   "voice.joined_body": "Moonys BOT is now locked in 24/7 voice stay mode:\n• **Voice Channel:** {channel} (`{channel_id}`)\n• **Microphone:** {mute}\n• **Audio (Deafen):** {deaf}\n• **Auto-Reconnect:** 🟢 **Active 24/7** *(automatically rejoins after disconnects or restarts)*",
   "voice.left_title": "🔇 Disconnected & Disabled 24/7 Voice Stay",
@@ -949,9 +916,7 @@
   "voice.err.no_channel": "Join a voice channel first or specify the `channel` parameter for 24/7 voice stay.",
   "voice.err.no_permission": "Moonys BOT lacks **View Channel** or **Connect** permissions in {channel}.",
   "voice.err.not_active": "Moonys BOT is not currently in a voice channel on this server.",
-
   "help.cmd.autores": "Open the Autoresponder management dashboard (Components V2) for keyword and regex auto-replies.",
-
   "autores.panel.heading": "## 🤖 AUTORESPONDER DASHBOARD",
   "autores.panel.summary": "Total rules: **{total}/{limit}** • Active: **{enabled}**",
   "autores.panel.empty": "*This server has no Autoresponder rules yet. Click **➕ Add Autoresponder** below to create one.*",
@@ -1010,15 +975,11 @@
   "autores.err.limit_reached": "This server has reached the maximum limit of **{limit}** Autoresponder rules.",
   "autores.err.rule_not_found": "Autoresponder rule not found (it may have been deleted).",
   "autores.err.no_rule_selected": "Select an Autoresponder rule before performing this action.",
-
-
-
   "help.cmd.birthday": "View your or another member's registered birthday, zodiac sign, age, and countdown.",
   "help.cmd.birthday-set": "Register or update your birthday in this server.",
   "help.cmd.birthday-list": "View the next 10 upcoming birthdays in this server.",
   "help.cmd.birthday-remove": "Delete your saved birthday from this server and remove any active Birthday Role.",
   "help.cmd.birthday-config": "Open the Birthday System configuration dashboard (Components V2) for the Server Owner.",
-
   "birthday.age_text": "(Officially turning **{age}** years old!)",
   "birthday.set_title": "🎂 Birthday Saved",
   "birthday.set_body": "{user} successfully registered their birthday!\n• **Birthday:** `{date}`\n• **Zodiac Sign:** {zodiac}\n• **Countdown:** {countdown}\n• **Server Perks:** {perks}",
@@ -1087,11 +1048,9 @@
   "birthday.err.text_channel": "Please select a valid standard Text Channel.",
   "birthday.err.invalid_role": "Invalid Birthday Role (cannot be `@everyone`, a managed bot role, or equal/above Moonys BOT's top role).",
   "birthday.err.no_channel_configured": "No birthday announcement channel is configured yet. Select a channel above before sending a test.",
-
   "help.perm.manage_expressions": "Manage Emojis & Stickers",
   "help.cmd.steal": "Steal one or more custom emojis (up to 10), an image/GIF, or reply to a message with emojis/stickers.",
   "help.cmd.steal-sticker": "Steal a sticker (PNG/APNG/GIF) from a replied message or upload an image as a server sticker.",
-
   "steal.kind.static": "Static Emoji",
   "steal.kind.animated": "Animated Emoji",
   "steal.guide.title": "🎭 How to Use `/steal` (`msteal`)",
@@ -1124,11 +1083,9 @@
   "steal.err.no_emoji_found": "No valid custom emojis or images were found to add to this server.",
   "steal.err.no_sticker_created": "No stickers could be added to this server.",
   "steal.err.discord_failed": "Discord rejected the upload: `{detail}`",
-
   "help.perm.move_members": "Move Members",
   "help.cmd.teleport": "Teleport yourself or another member into a voice/stage channel (`mtp #voice`, `mtp @user`, `mtp #voice @user`).",
   "help.cmd.tpall": "Bulk-move all members from one voice/stage channel into a destination channel.",
-
   "voice_tp.no_reason": "No reason provided",
   "voice_tp.already_title": "ℹ️ Already in Channel",
   "voice_tp.already_body": "{user} is already connected to {channel}.",
@@ -1147,15 +1104,10 @@
   "voice_tp.err.source_required": "Join a voice channel first or provide the `from_channel` parameter.",
   "voice_tp.err.same_channel": "Source and destination voice channels cannot be the same.",
   "voice_tp.err.source_empty": "{channel} currently has no members to move.",
-
-
-
-
   "help.cmd.botnick": "Sync the `.gg/moonys` nickname (or custom name) across all bot accounts in this server (`mbotnick`, `m!botnick`).",
   "botnick.title": "🤖 Bot Nickname Sync",
   "botnick.body": "• **Target Nickname:** `{nickname}`\n• ✅ Renamed: **{updated}** bot(s)\n• ⚠️ Skipped (higher role): **{skipped}** bot(s)\n• ⏭️ Already synced: **{already}** bot(s)",
   "botnick.err.invalid_length": "Bot nickname must be between **1 and 32 characters** long.",
-
   "guard.err.guild": "Moonys BOT only accepts commands in its authorized server.",
   "guard.raid_title": "🚨 Raid Mode",
   "guard.raid_body": "Detected **{count} joins in {window} seconds**. Starting a temporary lockdown for **{seconds} seconds**.",
@@ -1197,5 +1149,23 @@
   "guard.panel.err.trusted_role": "The trust list cannot include @everyone or the quarantine role.",
   "help.cmd.antiraid": "Open the Anti-Raid, Anti-Nuke and Anti-Scam settings for the server or bot owner.",
   "help.cmd.unpanic": "End lockdown and restore saved channel permissions.",
-  "help.cmd.unquarantine": "Release a member from quarantine and restore saved roles."
+  "help.cmd.unquarantine": "Release a member from quarantine and restore saved roles.",
+  "verify.cmd.start.desc": "Initialize and activate the verification gate system (Components V2)",
+  "verify.cmd.security_whitelist.desc": "Manage exempt channels and verification gate configuration",
+  "verify.already_initialized": "Verification gate is already initialized on this server. Please use /security-whitelist to manage or adjust settings.",
+  "verify.not_initialized": "Verification gate is not initialized yet. Please run /start first.",
+  "verify.not_owner": "Only the Guild Owner or Bot Owner can configure the verification gate.",
+  "verify.role_required": "Please select the official member role before activating!",
+  "verify.confirm_cancel": "Verification gate setup has been cancelled.",
+  "verify.reset_confirm_prompt": "Are you sure you want to reset the verification gate? Public channels will no longer be locked by the gate.",
+  "verify.reset_success": "Verification gate system has been successfully reset and disabled.",
+  "verify.panel.start_title": "Verification Gate Setup",
+  "verify.panel.start_subtitle": "Configure member role, exempt channels, and server protection modes",
+  "verify.panel.whitelist_title": "Manage Whitelist & Verification Gate",
+  "verify.panel.whitelist_subtitle": "Manage publicly visible categories/channels and sync permissions",
+  "verify.gate.card_title": "MEMBER VERIFICATION",
+  "verify.gate.card_desc": "Welcome to **{server}**!\n\nTo protect the community and prevent bots/raids, please click the verification button below to unlock all channels.",
+  "verify.gate.btn_label": "Verify Now",
+  "help.cmd.start": "Initialize and activate the verification gate system (Components V2).",
+  "help.cmd.security-whitelist": "Manage exempt channels and verification gate configuration."
 }

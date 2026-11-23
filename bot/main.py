@@ -10,6 +10,7 @@ from discord import app_commands
 from discord.ext import commands
 
 import bot.cogs
+from bot.cogs.verify_start import VerifyGateButton
 from bot.config import ALLOWED_GUILD_ID, Settings
 from bot.database.adapter import Repository, open_repository
 from bot.services.ledger import Ledger
@@ -105,7 +106,11 @@ class Moonys(commands.Bot):
             if not module.ispkg:
                 await self.load_extension(module.name)
         self.add_dynamic_items(
-            IncidentButton, GiveawayJoinButton, GiveawayListButton, RulesAgreeButton
+            IncidentButton,
+            GiveawayJoinButton,
+            GiveawayListButton,
+            RulesAgreeButton,
+            VerifyGateButton,
         )
         await self._try_sync_target_guild()
 

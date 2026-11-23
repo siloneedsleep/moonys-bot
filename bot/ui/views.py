@@ -543,6 +543,14 @@ def rules_view(role_id: int, *, lang: str = DEFAULT_LANGUAGE) -> discord.ui.View
     return view
 
 
+def verify_gate_view(guild_id: int) -> discord.ui.View:
+    from bot.cogs.verify_start import VerifyGateButton
+
+    view = discord.ui.View(timeout=None)
+    view.add_item(VerifyGateButton(guild_id))
+    return view
+
+
 class GiveawayEntrantsView(discord.ui.View):
     def __init__(
         self,
