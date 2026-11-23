@@ -431,6 +431,18 @@ class SetupView(discord.ui.LayoutView):
         guild = guild_of(interaction)
         async with self.bot.locks.for_key(("setup", guild.id)):
             config = await self.bot.db.config(guild.id)
+            if name in (
+                "trap",
+                "create",
+                "room",
+                "logs",
+                "alerts",
+                "quarantine_role",
+                "staff_roles",
+                "trusted_roles",
+                "punishment",
+            ):
+                await require_guild_owner(self.bot, guild, interaction.user)
             if name == "language":
                 await self.bot.db.configure(
                     guild.id, language=next_lang(config.language)
@@ -448,7 +460,19 @@ class SetupView(discord.ui.LayoutView):
                     ),
                 )
             elif name == "settings":
+                security_fields = {
+                    "join_limit",
+                    "join_window",
+                    "age_days",
+                    "nuke_limit",
+                }
+                if any(
+                    key in value and value[key] != getattr(config, key)
+                    for key in security_fields
+                ):
+                    await require_guild_owner(self.bot, guild, interaction.user)
                 await self.bot.db.configure(guild.id, **value)
+
             else:
                 if name not in (
                     "channels",

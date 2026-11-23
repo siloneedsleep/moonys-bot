@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import re
 import time
 import unicodedata
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass
 from datetime import timedelta
 from time import monotonic
@@ -27,9 +28,9 @@ from bot.utils.discord_io import (
     respond,
 )
 from bot.utils.embed_factory import EmbedFactory, Tone
+from bot.utils.guild_guard import is_allowed_guild
 from bot.utils.i18n import DEFAULT_LANGUAGE, t
 from bot.utils.security_helpers import (
-    check_target,
     is_trusted_system_actor,
     resolve_member,
     system_bot_ids,
@@ -47,6 +48,11 @@ IMPERSONATION_COOLDOWN = 600.0
 ZERO_WIDTH = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\u00ad\u034f]")
 NON_ALNUM = re.compile(r"[^a-z0-9]")
 MENTION_TAG = re.compile(r"<(?:@[!&]?|#)\d+>")
+DISCORD_INVITES = re.compile(
+    r"(?<![\w.@/-])(?:https?://)?(?:www\.)?(?:discord\.gg/|discord(?:app)?\.com/invite/)([a-zA-Z0-9_-]{1,32})(?![\w-])",
+    re.IGNORECASE,
+)
+EVERYONE_MENTION = re.compile(r"(?<!\w)@(?:everyone|here)\b", re.IGNORECASE)
 WHITESPACE = re.compile(r"\s+")
 TRAILING_NOISE = re.compile(r"(?:[\s._-]*\d{1,6})+$")
 
@@ -395,6 +401,8 @@ class Antiscam(MoonCog):
             tuple[int, int], deque[tuple[float, int, str, discord.Message]]
         ] = {}
         self._spam_cleanup_at = 0.0
+        self._invite_cache: OrderedDict[str, tuple[float, bool]] = OrderedDict()
+        self._invite_lookup = asyncio.Semaphore(2)
         self._impersonation_seen: dict[tuple[int, int], float] = {}
 
     async def ensure_trap(
@@ -692,12 +700,60 @@ class Antiscam(MoonCog):
             return [item[3] for item in matching]
         return []
 
+    async def unauthorized_invite(self, message: discord.Message) -> bool:
+        guild = message.guild
+        if guild is None:
+            return False
+        # Only Discord invite metadata is requested. Links to other hosts are never visited.
+        parts: tuple[discord.Message | discord.MessageSnapshot, ...] = (
+            message,
+            *message.message_snapshots,
+        )
+        codes = dict.fromkeys(
+            code for part in parts for code in DISCORD_INVITES.findall(part.content)
+        )
+        if len(codes) > 3:
+            return True
+        for code in codes:
+            if code == guild.vanity_url_code:
+                continue
+            now = monotonic()
+            cached = self._invite_cache.get(code)
+            if cached is not None and cached[0] > now:
+                if not cached[1]:
+                    return True
+                continue
+            try:
+                async with asyncio.timeout(3):
+                    async with self._invite_lookup:
+                        invite = await self.bot.fetch_invite(
+                            code, with_counts=False, with_expiration=False
+                        )
+                allowed = invite.guild is not None and invite.guild.id == guild.id
+            except discord.NotFound:
+                allowed = False
+            except (discord.HTTPException, discord.RateLimited, TimeoutError):
+                continue
+            self._invite_cache[code] = (now + 60, allowed)
+            self._invite_cache.move_to_end(code)
+            if len(self._invite_cache) > 512:
+                self._invite_cache.popitem(last=False)
+            if not allowed:
+                return True
+        return False
+
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
         member, guild = message.author, message.guild
-        if not guild or member.id in system_bot_ids(self.bot, guild):
+        if (
+            not guild
+            or not is_allowed_guild(guild.id)
+            or member.id in system_bot_ids(self.bot, guild)
+        ):
             return
         config = await self.bot.db.config(guild.id)
+        if not config.anti_scam_enabled:
+            return
         lang = config.language
 
         if message.channel.id == config.trap:
@@ -727,23 +783,14 @@ class Antiscam(MoonCog):
             await attempt("Xóa tin trong kênh bẫy", message.delete())
             evidence = f"{member.mention} • <#{config.trap}> • `{message.id}`"
             if suspicious(message):
-                ok = await attempt(
-                    "Ban tài khoản vi phạm kênh bẫy",
-                    guild.ban(
-                        member,
-                        delete_message_seconds=86400,
-                        reason=f"Tin rủi ro cao trong kênh bẫy {message.id}",
-                    ),
-                )
-                await log_event(
+                await self._contain_member(
                     guild,
-                    config.logs,
-                    t(
-                        lang,
-                        "antiscam.trap_ban_title" if ok else "antiscam.trap_ban_failed",
-                    ),
+                    member,
+                    config,
+                    message.id,
+                    t(lang, "antiscam.server_scam_title"),
                     evidence,
-                    lang=lang,
+                    f"Tin rủi ro cao trong kênh bẫy {message.id}",
                 )
                 return
             await self._timeout_with_appeal(
@@ -783,10 +830,18 @@ class Antiscam(MoonCog):
             not isinstance(member, discord.Member)
             or member.bot
             or staff(member, config)
+            or is_trusted_system_actor(self.bot, guild, member, config)
         ):
             return
 
         scam = server_scam_reason(message, lang=lang)
+        if scam is None and (
+            message.mention_everyone
+            or len(EVERYONE_MENTION.findall(message.content)) >= 3
+        ):
+            scam = t(lang, "guard.scam.mass_mention")
+        if scam is None and await self.unauthorized_invite(message):
+            scam = t(lang, "guard.scam.invite")
         if scam:
             await attempt("Xóa tin scam", message.delete())
             evidence = t(
@@ -824,43 +879,6 @@ class Antiscam(MoonCog):
                 window=int(SPAM_WINDOW),
                 channels=channel_mentions,
             )
-            if suspicious(message):
-                banned = False
-                try:
-                    check_target(member)
-                    banned = await attempt(
-                        "Ban tài khoản spam scam đa kênh",
-                        guild.ban(
-                            member,
-                            delete_message_seconds=86400,
-                            reason=f"Spam scam đa kênh ({len(spam_messages)} tin trong {int(SPAM_WINDOW)}s)",
-                        ),
-                    )
-                except Problem as exc:
-                    evidence = f"{evidence}\n{exc.render(lang)}"
-                await log_event(
-                    guild,
-                    config.logs,
-                    t(
-                        lang,
-                        "antiscam.spam_ban_title"
-                        if banned
-                        else "antiscam.spam_ban_failed",
-                    ),
-                    evidence,
-                    Tone.DANGER,
-                    lang=lang,
-                )
-                if config.alerts and config.alerts != config.logs:
-                    await log_event(
-                        guild,
-                        config.alerts,
-                        t(lang, "antiscam.spam_alert_title"),
-                        evidence,
-                        Tone.DANGER,
-                        lang=lang,
-                    )
-                return
             await self._contain_member(
                 guild,
                 member,
@@ -873,11 +891,15 @@ class Antiscam(MoonCog):
 
     async def check_impersonation(self, member: discord.Member) -> bool:
         guild = member.guild
-        if member.bot or is_trusted_system_actor(self.bot, guild, member.id):
+        if not is_allowed_guild(guild.id) or member.bot:
             return False
         config = await self.bot.db.config(guild.id)
         lang = config.language
-        if staff(member, config):
+        if (
+            not config.anti_scam_enabled
+            or staff(member, config)
+            or is_trusted_system_actor(self.bot, guild, member, config)
+        ):
             return False
         candidate_names = {
             canonical_name(n)

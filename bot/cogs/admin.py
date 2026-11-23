@@ -517,8 +517,6 @@ class Admin(MoonCog):
     ) -> None:
         await acknowledge(interaction, private=True)
         config = await self.bot.db.config(guild.id)
-        if config.security_initialized and role_id == config.security_member_role_id:
-            raise Problem.from_key("rules.err.use_security_verification")
         lang = config.language
         member = (
             interaction.user

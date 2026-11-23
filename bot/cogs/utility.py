@@ -521,6 +521,7 @@ class Utility(MoonCog):
                 verification=ver_label,
                 panic=panic_label,
                 punishment=punish_label,
+                nuke=t(lang, 'serverinfo.state_on' if config.anti_nuke_enabled else 'serverinfo.state_off'),
             ),
             inline=False,
         )

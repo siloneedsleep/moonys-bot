@@ -17,6 +17,7 @@ from pymongo.errors import ServerSelectionTimeoutError
 
 from bot.config import Settings
 from bot.database.models import (
+    _GUILD_CONFIG_FIELDS,
     AutoResponderRule,
     AutoResponderStore,
     BirthdayConfig,
@@ -25,10 +26,7 @@ from bot.database.models import (
     GreeterConfig,
     GuildConfig,
     Record,
-    SecurityBlacklist,
-    ServerFrameBackup,
     UserBirthday,
-    VerifiedMemberToken,
 )
 from bot.utils.i18n import normalize_lang
 
@@ -62,6 +60,10 @@ class Transaction(ABC):
 
     async def find(self, model: type[R], guild: int, key: int = 0) -> R | None:
         data = await self.read(model.bucket, guild, key)
+        if data is not None and model is GuildConfig:
+            data = {
+                key: value for key, value in data.items() if key in _GUILD_CONFIG_FIELDS
+            }
         return model(**data) if data is not None else None
 
     async def get(self, model: type[R], guild: int, key: int = 0) -> R:
@@ -124,7 +126,6 @@ class Repository(ABC):
                     "trusted_bot_ids",
                     "event_manager_role_ids",
                     "event_manager_user_ids",
-                    "security_exempt_channel_ids",
                 ):
                     value = list(dict.fromkeys(int(uid) for uid in value if uid))
                 elif name == "greeter" and isinstance(value, dict):
@@ -143,12 +144,7 @@ class Repository(ABC):
                     }
                 elif name == "active_giveaway_preset":
                     value = str(value or "default").strip().lower()
-                elif name in (
-                    "voice_stay_channel_id",
-                    "security_member_role_id",
-                    "security_verify_channel_id",
-                    "security_log_channel_id",
-                ):
+                elif name in ("voice_stay_channel_id",):
                     value = int(value) if value else None
                 setattr(config, name, value)
             await tx.put(config)
@@ -158,128 +154,6 @@ class Repository(ABC):
             config = await self.run(update)
             self._config[guild] = config
             return deepcopy(config)
-
-    async def claim_security_setup(
-        self,
-        guild: int,
-        member_role_id: int,
-        exempt_channel_ids: list[int] | tuple[int, ...] = (),
-    ) -> bool:
-        cleaned_exempt = list(
-            dict.fromkeys(int(cid) for cid in exempt_channel_ids if cid)
-        )
-
-        async def claim(tx: Transaction) -> tuple[GuildConfig, bool]:
-            config = await tx.get(GuildConfig, guild)
-            if config.security_initialized:
-                return config, False
-            config.security_initialized = True
-            config.security_member_role_id = member_role_id
-            config.security_exempt_channel_ids = cleaned_exempt
-            await tx.put(config)
-            return config, True
-
-        async with self._config_writer:
-            try:
-                config, claimed = await self.run(claim)
-            except BaseException:
-                self._config.pop(guild, None)
-                raise
-            self._config[guild] = config
-            return claimed
-
-    async def verified_member(self, user_id: int) -> VerifiedMemberToken | None:
-        return await self.find(VerifiedMemberToken, 0, user_id)
-
-    async def save_verified_member(self, token: VerifiedMemberToken) -> None:
-        await self.save(token)
-
-    async def replace_verified_member(
-        self, token: VerifiedMemberToken, *, expected_refresh_token: str
-    ) -> bool:
-        async def replace(tx: Transaction) -> bool:
-            current = await tx.find(VerifiedMemberToken, 0, token.user_id)
-            if current is None or current.refresh_token != expected_refresh_token:
-                return False
-            await tx.put(token)
-            return True
-
-        return await self.run(replace)
-
-    async def list_verified_members(
-        self,
-        limit: int | None = None,
-        *,
-        source_guild_id: int | None = None,
-        destination_guild_id: int | None = None,
-    ) -> list[VerifiedMemberToken]:
-        if limit is not None and limit <= 0:
-            return []
-
-        async def select(tx: Transaction) -> list[VerifiedMemberToken]:
-            blocked = {
-                entry["user_id"]
-                for entry in await tx.ranked(SecurityBlacklist.bucket, 0, None)
-            }
-            records = await tx.ranked(VerifiedMemberToken.bucket, 0, None)
-            eligible: list[VerifiedMemberToken] = []
-            for record in records:
-                if record["user_id"] in blocked:
-                    continue
-                token = VerifiedMemberToken(**record)
-                if (
-                    source_guild_id is not None
-                    and token.source_guild_id != source_guild_id
-                ):
-                    continue
-                if destination_guild_id is not None and not token.allows_restore_to(
-                    destination_guild_id
-                ):
-                    continue
-                eligible.append(token)
-                if len(eligible) == limit:
-                    break
-            return eligible
-
-        return await self.run(select)
-
-    async def count_verified_members(
-        self,
-        *,
-        source_guild_id: int | None = None,
-        destination_guild_id: int | None = None,
-    ) -> int:
-        return len(
-            await self.list_verified_members(
-                source_guild_id=source_guild_id,
-                destination_guild_id=destination_guild_id,
-            )
-        )
-
-    async def security_blacklist_entry(self, user_id: int) -> SecurityBlacklist | None:
-        return await self.find(SecurityBlacklist, 0, user_id)
-
-    async def add_security_blacklist(self, entry: SecurityBlacklist) -> None:
-        await self.save(entry)
-
-    async def remove_security_blacklist(self, user_id: int) -> bool:
-        async def remove(tx: Transaction) -> bool:
-            entry = await tx.find(SecurityBlacklist, 0, user_id)
-            if entry is None:
-                return False
-            await tx.delete(entry)
-            return True
-
-        return await self.run(remove)
-
-    async def list_security_blacklist(
-        self, limit: int | None = None
-    ) -> list[SecurityBlacklist]:
-        records = await self.ranked(SecurityBlacklist, 0, limit)
-        return [SecurityBlacklist(**record) for record in records]
-
-    async def count_security_blacklist(self) -> int:
-        return len(await self.list_security_blacklist())
 
     async def presence(self) -> BotPresenceConfig:
         return await self.get(BotPresenceConfig, 0, 0)
@@ -370,57 +244,6 @@ class Repository(ABC):
             return record
 
         return await self.run(claim)
-
-    async def save_server_frame_backup(self, backup: ServerFrameBackup) -> None:
-        async def store(tx: Transaction) -> None:
-            if backup.source_guild_id > 0:
-                per_guild = ServerFrameBackup(
-                    guild_id=0,
-                    id=backup.source_guild_id,
-                    backup_id=str(backup.source_guild_id),
-                    source_guild_id=backup.source_guild_id,
-                    source_guild_name=backup.source_guild_name,
-                    created_at=backup.created_at,
-                    server_profile=deepcopy(backup.server_profile),
-                    default_role_permissions=backup.default_role_permissions,
-                    roles=deepcopy(backup.roles),
-                    categories=deepcopy(backup.categories),
-                    channels=deepcopy(backup.channels),
-                    bot_configs_snapshot=deepcopy(backup.bot_configs_snapshot),
-                )
-                await tx.put(per_guild)
-            latest = ServerFrameBackup(
-                guild_id=0,
-                id=0,
-                backup_id="latest",
-                source_guild_id=backup.source_guild_id,
-                source_guild_name=backup.source_guild_name,
-                created_at=backup.created_at,
-                server_profile=deepcopy(backup.server_profile),
-                default_role_permissions=backup.default_role_permissions,
-                roles=deepcopy(backup.roles),
-                categories=deepcopy(backup.categories),
-                channels=deepcopy(backup.channels),
-                bot_configs_snapshot=deepcopy(backup.bot_configs_snapshot),
-            )
-            await tx.put(latest)
-
-        await self.run(store)
-
-    async def server_frame_backup(
-        self, backup_id: str | int = "latest"
-    ) -> ServerFrameBackup | None:
-        if isinstance(backup_id, int):
-            key = backup_id
-        else:
-            cleaned = (backup_id or "latest").strip().lower()
-            if cleaned in ("", "latest"):
-                key = 0
-            elif cleaned.isascii() and cleaned.isdecimal():
-                key = int(cleaned)
-            else:
-                return None
-        return await self.find(ServerFrameBackup, 0, key)
 
 
 class SQLiteTransaction(Transaction):

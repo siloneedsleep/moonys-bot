@@ -23,8 +23,6 @@ from bot.database.models import (
     GiveawayData,
     GiveawayTemplateConfig,
     GuildConfig,
-    ServerBackupSnapshot,
-    ServerFrameBackup,
     UserBirthday,
     UserEconomy,
 )
@@ -261,7 +259,7 @@ class LedgerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(coerced.giveaway_template.embed_color, "#ABCDEF")
         self.assertTrue(coerced.giveaway_template.customized)
 
-    async def test_zero_trust_config_and_server_backup_persistence(self) -> None:
+    async def test_trusted_security_config_persistence(self) -> None:
         await self.repo.configure(
             91,
             whitelisted_user_ids=[111, 222, 111],
@@ -270,40 +268,6 @@ class LedgerTests(unittest.IsolatedAsyncioTestCase):
             event_manager_user_ids=[666, 666],
             anti_nuke_punishment="ban",
         )
-        snap = ServerBackupSnapshot(
-            guild_id=91,
-            id=0,
-            created_at=1_800_000_123,
-            guild_name="Fortress",
-            roles=[
-                {
-                    "id": 10,
-                    "name": "VIP",
-                    "color": 0xFF00AA,
-                    "permissions": 0,
-                    "hoist": True,
-                    "mentionable": False,
-                    "position": 1,
-                }
-            ],
-            categories=[{"id": 20, "name": "General", "position": 0, "overwrites": []}],
-            channels=[
-                {
-                    "id": 30,
-                    "name": "lobby",
-                    "type": "text",
-                    "topic": "Welcome",
-                    "position": 0,
-                    "category_name": "General",
-                    "nsfw": False,
-                    "slowmode_delay": 5,
-                    "bitrate": None,
-                    "user_limit": None,
-                    "overwrites": [],
-                }
-            ],
-        )
-        await self.repo.save(snap)
         await self.repo.close()
         self.repo = await open_repository(self.settings)
 
@@ -317,12 +281,6 @@ class LedgerTests(unittest.IsolatedAsyncioTestCase):
             GuildConfig(92, anti_nuke_punishment="invalid").anti_nuke_punishment,
             "strip",
         )  # type: ignore[arg-type]
-
-        loaded_snap = await self.repo.find(ServerBackupSnapshot, 91, 0)
-        self.assertIsNotNone(loaded_snap)
-        self.assertEqual(loaded_snap.guild_name, "Fortress")
-        self.assertEqual(loaded_snap.roles[0]["name"], "VIP")
-        self.assertEqual(loaded_snap.channels[0]["category_name"], "General")
 
     async def test_greeter_config_persistence_across_restart(self) -> None:
         from bot.database.models import GreeterConfig
@@ -531,40 +489,6 @@ class LedgerTests(unittest.IsolatedAsyncioTestCase):
         deleted_again, _ = await self.repo.delete_autoresponder_rule(97, "aa11bb")
         self.assertFalse(deleted_again)
 
-    async def test_security_exempt_channel_ids_and_claim_setup_persistence(
-        self,
-    ) -> None:
-        coerced = GuildConfig(
-            98,
-            security_exempt_channel_ids=[201, "202", 201, -5, "bad", 300],  # type: ignore[list-item]
-        )
-        self.assertEqual(coerced.security_exempt_channel_ids, [201, 202, 300])
-
-        claimed = await self.repo.claim_security_setup(
-            98, 102, exempt_channel_ids=[300, 201, 300]
-        )
-        self.assertTrue(claimed)
-        # Second claim on already-initialized guild returns False without overwriting
-        claimed_again = await self.repo.claim_security_setup(
-            98, 105, exempt_channel_ids=[999]
-        )
-        self.assertFalse(claimed_again)
-
-        await self.repo.close()
-        self.repo = await open_repository(self.settings)
-
-        cfg = await self.repo.config(98)
-        self.assertTrue(cfg.security_initialized)
-        self.assertEqual(cfg.security_member_role_id, 102)
-        self.assertEqual(cfg.security_exempt_channel_ids, [300, 201])
-
-        await self.repo.configure(98, security_exempt_channel_ids=[300, 205, 205, 400])
-        await self.repo.close()
-        self.repo = await open_repository(self.settings)
-
-        updated = await self.repo.config(98)
-        self.assertEqual(updated.security_exempt_channel_ids, [300, 205, 400])
-
     async def test_birthday_config_and_user_birthday_persistence_and_due_roles(
         self,
     ) -> None:
@@ -646,75 +570,3 @@ class LedgerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await self.repo.delete_user_birthday(99, 1002))
         self.assertFalse(await self.repo.delete_user_birthday(99, 1002))
         self.assertIsNone(await self.repo.user_birthday(99, 1002))
-
-    async def test_server_frame_backup_persistence_across_restart(self) -> None:
-        frame = ServerFrameBackup(
-            guild_id=0,
-            id=555000111,
-            backup_id="555000111",
-            source_guild_id=555000111,
-            source_guild_name="Moonys Frame",
-            created_at=1_800_005_000,
-            server_profile={
-                "name": "Moonys Frame",
-                "verification_level": "medium",
-                "explicit_content_filter": "all_members",
-                "icon_url": "https://cdn.example.com/icon.png",
-            },
-            default_role_permissions=104324673,
-            roles=[
-                {
-                    "old_id": 9001,
-                    "name": "Member",
-                    "permissions": 0,
-                    "color": 0x42966A,
-                    "hoist": False,
-                    "mentionable": False,
-                    "position": 1,
-                }
-            ],
-            categories=[
-                {"old_id": 8001, "name": "Thông Tin", "position": 0, "overwrites": []}
-            ],
-            channels=[
-                {
-                    "old_id": 7001,
-                    "type": "text",
-                    "name": "✅・xác-minh",
-                    "category_old_id": 8001,
-                    "category_name": "Thông Tin",
-                    "position": 0,
-                    "topic": "Verify",
-                    "slowmode_delay": 0,
-                    "nsfw": False,
-                    "bitrate": None,
-                    "user_limit": None,
-                    "overwrites": [],
-                }
-            ],
-            bot_configs_snapshot={
-                "guild_config": {
-                    "guild_id": 555000111,
-                    "security_initialized": True,
-                    "security_member_role_id": 9001,
-                    "security_verify_channel_id": 7001,
-                },
-                "autoresponder_rules": [],
-            },
-        )
-        await self.repo.save_server_frame_backup(frame)
-        await self.repo.close()
-        self.repo = await open_repository(self.settings)
-
-        by_latest = await self.repo.server_frame_backup("latest")
-        by_source = await self.repo.server_frame_backup(555000111)
-        self.assertIsNotNone(by_latest)
-        self.assertIsNotNone(by_source)
-        self.assertEqual(by_latest.source_guild_id, 555000111)
-        self.assertEqual(by_latest.source_guild_name, "Moonys Frame")
-        self.assertEqual(by_latest.default_role_permissions, 104324673)
-        self.assertEqual(by_latest.roles, frame.roles)
-        self.assertEqual(by_latest.categories, frame.categories)
-        self.assertEqual(by_latest.channels, frame.channels)
-        self.assertEqual(by_latest.bot_configs_snapshot, frame.bot_configs_snapshot)
-        self.assertEqual(by_source.source_guild_id, 555000111)

@@ -10,9 +10,8 @@ from discord import app_commands
 from discord.ext import commands
 
 import bot.cogs
-from bot.config import Settings
+from bot.config import ALLOWED_GUILD_ID, Settings
 from bot.database.adapter import Repository, open_repository
-from bot.security_bot import MoonysSecurityBot
 from bot.services.ledger import Ledger
 from bot.ui.views import (
     GiveawayJoinButton,
@@ -77,22 +76,20 @@ class Moonys(commands.Bot):
         )
         self.settings = settings
         self.locks = Locks()
-        self.locks.register_bot_id(settings.security_client_id)
         self._owns_repository = db is None
         self._target_guild_synced = False
-        self.security_bot: MoonysSecurityBot | None = None
         if db is not None:
             self.db = db
         self.add_check(command_guard)
 
     async def sync_target_guild(self) -> tuple[int, list[app_commands.AppCommand]]:
-        return await sync_guild_commands(self, self.settings.target_guild_id)
+        return await sync_guild_commands(self)
 
     async def _try_sync_target_guild(self) -> None:
         try:
             await self.sync_target_guild()
             self._target_guild_synced = True
-        except (discord.Forbidden, discord.HTTPException) as exc:
+        except (discord.HTTPException, discord.RateLimited) as exc:
             self._target_guild_synced = False
             log.warning(
                 "Chưa thể đồng bộ lệnh Slash tới server %s (%s). "
@@ -102,15 +99,11 @@ class Moonys(commands.Bot):
             )
 
     async def setup_hook(self) -> None:
-        self.locks.register_bot_id(self.application_id)
-        if self.user is not None:
-            self.locks.register_bot_id(self.user.id)
         if self._owns_repository:
             self.db = await open_repository(self.settings)
         self.ledger = Ledger(self.db)
-        # The main bot loads feature cogs, including the role copy panel.
         for module in pkgutil.iter_modules(bot.cogs.__path__, "bot.cogs."):
-            if not module.ispkg and module.name != "bot.cogs.security_verify":
+            if not module.ispkg:
                 await self.load_extension(module.name)
         self.add_dynamic_items(
             IncidentButton, GiveawayJoinButton, GiveawayListButton, RulesAgreeButton
@@ -118,8 +111,6 @@ class Moonys(commands.Bot):
         await self._try_sync_target_guild()
 
     async def on_ready(self) -> None:
-        if self.user is not None:
-            self.locks.register_bot_id(self.user.id)
         if (
             not self._target_guild_synced
             and self.get_guild(self.settings.target_guild_id) is not None
@@ -129,17 +120,24 @@ class Moonys(commands.Bot):
         if owner_cog is not None and hasattr(owner_cog, "restore_presence"):
             await owner_cog.restore_presence()
 
+    async def on_guild_join(self, guild: discord.Guild) -> None:
+        if guild.id == ALLOWED_GUILD_ID:
+            await self._try_sync_target_guild()
+
     async def on_message(self, message: discord.Message) -> None:
-        if message.author.bot:
+        if (
+            message.author.bot
+            or message.guild is None
+            or message.guild.id != ALLOWED_GUILD_ID
+        ):
             return
         prefixes = await self.get_prefix(message)
         prefix_tuple = (prefixes,) if isinstance(prefixes, str) else tuple(prefixes)
         if not message.content.startswith(prefix_tuple):
             return
-        if message.guild:
-            config = await self.db.config(message.guild.id)
-            if message.channel.id == config.trap:
-                return
+        config = await self.db.config(message.guild.id)
+        if message.channel.id == config.trap:
+            return
         await self.process_commands(message)
 
     async def on_command_error(
@@ -159,31 +157,8 @@ class Moonys(commands.Bot):
 
 async def main() -> None:
     settings = Settings.load()
-    if not settings.security_bot_token:
-        async with Moonys(settings) as client:
-            await client.start(settings.token)
-        return
-
-    db = await open_repository(settings)
-    try:
-        async with (
-            Moonys(settings, db=db) as client,
-            MoonysSecurityBot(settings, db, client.locks) as security,
-        ):
-            client.security_bot = security
-            tasks = (
-                asyncio.create_task(client.start(settings.token)),
-                asyncio.create_task(security.start(settings.security_bot_token)),
-                asyncio.create_task(security.oauth.run()),
-            )
-            try:
-                await asyncio.gather(*tasks)
-            finally:
-                for task in tasks:
-                    task.cancel()
-                await asyncio.gather(*tasks, return_exceptions=True)
-    finally:
-        await db.close()
+    async with Moonys(settings) as client:
+        await client.start(settings.token)
 
 
 if __name__ == "__main__":

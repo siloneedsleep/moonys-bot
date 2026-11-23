@@ -251,6 +251,9 @@ class GuildConfig(Record):
     join_window: int = 15
     age_days: int = 7
     nuke_limit: int = 3
+    anti_raid_enabled: bool = True
+    anti_nuke_enabled: bool = True
+    anti_scam_enabled: bool = True
     language: str = DEFAULT_LANGUAGE
     giveaway_banner_url: str | None = None
     giveaway_thumbnail_url: str | None = None
@@ -267,11 +270,6 @@ class GuildConfig(Record):
     voice_stay_channel_id: int | None = None
     voice_stay_mute: bool = True
     voice_stay_deaf: bool = True
-    security_initialized: bool = False
-    security_member_role_id: int | None = None
-    security_verify_channel_id: int | None = None
-    security_log_channel_id: int | None = None
-    security_exempt_channel_ids: list[int] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.language = normalize_lang(self.language)
@@ -292,17 +290,6 @@ class GuildConfig(Record):
         self.event_manager_user_ids = list(
             dict.fromkeys(int(uid) for uid in self.event_manager_user_ids)
         )
-        exempt_ids: list[int] = []
-        for raw_cid in self.security_exempt_channel_ids or []:
-            if isinstance(raw_cid, bool):
-                continue
-            try:
-                cid = int(raw_cid)
-            except (TypeError, ValueError):
-                continue
-            if cid > 0 and cid not in exempt_ids:
-                exempt_ids.append(cid)
-        self.security_exempt_channel_ids = exempt_ids
         self.giveaway_template = _coerce_giveaway_template(self.giveaway_template)
         raw_presets = (
             self.giveaway_presets if isinstance(self.giveaway_presets, dict) else {}
@@ -348,47 +335,6 @@ class GuildConfig(Record):
 
 
 @dataclass(slots=True)
-class VerifiedMemberToken(Record):
-    bucket: ClassVar[str] = "verified_member_token"
-    guild_id: int = 0
-    user_id: int = 0
-    username: str = ""
-    access_token: str = field(default="", repr=False)
-    refresh_token: str = field(default="", repr=False)
-    expires_at: int = 0
-    verified_at: int = 0
-    source_guild_id: int = 0
-    restore_guild_id: int | None = None
-
-    def __post_init__(self) -> None:
-        self.id = self.user_id = self.user_id or self.id
-
-    @property
-    def rank(self) -> int:
-        return self.verified_at
-
-    def allows_restore_to(self, guild_id: int) -> bool:
-        return guild_id in (self.source_guild_id, self.restore_guild_id)
-
-
-@dataclass(slots=True)
-class SecurityBlacklist(Record):
-    bucket: ClassVar[str] = "security_blacklist"
-    guild_id: int = 0
-    user_id: int = 0
-    reason: str = ""
-    added_by: int = 0
-    added_at: int = 0
-
-    def __post_init__(self) -> None:
-        self.id = self.user_id = self.user_id or self.id
-
-    @property
-    def rank(self) -> int:
-        return self.added_at
-
-
-@dataclass(slots=True)
 class UserEconomy(Record):
     bucket: ClassVar[str] = "wallet"
     balance: int = 0
@@ -431,10 +377,12 @@ class LockdownSnapshot(Record):
     reason: str = ""
     phase: str = "locking"
     announced: bool = False
+    ends_at: int = 0
+    global_role_changed: bool = True
 
 
 @dataclass(slots=True)
-class Case(Record):
+class QuarantineSnapshot(Record):
     bucket: ClassVar[str] = "case"
     roles: list[int] = field(default_factory=list)
     quarantine_role: int = 0
@@ -444,6 +392,11 @@ class Case(Record):
     reason: str = ""
     phase: str = "opening"
     decided_by: int = 0
+    full_isolation: bool = False
+    member_views: dict[str, bool | None] = field(default_factory=dict)
+
+
+Case = QuarantineSnapshot
 
 
 @dataclass(slots=True)
@@ -509,16 +462,6 @@ class BotPresenceConfig(Record):
         self.activity_text = str(self.activity_text or "").strip()[:128]
         cleaned_url = (self.stream_url or "").strip()
         self.stream_url = cleaned_url or None
-
-
-@dataclass(slots=True)
-class ServerBackupSnapshot(Record):
-    bucket: ClassVar[str] = "backup"
-    created_at: int = 0
-    guild_name: str = ""
-    roles: list[dict[str, Any]] = field(default_factory=list)
-    categories: list[dict[str, Any]] = field(default_factory=list)
-    channels: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -671,38 +614,6 @@ class UserBirthday(Record):
     def rank(self) -> int:
         # Store active_birthday_role_until in score so expired birthday roles can be fetched via due().
         return int(self.active_birthday_role_until or 0)
-
-
-@dataclass(slots=True)
-class ServerFrameBackup(Record):
-    bucket: ClassVar[str] = "server_frame_backup"
-    backup_id: str = "latest"
-    source_guild_id: int = 0
-    source_guild_name: str = ""
-    created_at: int = 0
-    server_profile: dict[str, Any] = field(default_factory=dict)
-    default_role_permissions: int = 0
-    roles: list[dict[str, Any]] = field(default_factory=list)
-    categories: list[dict[str, Any]] = field(default_factory=list)
-    channels: list[dict[str, Any]] = field(default_factory=list)
-    bot_configs_snapshot: dict[str, Any] = field(default_factory=dict)
-
-    def __post_init__(self) -> None:
-        self.guild_id = 0
-        self.source_guild_id = int(self.source_guild_id or 0)
-        self.backup_id = str(self.backup_id or "latest").strip() or "latest"
-        if self.backup_id == "latest":
-            self.id = 0
-        elif self.backup_id.isascii() and self.backup_id.isdecimal():
-            self.id = int(self.backup_id)
-        else:
-            self.id = int(self.id or self.source_guild_id)
-        self.created_at = int(self.created_at or 0)
-        self.default_role_permissions = int(self.default_role_permissions or 0)
-
-    @property
-    def rank(self) -> int:
-        return self.created_at
 
 
 _GUILD_CONFIG_FIELDS = frozenset(f.name for f in fields(GuildConfig))

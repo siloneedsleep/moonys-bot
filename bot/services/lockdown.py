@@ -8,7 +8,7 @@ import discord
 from bot.database.models import LockdownSnapshot
 from bot.utils.discord_io import Problem, api, safe_guild_channels
 from bot.utils.i18n import t
-from bot.utils.security_helpers import LOCK_FLAGS, stripped
+from bot.utils.security_helpers import LOCK_FLAGS
 
 if TYPE_CHECKING:
     from bot.main import Moonys
@@ -47,7 +47,10 @@ def capture(channel: Channel) -> State:
 
 
 def changes(channel: Channel, original: State, locking: bool) -> Overwrites:
-    result = channel.overwrites
+    result = {
+        target: discord.PermissionOverwrite.from_pair(*value.pair())
+        for target, value in channel.overwrites.items()
+    }
     everyone = channel.guild.default_role
     if locking:
         for target, overwrite in list(result.items()):
@@ -99,6 +102,10 @@ class Lockdown:
     def __init__(self, bot: Moonys) -> None:
         self.bot = bot
 
+    @staticmethod
+    def is_public(channel: Channel) -> bool:
+        return channel.permissions_for(channel.guild.default_role).view_channel
+
     async def apply(
         self,
         guild: discord.Guild,
@@ -108,11 +115,20 @@ class Lockdown:
         *,
         expected: int = 0,
         automatic: bool = False,
+        ends_at: int = 0,
+        expected_ends_at: int | None = None,
     ) -> tuple[LockdownSnapshot | None, str]:
         async with self.bot.locks.for_key(("panic", guild.id)):
             lang = (await self.bot.db.config(guild.id)).language
             snapshot = await self.bot.db.find(LockdownSnapshot, guild.id)
-            if expected and (not snapshot or snapshot.incident != expected):
+            if expected and (
+                not snapshot
+                or snapshot.incident != expected
+                or (
+                    expected_ends_at is not None
+                    and snapshot.ends_at != expected_ends_at
+                )
+            ):
                 raise Problem.from_key("lockdown.stale_incident")
             if not enable and not snapshot:
                 return None, t(lang, "lockdown.already_unlocked")
@@ -123,37 +139,46 @@ class Lockdown:
             if enable and snapshot and snapshot.phase == "restoring":
                 raise Problem.from_key("lockdown.finish_restore_first")
             channels = await safe_guild_channels(guild, self.bot)
-            surfaces = [c for c in channels if isinstance(c, Channel)]
+            surfaces = [
+                c
+                for c in channels
+                if isinstance(c, Channel)
+                and (
+                    (snapshot is not None and str(c.id) in snapshot.channels)
+                    or (enable and self.is_public(c))
+                )
+            ]
             if snapshot is None:
-                roles = await api("Đọc danh sách vai trò", guild.fetch_roles())
-                everyone = next(r for r in roles if r.id == guild.id)
                 live = await api(
                     "Đọc mức xác minh server", self.bot.fetch_guild(guild.id)
                 )
                 snapshot = LockdownSnapshot(
                     guild.id,
                     incident=incident,
-                    permissions=everyone.permissions.value,
+                    permissions=guild.default_role.permissions.value,
+                    global_role_changed=False,
                     verification=live.verification_level.value,
                     invites_disabled="INVITES_DISABLED"
                     in getattr(live, "features", ()),
                     reason=reason,
                     channels={str(c.id): capture(c) for c in surfaces},
                 )
+            if enable:
+                snapshot.ends_at = ends_at
             snapshot.phase = "locking" if enable else "restoring"
             await self.bot.db.save(snapshot)
             errors = []
-            permissions = discord.Permissions(snapshot.permissions)
-            try:
-                await api(
-                    "Cập nhật quyền @everyone",
-                    guild.default_role.edit(
-                        permissions=stripped(permissions) if enable else permissions,
-                        reason=reason,
-                    ),
-                )
-            except Problem as exc:
-                errors.append(str(exc))
+            if not enable and snapshot.global_role_changed:
+                try:
+                    await api(
+                        "Khôi phục quyền @everyone của bản khóa cũ",
+                        guild.default_role.edit(
+                            permissions=discord.Permissions(snapshot.permissions),
+                            reason=reason,
+                        ),
+                    )
+                except Problem as exc:
+                    errors.append(str(exc))
             target_verification = (
                 discord.VerificationLevel.highest
                 if enable
@@ -170,8 +195,9 @@ class Lockdown:
                     ),
                 )
             except Problem as exc:
-                if isinstance(exc.__cause__, discord.HTTPException) and not isinstance(
-                    exc.__cause__, (discord.Forbidden, discord.NotFound)
+                if (
+                    isinstance(exc.__cause__, discord.HTTPException)
+                    and exc.__cause__.status == 400
                 ):
                     # Non-Community servers reject INVITES_DISABLED; still apply verification level.
                     try:
@@ -219,18 +245,26 @@ class Lockdown:
             snapshot.channels[key] = capture(channel)
             await self.bot.db.save(snapshot)
         state = snapshot.channels[key]
-        if not enable and state["synced"] and channel.category:
-            await api(
-                "Khôi phục đồng bộ quyền danh mục",
-                channel.edit(sync_permissions=True, reason="Moonys mở khóa"),
-            )
-        else:
-            before = channel.overwrites
-            after = changes(channel, state, enable)
-            if before == after:
-                return
+        if state.get("skipped"):
+            return
+        before = channel.overwrites
+        after = changes(channel, state, enable)
+        if before == after:
+            return
+        try:
             await api(
                 "Cập nhật khóa kênh",
-                channel.edit(overwrites=after, reason="Moonys khóa khẩn cấp"),
+                channel.edit(overwrites=after, reason="Moonys Panic"),
             )
+        except Problem as exc:
+            cause = exc.__cause__
+            if (
+                enable
+                and isinstance(cause, discord.HTTPException)
+                and cause.code == 350003
+            ):
+                state["skipped"] = True
+                await self.bot.db.save(snapshot)
+                return
+            raise
         await asyncio.sleep(0.2)
