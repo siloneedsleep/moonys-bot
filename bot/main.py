@@ -108,6 +108,7 @@ class Moonys(commands.Bot):
         if self._owns_repository:
             self.db = await open_repository(self.settings)
         self.ledger = Ledger(self.db)
+        # The main bot loads feature cogs, including the role copy panel.
         for module in pkgutil.iter_modules(bot.cogs.__path__, "bot.cogs."):
             if not module.ispkg and module.name != "bot.cogs.security_verify":
                 await self.load_extension(module.name)

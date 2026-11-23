@@ -157,6 +157,7 @@ CORE_CATEGORIES: tuple[CategorySpec, ...] = (
             "VoiceStay",
             "AutoResponder",
             "Migration",
+            "RoleCopy",
         ),
         tone=Tone.WARN,
         admin_only=True,
