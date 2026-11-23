@@ -10,10 +10,11 @@ import discord
 from discord.ext import commands
 
 from bot.database.models import GuildConfig
-from bot.ui.v2_factory import ComponentV2Factory
+from bot.ui.v2_factory import ComponentV2Factory, V2Palette
 from bot.ui.verify_start_v2 import (
     SecurityWhitelistView,
     VerifyStartSetupView,
+    build_static_v2_notice,
     build_verify_gate_view,
 )
 from bot.utils.checks import MoonCog, guild_of, hybrid, is_guild_owner
@@ -454,10 +455,11 @@ class VerifyStart(MoonCog):
 
         guild = interaction.guild or view.guild
         if guild is None or view.selected_role is None:
-            await interaction.edit_original_response(
-                content="❌ Dữ liệu không hợp lệ hoặc không tìm thấy máy chủ.",
-                view=None,
+            notice = build_static_v2_notice(
+                "❌ Dữ liệu không hợp lệ hoặc không tìm thấy máy chủ.",
+                accent_color=int(V2Palette.DANGER),
             )
+            await interaction.edit_original_response(view=notice)
             return
 
         cfg = await self.bot.db.config(guild.id)
@@ -624,7 +626,9 @@ class VerifyStart(MoonCog):
             f"• Bỏ qua Onboarding: `{skipped_onboarding}` kênh\n"
             f"• Gỡ role Member cũ: `{stripped_count}` thành viên"
         )
-        await interaction.edit_original_response(content=summary, view=None)
+        await interaction.edit_original_response(
+            view=build_static_v2_notice(summary, accent_color=int(V2Palette.SUCCESS))
+        )
 
     @is_guild_owner()
     @hybrid(name="security-whitelist")
@@ -771,7 +775,9 @@ class VerifyStart(MoonCog):
         )
         cfg = await self.bot.db.config(guild.id)
         msg = f"✅ {t(cfg.language, 'verify.reset_success')}"
-        await interaction.edit_original_response(content=msg, view=None)
+        await interaction.edit_original_response(
+            view=build_static_v2_notice(msg, accent_color=int(V2Palette.SUCCESS))
+        )
 
 
 async def setup(bot: Moonys) -> None:

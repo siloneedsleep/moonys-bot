@@ -148,8 +148,8 @@ Từ gốc repo trên Windows, chạy test trước khi kết nối Discord:
    - **Bản địa hóa song ngữ:** Đồng bộ 100% key giữa `bot/locales/vi.json` và `en.json` (1.169 keys).
 
 4. **Kết quả kiểm thử & Chất lượng mã nguồn:**
-   - **Unit Tests:** **87/87 tests vượt qua 100%** (chạy trong ~25s qua Python `unittest`):
-     - `tests/test_verify_start.py`: 10 tests kiểm tra toàn diện role validation, channel classification, Onboarding 350003 resilience, DynamicItem VerifyGateButton, Captcha modal, Greeter coordination, role strip exemptions, listeners và luồng lệnh `/start` & `/security-whitelist`.
+   - **Unit Tests:** **89/89 tests vượt qua 100%** (chạy trong ~20s qua Python `unittest`):
+     - `tests/test_verify_start.py`: 12 tests kiểm tra toàn diện role validation, channel classification, Onboarding 350003 resilience, DynamicItem VerifyGateButton, Captcha modal, Greeter coordination, role strip exemptions, listeners, luồng lệnh `/start` & `/security-whitelist`, và `build_static_v2_notice` LayoutView edits.
      - `tests/test_discord.py`: 36 tests commands, moderation, slash sync global (cập nhật 65 commands).
      - `tests/test_ledger.py`: 5 tests.
      - `tests/test_v2_factory.py`: 5 tests.
@@ -159,3 +159,17 @@ Từ gốc repo trên Windows, chạy test trước khi kết nối Discord:
      - `ruff check bot tests`: All checks passed! (0 issues).
      - `mypy bot`: Success: no issues found in 54 source files!
      - `compileall -q bot tests`: 0 errors.
+
+### Mốc sửa lỗi: Khắc phục triệt để lỗi HTTP 400 (50035) khi chỉnh sửa tin nhắn Components V2
+
+1. **Nguyên nhân cốt lõi (Root Cause):**
+   - Các tin nhắn ban đầu của `/start` và `/security-whitelist` được gửi dưới dạng Discord Components V2 (`LayoutView` mang flag `MessageFlags.IS_COMPONENTS_V2`).
+   - Discord API sẽ từ chối và bắn mã lỗi `HTTP 400 (error code: 50035)` nếu gọi `edit_message` hoặc `edit_original_response` với tham số văn bản cổ điển `content=...` hoặc `view=None`.
+
+2. **Giải pháp kiến trúc:**
+   - Xây dựng helper chuẩn `build_static_v2_notice(text: str, accent_color: int = ...) -> discord.ui.LayoutView` trong `bot/ui/verify_start_v2.py`. Helper này trả về một `LayoutView` phi tương tác bao bọc `Container` và `TextDisplay`, đảm bảo 100% tuân thủ giao thức Components V2.
+   - Quét và thay thế toàn bộ các lời gọi `edit_message(...)` và `edit_original_response(...)` kèm `content=` tại:
+     - `VerifyStartSetupView.on_cancel_click`: thay thế bằng `view=build_static_v2_notice(msg, accent_color=V2Palette.DANGER)`.
+     - `VerifyStart._handle_start_confirm` (báo lỗi dữ liệu không hợp lệ & báo kích hoạt thành công): thay thế bằng `view=build_static_v2_notice(...)`.
+     - `VerifyStart._handle_whitelist_reset` (thông báo đặt lại thành công): thay thế bằng `view=build_static_v2_notice(...)`.
+   - Bổ sung 2 unit test xác thực chuyên sâu trong `tests/test_verify_start.py` (`test_build_static_v2_notice_returns_layout_view` và `test_on_cancel_click_uses_layout_view`), nâng tổng số test lên 89 tests và đạt tỷ lệ vượt qua 100%.

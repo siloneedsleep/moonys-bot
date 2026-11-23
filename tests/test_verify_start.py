@@ -17,6 +17,7 @@ from bot.cogs.verify_start import (
 from bot.config import ALLOWED_GUILD_ID, Settings
 from bot.database.models import GuildConfig
 from bot.main import Moonys
+from bot.ui.verify_start_v2 import build_static_v2_notice
 from bot.utils.discord_io import Problem
 from bot.utils.i18n import t
 
@@ -590,13 +591,19 @@ class VerifyGateTests(unittest.IsolatedAsyncioTestCase):
             ):
                 await verify_cog._handle_start_confirm(confirm_inter, view)
 
-            # Assertions
+            # Assertions: channel locks and role strip
             normal_channel.set_permissions.assert_awaited()
             victim.remove_roles.assert_awaited_once_with(
                 member_role,
                 reason="Moonys BOT • Gỡ role Member cũ để yêu cầu xác minh qua cổng",
             )
             exempt_owner.remove_roles.assert_not_awaited()
+
+            # Assertions: final edit uses LayoutView, NO content=
+            confirm_inter.edit_original_response.assert_awaited_once()
+            edit_kwargs = confirm_inter.edit_original_response.call_args.kwargs
+            self.assertNotIn("content", edit_kwargs)
+            self.assertIsInstance(edit_kwargs["view"], discord.ui.LayoutView)
 
             cfg_saved = await self.bot.db.config(guild.id)
             self.assertTrue(cfg_saved.verify_initialized)
@@ -690,7 +697,42 @@ class VerifyGateTests(unittest.IsolatedAsyncioTestCase):
             reset_inter.edit_original_response = AsyncMock()
 
             await verify_cog._handle_whitelist_reset(reset_inter)
+            reset_inter.edit_original_response.assert_awaited_once()
+            reset_kwargs = reset_inter.edit_original_response.call_args.kwargs
+            self.assertNotIn("content", reset_kwargs)
+            self.assertIsInstance(reset_kwargs["view"], discord.ui.LayoutView)
             cfg_after_reset = await self.bot.db.config(guild.id)
             self.assertFalse(cfg_after_reset.verify_initialized)
             self.assertIsNone(cfg_after_reset.verify_message_id)
+
+    def test_build_static_v2_notice_returns_layout_view(self) -> None:
+        """``build_static_v2_notice`` returns a non-interactive ``LayoutView``."""
+        notice = build_static_v2_notice("Thông báo mẫu")
+        self.assertIsInstance(notice, discord.ui.LayoutView)
+        texts = [
+            item.content
+            for item in notice.walk_children()
+            if isinstance(item, discord.ui.TextDisplay)
+        ]
+        self.assertTrue(any("Thông báo mẫu" in txt for txt in texts))
+
+    async def test_on_cancel_click_uses_layout_view(self) -> None:
+        """``on_cancel_click`` edits with ``view=LayoutView`` and NO ``content=``."""
+        from bot.ui.verify_start_v2 import VerifyStartSetupView
+
+        guild = self.guild
+        view = VerifyStartSetupView(
+            self.bot, 99, guild, lang="vi", timeout=300.0
+        )
+
+        inter = MagicMock(spec=discord.Interaction)
+        inter.response.is_done.return_value = False
+        inter.response.edit_message = AsyncMock()
+
+        await view.on_cancel_click(inter)
+
+        inter.response.edit_message.assert_awaited_once()
+        kwargs = inter.response.edit_message.call_args.kwargs
+        self.assertNotIn("content", kwargs)
+        self.assertIsInstance(kwargs["view"], discord.ui.LayoutView)
 

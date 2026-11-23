@@ -18,6 +18,23 @@ if TYPE_CHECKING:
     from bot.main import Moonys
 
 
+def build_static_v2_notice(
+    text: str, accent_color: int = int(V2Palette.SUCCESS)
+) -> discord.ui.LayoutView:
+    """Return a non-interactive ``LayoutView`` wrapping *text* in a ``Container``.
+
+    Use this instead of ``content=`` when editing messages originally sent with
+    ``IS_COMPONENTS_V2`` flag — Discord rejects ``content=`` on such messages.
+    """
+    view = discord.ui.LayoutView(timeout=None)
+    container: discord.ui.Container[Any] = discord.ui.Container(
+        accent_color=accent_color,
+    )
+    container.add_item(discord.ui.TextDisplay(text))
+    view.add_item(container)
+    return view
+
+
 def build_verify_gate_view(guild: discord.Guild, *, lang: str = "vi") -> BaseV2LayoutView:
     from bot.cogs.verify_start import VerifyGateButton
 
@@ -219,10 +236,11 @@ class VerifyStartSetupView(BaseV2LayoutView):
     async def on_cancel_click(self, interaction: discord.Interaction) -> None:
         self.stop()
         msg = f"❌ {t(self.lang, 'verify.confirm_cancel')}"
+        notice = build_static_v2_notice(msg, accent_color=int(V2Palette.DANGER))
         if interaction.response.is_done():
-            await interaction.edit_original_response(content=msg, view=None)
+            await interaction.edit_original_response(view=notice)
         else:
-            await interaction.response.edit_message(content=msg, view=None)
+            await interaction.response.edit_message(view=notice)
 
     async def on_confirm_click(self, interaction: discord.Interaction) -> None:
         if self.selected_role is None:
