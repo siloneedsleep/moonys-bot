@@ -11,6 +11,13 @@ from discord import app_commands
 from discord.ext import commands
 
 from bot.database.models import LockdownSnapshot, UserAFKData
+from bot.ui.v2_factory import (
+    ComponentV2Factory,
+    V2Palette,
+    guild_banner_url,
+    guild_icon_url,
+    user_avatar_url,
+)
 from bot.utils.checks import (
     MoonCog,
     guild_of,
@@ -19,7 +26,7 @@ from bot.utils.checks import (
     member_of,
     require_guild_owner,
 )
-from bot.utils.discord_io import Problem, acknowledge, api, respond
+from bot.utils.discord_io import Problem, acknowledge, respond
 from bot.utils.embed_factory import EmbedFactory, Tone
 from bot.utils.guild_guard import is_allowed_guild
 from bot.utils.i18n import guild_lang, t
@@ -393,21 +400,6 @@ class Utility(MoonCog):
         config = await self.bot.db.config(guild.id)
         lang = await guild_lang(self.bot, guild.id)
 
-        embed = EmbedFactory.build(
-            t(lang, "serverinfo.title"),
-            "",
-            Tone.BRAND,
-            lang=lang,
-        )
-        embed.set_author(
-            name=guild.name,
-            icon_url=guild.icon.url if guild.icon else None,
-        )
-        if guild.icon:
-            embed.set_thumbnail(url=guild.icon.url)
-        if guild.banner:
-            embed.set_image(url=guild.banner.url)
-
         owner_member = guild.owner or (
             guild.get_member(guild.owner_id) if guild.owner_id else None
         )
@@ -465,71 +457,74 @@ class Utility(MoonCog):
         )
         punish_label = t(lang, f"setup.punishment.{config.anti_nuke_punishment}")
 
-        embed.add_field(
-            name=t(lang, "serverinfo.field.owner"),
-            value=owner_value,
-            inline=True,
+        general_section = "\n".join(
+            [
+                f"**{t(lang, 'serverinfo.field.owner')}:** {owner_value}",
+                f"**{t(lang, 'serverinfo.field.created')}:** <t:{created_ts}:D> (<t:{created_ts}:R>)",
+            ]
         )
-        embed.add_field(
-            name=t(lang, "serverinfo.field.id"),
-            value=f"`{guild.id}`",
-            inline=True,
+        channels_value = t(
+            lang,
+            "serverinfo.channels_value",
+            text=text_count,
+            voice=voice_count,
+            categories=category_count,
+            forums=forum_count,
         )
-        embed.add_field(
-            name=t(lang, "serverinfo.field.created"),
-            value=f"<t:{created_ts}:D>\n(<t:{created_ts}:R>)",
-            inline=True,
+        community_section = "\n".join(
+            [
+                f"**{t(lang, 'serverinfo.field.members', total=total_members)}**",
+                " • ".join(member_lines),
+                "",
+                f"**{t(lang, 'serverinfo.field.channels', total=total_channels)}**",
+                channels_value,
+            ]
         )
-        embed.add_field(
-            name=t(lang, "serverinfo.field.members", total=total_members),
-            value="\n".join(member_lines),
-            inline=True,
+        assets_value = t(
+            lang,
+            "serverinfo.assets_value",
+            roles=role_count,
+            emojis=emoji_count,
+            stickers=sticker_count,
         )
-        embed.add_field(
-            name=t(lang, "serverinfo.field.channels", total=total_channels),
-            value=t(
+        boost_value = t(
+            lang, "serverinfo.boost_value", tier=boost_tier, count=boost_count
+        )
+        security_value = t(
+            lang,
+            "serverinfo.security_value",
+            verification=ver_label,
+            panic=panic_label,
+            punishment=punish_label,
+            nuke=t(
                 lang,
-                "serverinfo.channels_value",
-                text=text_count,
-                voice=voice_count,
-                categories=category_count,
-                forums=forum_count,
+                "serverinfo.state_on"
+                if config.anti_nuke_enabled
+                else "serverinfo.state_off",
             ),
-            inline=True,
         )
-        embed.add_field(
-            name=t(lang, "serverinfo.field.assets"),
-            value=t(
-                lang,
-                "serverinfo.assets_value",
-                roles=role_count,
-                emojis=emoji_count,
-                stickers=sticker_count,
-            ),
-            inline=True,
+        meta_section = "\n".join(
+            [
+                f"**{t(lang, 'serverinfo.field.assets')}:** {assets_value}",
+                f"**{t(lang, 'serverinfo.field.boost')}:** {boost_value}",
+                "",
+                f"**{t(lang, 'serverinfo.field.security')}**",
+                security_value,
+            ]
         )
-        embed.add_field(
-            name=t(lang, "serverinfo.field.boost"),
-            value=t(lang, "serverinfo.boost_value", tier=boost_tier, count=boost_count),
-            inline=True,
+
+        card = ComponentV2Factory.build_card(
+            title=t(lang, "serverinfo.title"),
+            subtitle=f"**{guild.name}** • {t(lang, 'serverinfo.field.id')}: `{guild.id}`",
+            sections=[general_section, community_section, meta_section],
+            thumbnail_url=guild_icon_url(guild) or user_avatar_url(self.bot.user),
+            banner_url=guild_banner_url(guild),
+            accent_color=V2Palette.BRAND,
+            footer_text=t(lang, "serverinfo.footer", user=ctx.author.display_name),
+            brand=guild.name,
+            lang=lang,
         )
-        embed.add_field(
-            name=t(lang, "serverinfo.field.security"),
-            value=t(
-                lang,
-                "serverinfo.security_value",
-                verification=ver_label,
-                panic=panic_label,
-                punishment=punish_label,
-                nuke=t(lang, 'serverinfo.state_on' if config.anti_nuke_enabled else 'serverinfo.state_off'),
-            ),
-            inline=False,
-        )
-        embed.set_footer(
-            text=t(lang, "serverinfo.footer", user=ctx.author.display_name),
-            icon_url=ctx.author.display_avatar.url,
-        )
-        await api("Gửi thông tin máy chủ", ctx.send(embed=embed))
+        await ComponentV2Factory.send_v2(ctx, card, action="Gửi thông tin máy chủ")
 
     @hybrid(name="botnick", aliases=["syncbotnick", "botname"])
     @app_commands.default_permissions(administrator=True)

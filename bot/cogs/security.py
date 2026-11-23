@@ -16,7 +16,8 @@ from bot.config import ALLOWED_GUILD_ID
 from bot.database.models import GuildConfig, LockdownSnapshot
 from bot.services.lockdown import Channel, Lockdown
 from bot.ui.security_panel_v2 import SecurityPanelView
-from bot.ui.views import IncidentButton, incident_view
+from bot.ui.v2_factory import ComponentV2Factory, V2Palette, guild_icon_url
+from bot.ui.views import IncidentButton, incident_v2_view
 from bot.utils.checks import (
     MoonCog,
     guild_of,
@@ -25,7 +26,7 @@ from bot.utils.checks import (
     require_guild_owner,
 )
 from bot.utils.discord_io import Problem, acknowledge, attempt, log_event, respond
-from bot.utils.embed_factory import EmbedFactory, Tone
+from bot.utils.embed_factory import Tone
 from bot.utils.i18n import t
 from bot.utils.security_helpers import (
     DANGEROUS_PERMISSIONS,
@@ -89,26 +90,29 @@ class Security(MoonCog):
         incident: int = 0,
     ) -> None:
         lang = config.language
-        embed = EmbedFactory.build(title, body, Tone.DANGER, lang=lang)
-        view = (
-            incident_view(guild.id, 0, incident, "unlock", "logs", lang=lang)
-            if incident
-            else None
+        actions: tuple[str, ...] = ("unlock", "logs") if incident else ()
+        alert_view = incident_v2_view(
+            title,
+            body,
+            guild.id,
+            0,
+            incident,
+            *actions,
+            emoji="🚨",
+            thumbnail_url=guild_icon_url(guild),
+            accent_color=V2Palette.DANGER,
+            brand=guild.name,
+            lang=lang,
         )
         channel = guild.get_channel(config.alerts)
         if isinstance(channel, discord.TextChannel) and (
-            channel.id != config.logs or view is not None
+            channel.id != config.logs or bool(actions)
         ):
-            if view is None:
-                await attempt("Gửi cảnh báo bảo mật", channel.send(embed=embed))
-            else:
-                await attempt(
-                    "Gửi cảnh báo bảo mật", channel.send(embed=embed, view=view)
-                )
+            await attempt("Gửi cảnh báo bảo mật", channel.send(view=alert_view))
         if (
             not isinstance(channel, discord.TextChannel)
             or channel.id != config.logs
-            or view is None
+            or not actions
         ):
             await log_event(guild, config.logs, title, body, Tone.DANGER, lang=lang)
         if owner:
@@ -119,12 +123,32 @@ class Security(MoonCog):
                 except (discord.HTTPException, discord.RateLimited):
                     pass
             if recipient is not None:
-                if view is None:
-                    await attempt("Báo chủ máy chủ", recipient.send(embed=embed))
-                else:
-                    await attempt(
-                        "Báo chủ máy chủ", recipient.send(embed=embed, view=view)
+                dm_view = (
+                    incident_v2_view(
+                        title,
+                        body,
+                        guild.id,
+                        0,
+                        incident,
+                        *actions,
+                        emoji="🚨",
+                        thumbnail_url=guild_icon_url(guild),
+                        accent_color=V2Palette.DANGER,
+                        brand=guild.name,
+                        lang=lang,
                     )
+                    if actions
+                    else ComponentV2Factory.build_card(
+                        title=title,
+                        emoji="🚨",
+                        sections=[body],
+                        thumbnail_url=guild_icon_url(guild),
+                        accent_color=V2Palette.DANGER,
+                        brand=guild.name,
+                        lang=lang,
+                    )
+                )
+                await attempt("Báo chủ máy chủ", recipient.send(view=dm_view))
 
     @is_guild_owner()
     @hybrid(name="antiraid")

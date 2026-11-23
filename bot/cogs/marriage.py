@@ -7,11 +7,17 @@ from discord import app_commands
 from discord.ext import commands
 
 from bot.database.models import UserEconomy
-from bot.ui.views import ChoiceView, Result
+from bot.ui.marriage_v2 import (
+    DivorceV2View,
+    HomeV2View,
+    ProposalV2View,
+    build_couple_bank_v2_card,
+    load_couple_for_user,
+)
+from bot.ui.v2_factory import ComponentV2Factory
 from bot.utils.checks import MoonCog, guild_of, hybrid
-from bot.utils.discord_io import Problem, respond
-from bot.utils.embed_factory import Tone
-from bot.utils.i18n import guild_lang, t
+from bot.utils.discord_io import Problem
+from bot.utils.i18n import guild_lang
 
 if TYPE_CHECKING:
     from bot.main import Moonys
@@ -30,52 +36,12 @@ class Marriage(MoonCog):
         partner = await self.bot.db.get(UserEconomy, guild.id, member.id)
         if wallet.couple or partner.couple or not wallet.inventory.get("ring", 0):
             raise Problem.from_key("marriage.err.single_and_ring")
-
-        async def decide(interaction: discord.Interaction, decision: str) -> Result:
-            current_lang = await guild_lang(self.bot, guild.id)
-            if decision == "decline":
-                return (
-                    t(current_lang, "marriage.declined_title"),
-                    t(current_lang, "marriage.declined_body", member=member.mention),
-                    Tone.LOVE,
-                )
-            if guild.get_member(ctx.author.id) is None:
-                raise Problem.from_key("marriage.err.proposer_left")
-            if interaction.message is None:
-                raise Problem.from_key("marriage.err.proposal_missing")
-            couple = await self.bot.ledger.marry(
-                guild.id, ctx.author.id, member.id, interaction.message.id
-            )
-            return (
-                t(current_lang, "marriage.cert_title"),
-                t(
-                    current_lang,
-                    "marriage.cert_body",
-                    author=ctx.author.mention,
-                    member=member.mention,
-                    married_at=couple.married_at,
-                    cert_id=couple.id,
-                ),
-                Tone.LOVE,
-            )
-
-        choices = [
-            (t(lang, "marriage.btn_accept"), "accept", discord.ButtonStyle.success),
-            (t(lang, "marriage.btn_decline"), "decline", discord.ButtonStyle.secondary),
-        ]
-        view = ChoiceView(self.bot, member.id, "MARRIAGE", choices, decide)
-        await respond(
+        view = ProposalV2View(self.bot, guild, ctx.author, member, lang=lang)
+        await ComponentV2Factory.send_v2(
             ctx,
-            t(lang, "marriage.proposal_title"),
-            t(
-                lang,
-                "marriage.proposal_body",
-                member=member.mention,
-                author=ctx.author.mention,
-            ),
-            Tone.LOVE,
-            view=view,
-            lang=lang,
+            view,
+            allowed_mentions=discord.AllowedMentions(users=True),
+            action="Gửi lời cầu hôn",
         )
 
     @hybrid("MARRIAGE", aliases=["lv", "yeu"])
@@ -103,9 +69,24 @@ class Marriage(MoonCog):
         norm_action = action.strip().lower()
         if norm_action not in ("deposit", "withdraw"):
             raise Problem.from_key("marriage.err.unknown_op")
-        await self.house(ctx, norm_action, amount)
+        guild = guild_of(ctx)
+        lang = await guild_lang(self.bot, guild.id)
+        detail = await self.bot.ledger.household(
+            guild.id, ctx.author.id, norm_action, amount
+        )
+        card = build_couple_bank_v2_card(
+            guild,
+            ctx.author,
+            "deposit" if norm_action == "deposit" else "withdraw",
+            amount,
+            detail,
+            lang=lang,
+        )
+        await ComponentV2Factory.send_v2(
+            ctx, card, action="Gửi biên lai ngân hàng chung"
+        )
 
-    @hybrid("MARRIAGE", aliases=["nha"])
+    @hybrid("MARRIAGE", aliases=["nha", "marriage"])
     @app_commands.choices(
         action=[
             app_commands.Choice(name="🏠 Xem thông tin nhà (view)", value="view"),
@@ -125,12 +106,21 @@ class Marriage(MoonCog):
     async def house(self, ctx: commands.Context, action: str, amount: int = 0) -> None:
         guild = guild_of(ctx)
         lang = await guild_lang(self.bot, guild.id)
-        result = await self.bot.ledger.household(
-            guild.id, ctx.author.id, action, amount
+        notice: str | None = None
+        if action != "view":
+            notice = await self.bot.ledger.household(
+                guild.id, ctx.author.id, action, amount
+            )
+        couple = await load_couple_for_user(self.bot, guild.id, ctx.author.id)
+        view = HomeV2View(
+            self.bot,
+            guild,
+            ctx.author,
+            couple,
+            notice=notice,
+            lang=lang,
         )
-        await respond(
-            ctx, t(lang, "marriage.household_title"), result, Tone.LOVE, lang=lang
-        )
+        await ComponentV2Factory.send_v2(ctx, view, action="Gửi thẻ tổ ấm cặp đôi")
 
     @hybrid("MARRIAGE")
     async def divorce(self, ctx: commands.Context) -> None:
@@ -140,41 +130,9 @@ class Marriage(MoonCog):
         wallet = await self.bot.db.get(UserEconomy, guild.id, ctx.author.id)
         if not wallet.couple:
             raise Problem.from_key("marriage.err.single")
-
-        async def decide(interaction: discord.Interaction, value: str) -> Result:
-            current_lang = await guild_lang(self.bot, guild.id)
-            if value == "cancel":
-                return (
-                    t(current_lang, "marriage.divorce_cancelled_title"),
-                    t(current_lang, "marriage.divorce_cancelled_body"),
-                    Tone.LOVE,
-                )
-            result = await self.bot.ledger.household(
-                guild.id, ctx.author.id, "divorce", expected=wallet.couple
-            )
-            return t(current_lang, "marriage.divorce_settled_title"), result, Tone.WARN
-
-        choices = [
-            (
-                t(lang, "marriage.btn_divorce_confirm"),
-                "confirm",
-                discord.ButtonStyle.danger,
-            ),
-            (
-                t(lang, "marriage.btn_divorce_cancel"),
-                "cancel",
-                discord.ButtonStyle.secondary,
-            ),
-        ]
-        view = ChoiceView(self.bot, ctx.author.id, "MARRIAGE", choices, decide)
-        await respond(
-            ctx,
-            t(lang, "marriage.divorce_review_title"),
-            t(lang, "marriage.divorce_review_body"),
-            Tone.WARN,
-            view=view,
-            lang=lang,
-        )
+        couple = await load_couple_for_user(self.bot, guild.id, ctx.author.id)
+        view = DivorceV2View(self.bot, guild, ctx.author, couple, lang=lang)
+        await ComponentV2Factory.send_v2(ctx, view, action="Gửi thẻ xác nhận ly hôn")
 
 
 async def setup(bot: Moonys) -> None:

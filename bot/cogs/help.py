@@ -9,7 +9,13 @@ from discord import app_commands
 from discord.ext import commands
 
 from bot.database.models import GuildConfig
-from bot.ui.views import HelpOption, HelpView
+from bot.ui.v2_factory import (
+    BaseV2LayoutView,
+    ComponentV2Factory,
+    V2Palette,
+    palette_for_tone,
+)
+from bot.ui.views import HelpOption, HelpPage, HelpView
 from bot.utils.checks import (
     MoonCog,
     accessible,
@@ -21,7 +27,7 @@ from bot.utils.checks import (
     member_of,
 )
 from bot.utils.discord_io import api, respond
-from bot.utils.embed_factory import EmbedFactory, Tone
+from bot.utils.embed_factory import Tone
 from bot.utils.i18n import DEFAULT_LANGUAGE, guild_lang, load_locale, next_lang, t
 
 if TYPE_CHECKING:
@@ -522,6 +528,17 @@ class Help(MoonCog):
             ),
         ]
 
+    def _bot_avatar_url(self) -> str | None:
+        return self.bot.user.display_avatar.url if self.bot.user is not None else None
+
+    @staticmethod
+    def _category_accent(spec: CategorySpec) -> int:
+        if spec.key == "economy":
+            return int(V2Palette.GOLD)
+        if spec.key == "marriage":
+            return int(V2Palette.LOVE)
+        return palette_for_tone(spec.tone)
+
     def _render_overview(
         self,
         categories: list[CategorySpec],
@@ -529,10 +546,9 @@ class Help(MoonCog):
         lang: str,
         *,
         is_guild_owner_user: bool,
-    ) -> discord.Embed:
+    ) -> HelpPage:
         prefix = self.bot.settings.prefix
-        lines = [
-            t(lang, "help.overview_total", count=len(visible)),
+        intro_lines = [
             t(lang, "help.overview_prefix", prefix=prefix),
             t(
                 lang,
@@ -546,9 +562,9 @@ class Help(MoonCog):
             t(lang, "help.overview_qs_lookup", prefix=prefix),
         ]
         if is_guild_owner_user:
-            lines.append(t(lang, "help.overview_qs_owner"))
-        lines.append("")
-        lines.append(t(lang, "help.overview_categories_header"))
+            intro_lines.append(t(lang, "help.overview_qs_owner"))
+
+        category_lines = [t(lang, "help.overview_categories_header")]
         for spec in categories:
             cmds = [info for info in visible.values() if info.cog_name in spec.cogs]
             count_text = (
@@ -556,9 +572,15 @@ class Help(MoonCog):
                 if cmds
                 else t(lang, "help.passive_protection")
             )
-            lines.append(f"• **{spec.label(lang)}** — {count_text}")
-        return EmbedFactory.build(
-            t(lang, "help.title"), "\n".join(lines), Tone.BRAND, lang=lang
+            category_lines.append(f"▸ **{spec.label(lang)}** — `{count_text}`")
+
+        return HelpPage(
+            title=t(lang, "help.title"),
+            subtitle=f"📌 {t(lang, 'help.overview_total', count=len(visible))}",
+            sections=["\n".join(intro_lines), "\n".join(category_lines)],
+            accent_color=int(V2Palette.BRAND),
+            thumbnail_url=self._bot_avatar_url(),
+            footer_text=t(lang, "help.category_footer", prefix=prefix),
         )
 
     def _render_category(
@@ -566,7 +588,7 @@ class Help(MoonCog):
         spec: CategorySpec,
         visible: dict[str, CommandInfo],
         lang: str,
-    ) -> discord.Embed:
+    ) -> HelpPage:
         prefix = self.bot.settings.prefix
         cmds = sorted(
             (info for info in visible.values() if info.cog_name in spec.cogs),
@@ -577,17 +599,23 @@ class Help(MoonCog):
             for info in cmds:
                 syntax = format_syntax(info, prefix, lang=lang)
                 badge = f" `{info.badge}`" if info.badge else ""
-                lines.append(f"{syntax}{badge}\n↳ {_localized_description(info, lang)}")
+                lines.append(f"▸ {syntax}{badge}\n• {_localized_description(info, lang)}")
+        sections: list[str] = []
+        if lines:
+            sections.append("\n".join(lines))
         passive = spec.passive_note(lang)
         if passive:
-            if lines:
-                lines.append("")
-            lines.append(passive)
-        if not lines:
-            lines.append(t(lang, "help.category_empty"))
-        lines.append("\n" + t(lang, "help.category_footer", prefix=prefix))
-        return EmbedFactory.build(
-            spec.label(lang), "\n".join(lines), spec.tone, lang=lang
+            sections.append(passive)
+        if not sections:
+            sections.append(t(lang, "help.category_empty"))
+
+        return HelpPage(
+            title=spec.label(lang),
+            subtitle=f"📌 {t(lang, 'help.count_commands', count=len(cmds))}",
+            sections=sections,
+            accent_color=self._category_accent(spec),
+            thumbnail_url=self._bot_avatar_url(),
+            footer_text=t(lang, "help.category_footer", prefix=prefix),
         )
 
     async def _render_command_detail(
@@ -596,13 +624,13 @@ class Help(MoonCog):
         member: discord.Member,
         channel: Any,
         config: GuildConfig,
-    ) -> discord.Embed:
+    ) -> BaseV2LayoutView:
         lang = config.language
         prefix = self.bot.settings.prefix
         cmd_ref = f"/{info.name}" if info.has_slash else f"{prefix}{info.name}"
         base_title = t(lang, "help.detail_title", cmd=cmd_ref)
         title = f"{base_title} {info.badge}" if info.badge else base_title
-        lines = [
+        primary_lines = [
             t(lang, "help.detail_desc", desc=_localized_description(info, lang)),
             t(
                 lang,
@@ -616,7 +644,7 @@ class Help(MoonCog):
                 for token in (f"`m{alias}`", f"`{prefix}{alias}`"):
                     if token not in alias_tokens:
                         alias_tokens.append(token)
-            lines.append(
+            primary_lines.append(
                 t(lang, "help.detail_aliases", aliases=", ".join(alias_tokens))
             )
 
@@ -636,16 +664,22 @@ class Help(MoonCog):
                 kind = " | ".join(param.choices) if param.choices else type_label
                 extra = f" — {param.description}" if param.description else ""
                 param_lines.append(f"• `{param.name}` (`{kind}`, {req}){extra}")
-            lines.append(t(lang, "help.detail_params_header") + "\n".join(param_lines))
+            param_section = t(lang, "help.detail_params_header").lstrip("\n") + "\n".join(
+                param_lines
+            )
         else:
-            lines.append(t(lang, "help.detail_params_none"))
+            param_section = t(lang, "help.detail_params_none")
 
         restriction_text = await _channel_restriction_status(
             self.bot, info, member, channel, config
         )
-        lines.extend(
+        meta_section = "\n".join(
             [
-                t(lang, "help.detail_cooldown", cooldown=_format_cooldown(info, lang)),
+                t(
+                    lang,
+                    "help.detail_cooldown",
+                    cooldown=_format_cooldown(info, lang),
+                ).lstrip("\n"),
                 t(lang, "help.detail_restriction", status=restriction_text),
                 t(
                     lang,
@@ -654,7 +688,15 @@ class Help(MoonCog):
                 ),
             ]
         )
-        return EmbedFactory.build(title, "\n".join(lines), Tone.BRAND, lang=lang)
+        return ComponentV2Factory.build_card(
+            title=title,
+            emoji="📘",
+            sections=["\n".join(primary_lines), param_section, meta_section],
+            thumbnail_url=self._bot_avatar_url(),
+            accent_color=V2Palette.BRAND,
+            footer_text=t(lang, "help.category_footer", prefix=prefix),
+            lang=lang,
+        )
 
     @hybrid(name="help", aliases=["h", "trogiup", "lenh"])
     @app_commands.describe(command_name="Tên lệnh cần tra cứu chi tiết (tùy chọn)")
@@ -725,10 +767,10 @@ class Help(MoonCog):
                 )
                 return
 
-            embed = await self._render_command_detail(
+            detail_view = await self._render_command_detail(
                 found, member, ctx.channel, config
             )
-            await api("Gửi trợ giúp lệnh", ctx.send(embed=embed))
+            await api("Gửi trợ giúp lệnh", ctx.send(view=detail_view))
             return
 
         visible = await self._visible_commands(member)
@@ -740,7 +782,7 @@ class Help(MoonCog):
 
         async def render_page(
             key: str, *, active_lang: str | None = None
-        ) -> discord.Embed:
+        ) -> HelpPage:
             current_lang = active_lang or await guild_lang(self.bot, guild.id)
             current_visible = await self._visible_commands(member)
             if key == "overview" or key not in spec_map:
@@ -754,15 +796,15 @@ class Help(MoonCog):
 
         async def toggle_language(
             interaction: discord.Interaction, current_key: str
-        ) -> tuple[str, list[HelpOption], discord.Embed]:
+        ) -> tuple[str, list[HelpOption], HelpPage]:
             current_cfg = await self.bot.db.config(guild.id)
             updated_lang = next_lang(current_cfg.language)
             await self.bot.db.configure(guild.id, language=updated_lang)
             new_options = self._build_options(categories, updated_lang)
-            new_embed = await render_page(current_key, active_lang=updated_lang)
-            return updated_lang, new_options, new_embed
+            new_page = await render_page(current_key, active_lang=updated_lang)
+            return updated_lang, new_options, new_page
 
-        embed = self._render_overview(
+        initial_page = self._render_overview(
             categories, visible, lang, is_guild_owner_user=is_owner_server
         )
         view = HelpView(
@@ -770,11 +812,12 @@ class Help(MoonCog):
             options,
             render_page,
             initial="overview",
+            initial_page=initial_page,
             timeout=60.0,
             lang=lang,
             toggle_language=toggle_language,
         )
-        message = await api("Gửi menu trợ giúp", ctx.send(embed=embed, view=view))
+        message = await api("Gửi menu trợ giúp", ctx.send(view=view))
         view.message = message
 
     @help_command.autocomplete("command_name")

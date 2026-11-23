@@ -169,6 +169,7 @@ class Birthday(MoonCog):
                             cfg,
                             age=age,
                             lang=config.language,
+                            bot=self.bot,
                         )
                         await attempt(
                             "Gửi thông báo chúc mừng sinh nhật",

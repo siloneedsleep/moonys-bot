@@ -8,6 +8,7 @@ import discord
 from bot.cogs.giveaway import parse_hex_color, validate_hex_color, validate_image_url
 from bot.database.models import BirthdayConfig, GuildConfig
 from bot.services.ledger import MAX_ADMIN_AMOUNT
+from bot.ui.v2_factory import ComponentV2Factory, V2Palette
 from bot.ui.views import MoonModal
 from bot.utils.birthday_helper import (
     build_birthday_celebration_payload,
@@ -18,7 +19,7 @@ from bot.utils.birthday_helper import (
 )
 from bot.utils.checks import require_guild_owner
 from bot.utils.discord_io import Problem, api, attempt, failure
-from bot.utils.embed_factory import Tone
+from bot.utils.emoji_helper import resolve_emoji_shortcodes
 from bot.utils.i18n import DEFAULT_LANGUAGE, t
 
 if TYPE_CHECKING:
@@ -87,6 +88,7 @@ def render_birthday_preview(
     *,
     sample_member: discord.Member | None,
     lang: str = DEFAULT_LANGUAGE,
+    bot: discord.Client | None = None,
 ) -> str:
     if sample_member is not None:
         outside = render_birthday_text(
@@ -96,6 +98,7 @@ def render_birthday_preview(
             age=20,
             reward_mooncoin=cfg.reward_mooncoin,
             lang=lang,
+            bot=bot,
         )
         title = render_birthday_text(
             cfg.embed_title,
@@ -104,6 +107,7 @@ def render_birthday_preview(
             age=20,
             reward_mooncoin=cfg.reward_mooncoin,
             lang=lang,
+            bot=bot,
         )
         desc = render_birthday_text(
             cfg.embed_description,
@@ -112,11 +116,12 @@ def render_birthday_preview(
             age=20,
             reward_mooncoin=cfg.reward_mooncoin,
             lang=lang,
+            bot=bot,
         )
     else:
-        outside = cfg.outside_text
-        title = cfg.embed_title
-        desc = cfg.embed_description
+        outside = resolve_emoji_shortcodes(cfg.outside_text, guild, bot=bot)
+        title = resolve_emoji_shortcodes(cfg.embed_title, guild, bot=bot)
+        desc = resolve_emoji_shortcodes(cfg.embed_description, guild, bot=bot)
     if cfg.ping_everyone and "@everyone" not in outside:
         outside = f"@everyone {outside}".strip()
     banner_text = (
@@ -376,13 +381,13 @@ class BirthdayConfigView(discord.ui.LayoutView):
 
         cfg = config.birthday
         sample = guild.get_member(owner_id)
-        accent = parse_hex_color(cfg.embed_color, fallback=Tone.LOVE.value).value
+        accent = parse_hex_color(cfg.embed_color, fallback=V2Palette.LOVE).value
 
         overview_text = render_birthday_overview(
             guild, cfg, lang=self.lang, notice=notice
         )
         preview_text = render_birthday_preview(
-            guild, cfg, sample_member=sample, lang=self.lang
+            guild, cfg, sample_member=sample, lang=self.lang, bot=self.bot
         )
         self.full_text = f"{overview_text}\n{preview_text}"
 
@@ -414,9 +419,9 @@ class BirthdayConfigView(discord.ui.LayoutView):
         self.add_item(
             discord.ui.Container(
                 discord.ui.TextDisplay(overview_text),
-                discord.ui.Separator(),
+                ComponentV2Factory.separator(),
                 discord.ui.TextDisplay(preview_text),
-                discord.ui.Separator(),
+                ComponentV2Factory.separator(),
                 discord.ui.ActionRow(self.channel_select),
                 discord.ui.ActionRow(self.role_select),
                 discord.ui.ActionRow(
@@ -425,6 +430,7 @@ class BirthdayConfigView(discord.ui.LayoutView):
                     self.message_button,
                     self.test_button,
                 ),
+                ComponentV2Factory.footer(brand=guild.name),
                 accent_color=accent,
             )
         )
@@ -569,7 +575,7 @@ class BirthdayConfigView(discord.ui.LayoutView):
                 )
                 age = local_now.year - existing.year
             content, embed, allowed = build_birthday_celebration_payload(
-                self.guild, member, bd, age=age, lang=lang
+                self.guild, member, bd, age=age, lang=lang, bot=self.bot
             )
             sent = await api(
                 "Gửi thử thông báo sinh nhật",

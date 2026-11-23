@@ -23,6 +23,12 @@ from bot.database.models import (
     built_in_giveaway_presets,
 )
 from bot.services.ledger import MAX_AMOUNT, charge
+from bot.ui.v2_factory import (
+    ComponentV2Factory,
+    V2Palette,
+    guild_icon_url,
+    sanitize_url,
+)
 from bot.ui.views import (
     GiveawayEntrantsView,
     MoonModal,
@@ -48,6 +54,7 @@ from bot.utils.discord_io import (
     respond,
 )
 from bot.utils.embed_factory import EmbedFactory, Tone
+from bot.utils.emoji_helper import resolve_emoji_shortcodes, resolve_single_emoji
 from bot.utils.i18n import DEFAULT_LANGUAGE, guild_lang, t
 from bot.utils.time_parser import parse_duration
 
@@ -55,7 +62,7 @@ if TYPE_CHECKING:
     from bot.main import Moonys
 
 log = logging.getLogger(__name__)
-CUSTOM_EMOJI_RE = re.compile(r"^<a?:[A-Za-z0-9_]{2,32}:[0-9]{15,25}>$")
+CUSTOM_EMOJI_RE = re.compile(r"^<a?:[A-Za-z0-9_]{2,32}:\d+>$")
 HEX_COLOR_RE = re.compile(r"^#?([0-9a-fA-F]{6})$")
 PRESET_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,23}$")
 MAX_WINNERS = 50
@@ -81,10 +88,16 @@ def validate_image_url(url: str | None) -> str | None:
     return cleaned
 
 
-def validate_emoji(raw: str | None, default: str) -> str:
-    cleaned = (raw or "").strip()
-    if not cleaned:
+def validate_emoji(
+    raw: str | None,
+    default: str,
+    *,
+    guild: discord.Guild | None = None,
+    bot: discord.Client | None = None,
+) -> str:
+    if not (raw or "").strip():
         return default
+    cleaned = resolve_single_emoji(raw, guild, bot=bot) or ""
     if CUSTOM_EMOJI_RE.fullmatch(cleaned):
         return cleaned
     if (
@@ -96,8 +109,13 @@ def validate_emoji(raw: str | None, default: str) -> str:
     raise Problem.from_key("giveaway.err.emoji")
 
 
-def validate_optional_emoji(raw: str | None) -> str | None:
-    cleaned = (raw or "").strip()
+def validate_optional_emoji(
+    raw: str | None,
+    *,
+    guild: discord.Guild | None = None,
+    bot: discord.Client | None = None,
+) -> str | None:
+    cleaned = resolve_single_emoji(raw, guild, bot=bot)
     if not cleaned:
         return None
     if parse_button_emoji(cleaned) is None:
@@ -219,15 +237,23 @@ def default_giveaway_template(lang: str = DEFAULT_LANGUAGE) -> GiveawayTemplateC
 
 
 def _legacy_default_template(
-    config: GuildConfig | None, lang: str = DEFAULT_LANGUAGE
+    config: GuildConfig | None,
+    lang: str = DEFAULT_LANGUAGE,
+    *,
+    guild: discord.Guild | None = None,
+    bot: discord.Client | None = None,
 ) -> GiveawayTemplateConfig:
     if config is not None and config.giveaway_template.customized:
         return config.giveaway_template
     base = default_giveaway_template(lang)
     if config is None:
         return base
-    header_emoji = config.giveaway_header_emoji or "🎉"
-    bullet_emoji = config.giveaway_bullet_emoji or "🔹"
+    header_emoji = (
+        resolve_single_emoji(config.giveaway_header_emoji, guild, bot=bot) or "🎉"
+    )
+    bullet_emoji = (
+        resolve_single_emoji(config.giveaway_bullet_emoji, guild, bot=bot) or "🔹"
+    )
     if header_emoji != "🎉":
         base.outside_text_active = t(lang, "giveaway.header.active", emoji=header_emoji)
         base.outside_text_ended = t(lang, "giveaway.header.ended", emoji=header_emoji)
@@ -250,9 +276,11 @@ def resolve_giveaway_preset(
     preset_name: str | None = None,
     *,
     strict: bool = False,
+    guild: discord.Guild | None = None,
+    bot: discord.Client | None = None,
 ) -> tuple[str, GiveawayTemplateConfig]:
     if config is None:
-        return "default", _legacy_default_template(None, lang)
+        return "default", _legacy_default_template(None, lang, guild=guild, bot=bot)
     presets = config.giveaway_presets or built_in_giveaway_presets()
     requested = (preset_name or "").strip().lower()
     if requested:
@@ -265,23 +293,32 @@ def resolve_giveaway_preset(
             requested = config.active_giveaway_preset
         else:
             if requested == "default" and not chosen.customized:
-                return "default", _legacy_default_template(config, lang)
+                return "default", _legacy_default_template(
+                    config, lang, guild=guild, bot=bot
+                )
             return requested, chosen
     active = (config.active_giveaway_preset or "default").strip().lower()
     if active in presets:
         chosen = presets[active]
         if active == "default" and not chosen.customized:
-            return "default", _legacy_default_template(config, lang)
+            return "default", _legacy_default_template(
+                config, lang, guild=guild, bot=bot
+            )
         return active, chosen
-    return "default", _legacy_default_template(config, lang)
+    return "default", _legacy_default_template(config, lang, guild=guild, bot=bot)
 
 
 def effective_template(
     config: GuildConfig | None,
     lang: str = DEFAULT_LANGUAGE,
     preset_name: str | None = None,
+    *,
+    guild: discord.Guild | None = None,
+    bot: discord.Client | None = None,
 ) -> GiveawayTemplateConfig:
-    _, tpl = resolve_giveaway_preset(config, lang, preset_name, strict=False)
+    _, tpl = resolve_giveaway_preset(
+        config, lang, preset_name, strict=False, guild=guild, bot=bot
+    )
     return tpl
 
 
@@ -298,13 +335,16 @@ def render_giveaway_header(
     lang: str = DEFAULT_LANGUAGE,
     *,
     template: GiveawayTemplateConfig | None = None,
+    guild: discord.Guild | None = None,
+    bot: discord.Client | None = None,
 ) -> str:
-    tpl = template or effective_template(config, lang)
-    return (
+    tpl = template or effective_template(config, lang, guild=guild, bot=bot)
+    raw_header = (
         tpl.outside_text_ended
         if giveaway.status != "active"
         else tpl.outside_text_active
     )
+    return resolve_emoji_shortcodes(raw_header, guild, bot=bot)
 
 
 def _unwrap_button(item: discord.ui.Item[Any]) -> discord.ui.Button[Any]:
@@ -319,10 +359,13 @@ def _format_giveaway_detail_lines(
     *,
     config: GuildConfig | None = None,
     template: GiveawayTemplateConfig | None = None,
+    guild: discord.Guild | None = None,
+    bot: discord.Client | None = None,
 ) -> list[str]:
     ended = giveaway.status != "active"
-    tpl = template or effective_template(config, lang)
-    bullet = (config.giveaway_bullet_emoji if config else "") or "🔹"
+    tpl = template or effective_template(config, lang, guild=guild, bot=bot)
+    raw_bullet = config.giveaway_bullet_emoji if config else None
+    bullet = resolve_single_emoji(raw_bullet, guild, bot=bot) or "🔹"
     parsed_entrants = parse_entrants(giveaway.entrants)
     entrants_count = len(parsed_entrants)
     tickets_count = sum(parsed_entrants.values())
@@ -393,7 +436,7 @@ def _format_giveaway_detail_lines(
         lines.append(
             t(lang, "giveaway.card.perks_line", bullet=bullet, items=" • ".join(perks))
         )
-    return lines
+    return [resolve_emoji_shortcodes(line, guild, bot=bot) for line in lines]
 
 
 def _populate_giveaway_container(
@@ -404,15 +447,24 @@ def _populate_giveaway_container(
     guild: discord.Guild | None = None,
     config: GuildConfig | None = None,
     template: GiveawayTemplateConfig | None = None,
+    bot: discord.Client | None = None,
     preview: bool = False,
 ) -> tuple[discord.ui.ActionRow, str | None, str | None]:
     ended = giveaway.status != "active"
-    tpl = template or effective_template(config, lang, giveaway.template_name or None)
-    prize_rendered = (
-        _safe_sub(tpl.prize_template, prize=giveaway.prize).strip()
-        or f"**{giveaway.prize}**"
+    tpl = template or effective_template(
+        config, lang, giveaway.template_name or None, guild=guild, bot=bot
     )
-    custom_title = (tpl.title_ended if ended else tpl.title_active).strip()
+    prize_rendered = resolve_emoji_shortcodes(
+        _safe_sub(tpl.prize_template, prize=giveaway.prize).strip()
+        or f"**{giveaway.prize}**",
+        guild,
+        bot=bot,
+    )
+    custom_title = resolve_emoji_shortcodes(
+        (tpl.title_ended if ended else tpl.title_active).strip(),
+        guild,
+        bot=bot,
+    )
     header_displays: list[discord.ui.TextDisplay[Any]]
     if custom_title:
         header_displays = [
@@ -422,14 +474,11 @@ def _populate_giveaway_container(
     else:
         header_displays = [discord.ui.TextDisplay(f"## {prize_rendered}")]
 
-    guild_icon = (
-        guild.icon.url if (guild is not None and guild.icon is not None) else None
-    )
-    raw_thumb = (
-        giveaway.thumbnail_url or tpl.thumbnail_url or guild_icon or ""
-    ).strip()
+    guild_icon = guild_icon_url(guild)
     thumb_url = (
-        raw_thumb if raw_thumb.lower().startswith(("https://", "http://")) else None
+        sanitize_url(giveaway.thumbnail_url)
+        or sanitize_url(tpl.thumbnail_url)
+        or guild_icon
     )
     if thumb_url:
         box.add_item(
@@ -442,25 +491,23 @@ def _populate_giveaway_container(
         for disp in header_displays:
             box.add_item(disp)
 
-    box.add_item(discord.ui.Separator(spacing=discord.SeparatorSpacing.small))
+    box.add_item(ComponentV2Factory.separator())
     detail_lines = _format_giveaway_detail_lines(
-        giveaway, lang, config=config, template=tpl
+        giveaway, lang, config=config, template=tpl, guild=guild, bot=bot
     )
     box.add_item(discord.ui.TextDisplay("\n".join(detail_lines) or prize_rendered))
 
-    raw_banner = (giveaway.banner_url or tpl.banner_url or "").strip()
-    banner_url = (
-        raw_banner if raw_banner.lower().startswith(("https://", "http://")) else None
-    )
-    if banner_url:
-        box.add_item(
-            discord.ui.MediaGallery(discord.MediaGalleryItem(media=banner_url))
-        )
+    banner_url = sanitize_url(giveaway.banner_url) or sanitize_url(tpl.banner_url)
+    gallery = ComponentV2Factory.media_gallery(banner_url)
+    if gallery is not None:
+        box.add_item(gallery)
 
-    box.add_item(discord.ui.Separator(spacing=discord.SeparatorSpacing.small))
-    footer_text = _safe_sub(
-        tpl.footer_template, winners_count=giveaway.winners_count
-    ).strip()
+    box.add_item(ComponentV2Factory.separator())
+    footer_text = resolve_emoji_shortcodes(
+        _safe_sub(tpl.footer_template, winners_count=giveaway.winners_count).strip(),
+        guild,
+        bot=bot,
+    )
     if footer_text:
         box.add_item(discord.ui.TextDisplay(f"-# {footer_text}"))
 
@@ -473,6 +520,8 @@ def _populate_giveaway_container(
         preview=preview,
         lang=lang,
         template=tpl,
+        guild_obj=guild,
+        bot=bot,
     )
     action_row: discord.ui.ActionRow = discord.ui.ActionRow(join_item, list_item)
     box.add_item(action_row)
@@ -488,27 +537,28 @@ class GiveawayCardView(discord.ui.LayoutView):
         guild: discord.Guild | None = None,
         config: GuildConfig | None = None,
         template: GiveawayTemplateConfig | None = None,
+        bot: discord.Client | None = None,
     ) -> None:
         super().__init__(timeout=None)
         ended = giveaway.status != "active"
         tpl = template or effective_template(
-            config, lang, giveaway.template_name or None
+            config, lang, giveaway.template_name or None, guild=guild, bot=bot
         )
         self.outside_text = render_giveaway_header(
-            giveaway, config, lang, template=tpl
+            giveaway, config, lang, template=tpl, guild=guild, bot=bot
         ).strip()
         if self.outside_text:
             self.add_item(discord.ui.TextDisplay(self.outside_text))
 
-        fallback_tone = (
-            Tone.SUCCESS
+        fallback_color = int(
+            V2Palette.SUCCESS
             if (ended and giveaway.winners)
-            else (Tone.WARN if ended else Tone.BRAND)
+            else (V2Palette.WARNING if ended else V2Palette.BRAND)
         )
         self.accent_color = (
-            parse_hex_color(tpl.embed_color, fallback_tone.value).value
+            parse_hex_color(tpl.embed_color, fallback_color).value
             if (tpl.customized or not ended)
-            else fallback_tone.value
+            else fallback_color
         )
         self.container: discord.ui.Container = discord.ui.Container(
             accent_color=self.accent_color
@@ -521,6 +571,7 @@ class GiveawayCardView(discord.ui.LayoutView):
                 guild=guild,
                 config=config,
                 template=tpl,
+                bot=bot,
                 preview=False,
             )
         )
@@ -550,6 +601,7 @@ def render_giveaway_card(
     guild: discord.Guild | None = None,
     config: GuildConfig | None = None,
     template: GiveawayTemplateConfig | None = None,
+    bot: discord.Client | None = None,
 ) -> GiveawayCardView:
     return GiveawayCardView(
         giveaway,
@@ -557,6 +609,7 @@ def render_giveaway_card(
         guild=guild,
         config=config,
         template=template,
+        bot=bot,
     )
 
 
@@ -567,11 +620,20 @@ def render_giveaway_embed(
     guild: discord.Guild | None = None,
     config: GuildConfig | None = None,
     template: GiveawayTemplateConfig | None = None,
+    bot: discord.Client | None = None,
 ) -> discord.Embed:
     ended = giveaway.status != "active"
-    tpl = template or effective_template(config, lang)
-    prize_rendered = _safe_sub(tpl.prize_template, prize=giveaway.prize)
-    custom_title = (tpl.title_ended if ended else tpl.title_active).strip()
+    tpl = template or effective_template(config, lang, guild=guild, bot=bot)
+    prize_rendered = resolve_emoji_shortcodes(
+        _safe_sub(tpl.prize_template, prize=giveaway.prize),
+        guild,
+        bot=bot,
+    )
+    custom_title = resolve_emoji_shortcodes(
+        (tpl.title_ended if ended else tpl.title_active).strip(),
+        guild,
+        bot=bot,
+    )
 
     lines: list[str] = []
     if custom_title:
@@ -579,9 +641,13 @@ def render_giveaway_embed(
         if prize_rendered:
             lines.append(prize_rendered)
     else:
-        embed_title = prize_rendered or f"**{giveaway.prize}**"
+        embed_title = prize_rendered or resolve_emoji_shortcodes(
+            f"**{giveaway.prize}**", guild, bot=bot
+        )
     lines.extend(
-        _format_giveaway_detail_lines(giveaway, lang, config=config, template=tpl)
+        _format_giveaway_detail_lines(
+            giveaway, lang, config=config, template=tpl, guild=guild, bot=bot
+        )
     )
 
     fallback_tone = (
@@ -604,9 +670,11 @@ def render_giveaway_embed(
     if banner:
         embed.set_image(url=banner)
 
-    footer_text = _safe_sub(
-        tpl.footer_template, winners_count=giveaway.winners_count
-    ).strip()
+    footer_text = resolve_emoji_shortcodes(
+        _safe_sub(tpl.footer_template, winners_count=giveaway.winners_count).strip(),
+        guild,
+        bot=bot,
+    )
     footer_icon = tpl.footer_icon_url or guild_icon
     if footer_text:
         embed.set_footer(text=footer_text[:2048], icon_url=footer_icon)
@@ -776,9 +844,17 @@ class GConfigButtonsModal(MoonModal):
     async def on_submit(self, interaction: discord.Interaction) -> None:
         await self.panel.save_changes(
             interaction,
-            join_button_emoji=validate_optional_emoji(self.join_emoji.value),
+            join_button_emoji=validate_optional_emoji(
+                self.join_emoji.value,
+                guild=self.panel.guild,
+                bot=self.panel.cog.bot,
+            ),
             join_button_label=validate_button_label(self.join_label.value),
-            list_button_emoji=validate_optional_emoji(self.list_emoji.value),
+            list_button_emoji=validate_optional_emoji(
+                self.list_emoji.value,
+                guild=self.panel.guild,
+                bot=self.panel.cog.bot,
+            ),
             list_button_label=validate_button_label(self.list_label.value),
             requirements_line=self.requirements_line.value.strip(),
         )
@@ -913,20 +989,20 @@ class GiveawayConfigView(discord.ui.LayoutView):
         sample = self._sample_giveaway()
         ended = sample.status != "active"
         self.outside_text = render_giveaway_header(
-            sample, config, self.lang, template=tpl
+            sample, config, self.lang, template=tpl, guild=self.guild, bot=self.cog.bot
         ).strip()
         if self.outside_text:
             self.add_item(discord.ui.TextDisplay(self.outside_text))
 
-        fallback_tone = (
-            Tone.SUCCESS
+        fallback_color = int(
+            V2Palette.SUCCESS
             if (ended and sample.winners)
-            else (Tone.WARN if ended else Tone.BRAND)
+            else (V2Palette.WARNING if ended else V2Palette.BRAND)
         )
         self.accent_color = (
-            parse_hex_color(tpl.embed_color, fallback_tone.value).value
+            parse_hex_color(tpl.embed_color, fallback_color).value
             if (tpl.customized or not ended)
-            else fallback_tone.value
+            else fallback_color
         )
         self.container = discord.ui.Container(accent_color=self.accent_color)
         self.action_row, self.thumbnail_url, self.banner_url = (
@@ -937,12 +1013,11 @@ class GiveawayConfigView(discord.ui.LayoutView):
                 guild=self.guild,
                 config=config,
                 template=tpl,
+                bot=self.cog.bot,
                 preview=True,
             )
         )
-        self.container.add_item(
-            discord.ui.Separator(spacing=discord.SeparatorSpacing.small)
-        )
+        self.container.add_item(ComponentV2Factory.separator())
         self.container.add_item(
             discord.ui.ActionRow(
                 _GConfigPresetSelect(
@@ -1007,6 +1082,7 @@ class GiveawayConfigView(discord.ui.LayoutView):
                 ),
             )
         )
+        self.container.add_item(ComponentV2Factory.footer(brand=self.guild.name))
         self.add_item(self.container)
 
     @property
@@ -1027,10 +1103,23 @@ class GiveawayConfigView(discord.ui.LayoutView):
 
     def build_preview(self, config: GuildConfig) -> tuple[str, discord.Embed]:
         sample = self._sample_giveaway()
-        _, tpl = resolve_giveaway_preset(config, self.lang, self.selected_preset)
-        header = render_giveaway_header(sample, config, self.lang, template=tpl)
+        _, tpl = resolve_giveaway_preset(
+            config,
+            self.lang,
+            self.selected_preset,
+            guild=self.guild,
+            bot=self.cog.bot,
+        )
+        header = render_giveaway_header(
+            sample, config, self.lang, template=tpl, guild=self.guild, bot=self.cog.bot
+        )
         embed = render_giveaway_embed(
-            sample, self.lang, guild=self.guild, config=config, template=tpl
+            sample,
+            self.lang,
+            guild=self.guild,
+            config=config,
+            template=tpl,
+            bot=self.cog.bot,
         )
         return header, embed
 
@@ -1489,6 +1578,7 @@ class Giveaway(MoonCog):
             guild=guild,
             config=config,
             template=tpl,
+            bot=self.bot,
         )
 
         target_msg = message
@@ -1820,7 +1910,7 @@ class Giveaway(MoonCog):
         )
         # Send the Components V2 card once (buttons resolve message.id when id=0); skip extra edit and emoji reactions.
         card_view = render_giveaway_card(
-            draft, lang, guild=guild, config=config, template=tpl
+            draft, lang, guild=guild, config=config, template=tpl, bot=self.bot
         )
         message = await api(
             "Đăng tin nhắn Giveaway",
@@ -1987,7 +2077,9 @@ class Giveaway(MoonCog):
                             t(
                                 lang,
                                 "giveaway.reroll_post_body",
-                                prize=updated.prize,
+                                prize=resolve_emoji_shortcodes(
+                                    updated.prize, guild, bot=self.bot
+                                ),
                                 mentions=mentions,
                                 note=note,
                             ),
@@ -2291,7 +2383,9 @@ class Giveaway(MoonCog):
                                 t(
                                     lang,
                                     "giveaway.announce_body",
-                                    prize=ended.prize,
+                                    prize=resolve_emoji_shortcodes(
+                                        ended.prize, guild, bot=self.bot
+                                    ),
                                     mentions=mentions,
                                     payout_line=payout_line,
                                 ),
@@ -2312,7 +2406,9 @@ class Giveaway(MoonCog):
                                 t(
                                     lang,
                                     "giveaway.announce_empty_body",
-                                    prize=ended.prize,
+                                    prize=resolve_emoji_shortcodes(
+                                        ended.prize, guild, bot=self.bot
+                                    ),
                                 ),
                                 Tone.WARN,
                                 lang=lang,

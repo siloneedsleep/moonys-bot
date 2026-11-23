@@ -9,10 +9,11 @@ import discord
 
 from bot.cogs.giveaway import parse_hex_color, validate_hex_color, validate_image_url
 from bot.database.models import AutoResponderMatchMode, AutoResponderRule
+from bot.ui.v2_factory import ComponentV2Factory, V2Palette
 from bot.ui.views import MoonModal
 from bot.utils.checks import require_guild_owner
 from bot.utils.discord_io import Problem, api, attempt, failure
-from bot.utils.embed_factory import Tone
+from bot.utils.emoji_helper import resolve_emoji_shortcodes
 from bot.utils.i18n import DEFAULT_LANGUAGE, guild_lang, t
 
 if TYPE_CHECKING:
@@ -586,20 +587,28 @@ class AutoResponderPanelView(discord.ui.LayoutView):
             ),
         ]
         if rule.use_embed:
+            preview_title = (
+                resolve_emoji_shortcodes(rule.embed_title, self.guild, bot=self.bot)
+                if rule.embed_title
+                else None
+            )
             lines.append(
                 t(
                     self.lang,
                     "autores.detail.embed_meta",
-                    title=rule.embed_title or t(self.lang, "autores.none"),
+                    title=preview_title or t(self.lang, "autores.none"),
                     color=rule.embed_color,
                     image=rule.embed_image_url or t(self.lang, "autores.none"),
                 )
             )
+        preview_response = resolve_emoji_shortcodes(
+            rule.response_text, self.guild, bot=self.bot
+        )
         lines.append(
             t(
                 self.lang,
                 "autores.detail.response",
-                text=_truncate(rule.response_text, 450),
+                text=_truncate(preview_response, 450),
             )
         )
         lines.append(t(self.lang, "autores.detail.placeholders"))
@@ -610,9 +619,9 @@ class AutoResponderPanelView(discord.ui.LayoutView):
         self._sync_selection()
         selected = self.selected_rule
         accent = (
-            parse_hex_color(selected.embed_color, Tone.BRAND.value).value
+            parse_hex_color(selected.embed_color, V2Palette.BRAND).value
             if selected is not None and selected.use_embed
-            else Tone.BRAND.value
+            else int(V2Palette.BRAND)
         )
         start = self.page * RULES_PER_PAGE
         page_rules = self.rules[start : start + RULES_PER_PAGE]
@@ -621,11 +630,11 @@ class AutoResponderPanelView(discord.ui.LayoutView):
         box: discord.ui.Container[Any] = discord.ui.Container(accent_color=accent)
         box.add_item(discord.ui.TextDisplay(self._render_overview_text()))
         box.add_item(discord.ui.TextDisplay(self._render_rules_list_text(page_rules)))
-        box.add_item(discord.ui.Separator(spacing=discord.SeparatorSpacing.small))
+        box.add_item(ComponentV2Factory.separator())
 
         if selected is not None:
             box.add_item(discord.ui.TextDisplay(self._render_detail_text(selected)))
-            box.add_item(discord.ui.Separator(spacing=discord.SeparatorSpacing.small))
+            box.add_item(ComponentV2Factory.separator())
             box.add_item(
                 discord.ui.ActionRow(
                     AutoResponderRuleSelect(page_rules, selected.rule_id, self.lang)
@@ -723,6 +732,7 @@ class AutoResponderPanelView(discord.ui.LayoutView):
             if row2_items:
                 box.add_item(discord.ui.ActionRow(*row2_items))
 
+        box.add_item(ComponentV2Factory.footer(brand=self.guild.name))
         self.add_item(box)
 
     async def authorize(self, interaction: discord.Interaction) -> None:

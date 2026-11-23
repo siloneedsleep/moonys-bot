@@ -8,9 +8,18 @@ from discord import app_commands
 from discord.ext import commands
 
 from bot.database.adapter import Transaction
-from bot.database.models import UserEconomy
-from bot.services.ledger import CATALOG, MAX_ADMIN_AMOUNT, amount_ok
-from bot.ui.views import ChoiceView, Result
+from bot.database.models import CoupleData, UserEconomy
+from bot.services.ledger import MAX_ADMIN_AMOUNT, amount_ok
+from bot.ui.economy_v2 import (
+    BalanceV2View,
+    CoinflipV2View,
+    LeaderboardV2View,
+    ShopV2View,
+    build_buy_receipt_v2_card,
+    build_earn_v2_card,
+    build_rob_v2_card,
+)
+from bot.ui.v2_factory import ComponentV2Factory, V2Palette
 from bot.utils.checks import (
     MoonCog,
     guild_of,
@@ -38,19 +47,21 @@ class Economy(MoonCog):
         lang = await guild_lang(self.bot, guild.id)
         user = member or ctx.author
         wallet = await self.bot.db.get(UserEconomy, guild.id, user.id)
-        items = ", ".join(f"{k} ×{v}" for k, v in wallet.inventory.items() if v)
-        await respond(
-            ctx,
-            t(lang, "economy.wallet_title"),
-            t(
-                lang,
-                "economy.wallet_body",
-                user=user.mention,
-                balance=wallet.balance,
-                items=items or t(lang, "economy.inventory_empty"),
-            ),
+        couple = (
+            await self.bot.db.find(CoupleData, guild.id, wallet.couple)
+            if wallet.couple
+            else None
+        )
+        view = BalanceV2View(
+            self.bot,
+            guild,
+            user,
+            ctx.author.id,
+            wallet,
+            couple,
             lang=lang,
         )
+        await ComponentV2Factory.send_v2(ctx, view, action="Gửi thẻ ví MoonCoin")
 
     async def reward(
         self, ctx: commands.Context, action: Literal["daily", "work", "hunt"]
@@ -58,9 +69,9 @@ class Economy(MoonCog):
         guild = guild_of(ctx)
         lang = await guild_lang(self.bot, guild.id)
         body = await self.bot.ledger.earn(guild.id, ctx.author.id, action)
-        await respond(
-            ctx, t(lang, f"economy.title.{action}"), body, Tone.SUCCESS, lang=lang
-        )
+        wallet = await self.bot.db.get(UserEconomy, guild.id, ctx.author.id)
+        card = build_earn_v2_card(guild, ctx.author, action, body, wallet, lang=lang)
+        await ComponentV2Factory.send_v2(ctx, card, action="Gửi thẻ nhận thưởng")
 
     @hybrid("ECONOMY", aliases=["d", "diemdanh"])
     async def daily(self, ctx: commands.Context) -> None:
@@ -80,18 +91,13 @@ class Economy(MoonCog):
     @hybrid("ECONOMY", aliases=["s", "cuahang"])
     async def shop(self, ctx: commands.Context) -> None:
         """Xem danh sách vật phẩm trong cửa hàng MoonCoin."""
-        lang = await guild_lang(self.bot, guild_of(ctx).id)
-        rows = [
-            t(
-                lang,
-                "economy.shop_row",
-                name=name,
-                price=item.price,
-                desc=t(lang, item.description_key),
-            )
-            for name, item in CATALOG.items()
-        ]
-        await respond(ctx, t(lang, "economy.shop_title"), "\n\n".join(rows), lang=lang)
+        guild = guild_of(ctx)
+        lang = await guild_lang(self.bot, guild.id)
+        wallet = await self.bot.db.get(UserEconomy, guild.id, ctx.author.id)
+        view = ShopV2View(self.bot, guild, ctx.author, wallet.balance, lang=lang)
+        await ComponentV2Factory.send_v2(
+            ctx, view, action="Gửi cửa hàng MoonCoin"
+        )
 
     @hybrid("ECONOMY", aliases=["mua"])
     @app_commands.choices(
@@ -127,9 +133,8 @@ class Economy(MoonCog):
                 await self.personal_color(
                     member_of(ctx), discord.Color(int(color.lstrip("#"), 16))
                 )
-        await respond(
-            ctx, t(lang, "economy.receipt_title"), body, Tone.SUCCESS, lang=lang
-        )
+        card = build_buy_receipt_v2_card(guild, ctx.author, body, lang=lang)
+        await ComponentV2Factory.send_v2(ctx, card, action="Gửi hóa đơn cửa hàng")
 
     async def personal_color(
         self, member: discord.Member, color: discord.Color
@@ -172,8 +177,19 @@ class Economy(MoonCog):
             raise Problem.from_key("economy.err.human_member")
         guild = guild_of(ctx)
         lang = await guild_lang(self.bot, guild.id)
+        before = (await self.bot.db.get(UserEconomy, guild.id, ctx.author.id)).balance
         body = await self.bot.ledger.rob(guild.id, ctx.author.id, member.id)
-        await respond(ctx, t(lang, "economy.rob_title"), body, lang=lang)
+        after = (await self.bot.db.get(UserEconomy, guild.id, ctx.author.id)).balance
+        if after > before:
+            accent = int(V2Palette.SUCCESS)
+        elif after < before:
+            accent = int(V2Palette.DANGER)
+        else:
+            accent = int(V2Palette.WARNING)
+        card = build_rob_v2_card(
+            guild, ctx.author, member, body, accent, lang=lang
+        )
+        await ComponentV2Factory.send_v2(ctx, card, action="Gửi kết quả cướp MoonCoin")
 
     @hybrid("ECONOMY", aliases=["cf", "tungxu"])
     @app_commands.describe(bet="Số MoonCoin muốn đặt cược")
@@ -182,27 +198,9 @@ class Economy(MoonCog):
         amount_ok(bet)
         guild = guild_of(ctx)
         lang = await guild_lang(self.bot, guild.id)
-
-        async def choose(interaction: discord.Interaction, side: str) -> Result:
-            current_lang = await guild_lang(self.bot, guild.id)
-            body = await self.bot.ledger.flip(guild.id, ctx.author.id, bet, side)
-            return t(current_lang, "economy.coinflip_result_title"), body, Tone.BRAND
-
-        choices = [
-            (
-                t(lang, f"economy.coinflip_side.{side}"),
-                side,
-                discord.ButtonStyle.primary,
-            )
-            for side in ("heads", "tails")
-        ]
-        view = ChoiceView(self.bot, ctx.author.id, "ECONOMY", choices, choose)
-        await respond(
-            ctx,
-            t(lang, "economy.coinflip_title"),
-            t(lang, "economy.coinflip_prompt", user=ctx.author.mention, bet=bet),
-            view=view,
-            lang=lang,
+        view = CoinflipV2View(self.bot, guild, ctx.author, bet, lang=lang)
+        await ComponentV2Factory.send_v2(
+            ctx, view, action="Gửi trò chơi tung đồng xu"
         )
 
     @hybrid("ECONOMY", aliases=["lb", "top", "bxh"])
@@ -210,37 +208,21 @@ class Economy(MoonCog):
         """Xem bảng xếp hạng giàu nhất và cặp đôi nhiều điểm yêu nhất."""
         guild = guild_of(ctx)
         lang = await guild_lang(self.bot, guild.id)
-
-        async def choose(interaction: discord.Interaction, kind: str) -> Result:
-            current_lang = await guild_lang(self.bot, guild.id)
-            couples = kind == "couples"
-            return (
-                t(
-                    current_lang,
-                    "economy.leaderboard_couples"
-                    if couples
-                    else "economy.leaderboard_rich",
-                ),
-                await self.bot.ledger.ranking(guild.id, couples),
-                Tone.LOVE if couples else Tone.BRAND,
-            )
-
-        choices = [
-            (t(lang, label_key), value, discord.ButtonStyle.secondary)
-            for label_key, value in (
-                ("economy.leaderboard_rich", "rich"),
-                ("economy.leaderboard_couples", "couples"),
-            )
-        ]
-        view = ChoiceView(
-            self.bot, ctx.author.id, "ECONOMY", choices, choose, repeat=True
+        rows, caller_rank, caller_value = await self.bot.ledger.ranking_data(
+            guild.id, False, caller_id=ctx.author.id
         )
-        await respond(
-            ctx,
-            t(lang, "economy.leaderboard_rich"),
-            await self.bot.ledger.ranking(guild.id, False),
-            view=view,
+        view = LeaderboardV2View(
+            self.bot,
+            guild,
+            ctx.author.id,
+            couples=False,
+            rows=rows,
+            caller_rank=caller_rank,
+            caller_value=caller_value,
             lang=lang,
+        )
+        await ComponentV2Factory.send_v2(
+            ctx, view, action="Gửi bảng xếp hạng MoonCoin"
         )
 
     @hybrid(name="setbal")

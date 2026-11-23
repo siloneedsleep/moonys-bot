@@ -17,7 +17,8 @@ from discord.ext import commands
 
 from bot.cogs.quarantine import Quarantine
 from bot.database.models import Appeal, GuildConfig, LockdownSnapshot
-from bot.ui.views import IncidentButton, MoonModal, incident_view
+from bot.ui.v2_factory import ComponentV2Factory, V2Palette, guild_icon_url
+from bot.ui.views import IncidentButton, MoonModal, incident_v2_view
 from bot.utils.checks import MoonCog, staff
 from bot.utils.discord_io import (
     Problem,
@@ -27,7 +28,7 @@ from bot.utils.discord_io import (
     log_event,
     respond,
 )
-from bot.utils.embed_factory import EmbedFactory, Tone
+from bot.utils.embed_factory import Tone
 from bot.utils.guild_guard import is_allowed_guild
 from bot.utils.i18n import DEFAULT_LANGUAGE, t
 from bot.utils.security_helpers import (
@@ -376,11 +377,18 @@ class AppealModal(MoonModal):
                     break
             if not delivered:
                 owner = await resolve_member(self.guild, self.guild.owner_id)
+                owner_view = ComponentV2Factory.build_card(
+                    title=title,
+                    emoji="📩",
+                    sections=[body],
+                    thumbnail_url=guild_icon_url(self.guild),
+                    accent_color=V2Palette.WARNING,
+                    brand=self.guild.name,
+                    lang=lang,
+                )
                 await api(
                     "Gửi kháng nghị tới chủ server",
-                    owner.send(
-                        embed=EmbedFactory.build(title, body, Tone.WARN, lang=lang)
-                    ),
+                    owner.send(view=owner_view),
                 )
             appeal.submitted = True
             await self.cog.bot.db.save(appeal)
@@ -477,16 +485,17 @@ class Antiscam(MoonCog):
                 except Problem as exc:
                     if not isinstance(exc.__cause__, discord.NotFound):
                         raise
+            trap_view = ComponentV2Factory.build_card(
+                title=t(lang, "antiscam.warning_title"),
+                sections=[t(lang, "antiscam.warning_body")],
+                thumbnail_url=guild_icon_url(guild),
+                accent_color=V2Palette.DANGER,
+                brand=guild.name,
+                lang=lang,
+            )
             message = await api(
                 "Đăng cảnh báo Honeypot",
-                channel.send(
-                    embed=EmbedFactory.build(
-                        t(lang, "antiscam.warning_title"),
-                        t(lang, "antiscam.warning_body"),
-                        Tone.DANGER,
-                        lang=lang,
-                    )
-                ),
+                channel.send(view=trap_view),
             )
             await self.bot.db.configure(
                 guild.id, trap=channel.id, trap_warning=message.id
@@ -618,24 +627,27 @@ class Antiscam(MoonCog):
                         expires=int(until.timestamp()),
                     )
                 )
+            appeal_view = incident_v2_view(
+                t(lang, "antiscam.timeout_dm_title"),
+                t(
+                    lang,
+                    "antiscam.timeout_dm_footer",
+                    intro=dm_intro,
+                    until=int(until.timestamp()),
+                ),
+                guild.id,
+                member.id,
+                incident_id,
+                "appeal",
+                emoji="⏳",
+                thumbnail_url=guild_icon_url(guild),
+                accent_color=V2Palette.WARNING,
+                brand=guild.name,
+                lang=lang,
+            )
             await attempt(
                 "Gửi DM kháng nghị timeout",
-                member.send(
-                    embed=EmbedFactory.build(
-                        t(lang, "antiscam.timeout_dm_title"),
-                        t(
-                            lang,
-                            "antiscam.timeout_dm_footer",
-                            intro=dm_intro,
-                            until=int(until.timestamp()),
-                        ),
-                        Tone.WARN,
-                        lang=lang,
-                    ),
-                    view=incident_view(
-                        guild.id, member.id, incident_id, "appeal", lang=lang
-                    ),
-                ),
+                member.send(view=appeal_view),
             )
 
     async def _contain_member(

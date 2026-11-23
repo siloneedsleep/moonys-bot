@@ -7,10 +7,12 @@ from typing import TYPE_CHECKING, Any
 import discord
 
 from bot.cogs.giveaway import parse_hex_color, validate_hex_color, validate_image_url
+from bot.ui.v2_factory import ComponentV2Factory, V2Palette, sanitize_url
 from bot.ui.views import MoonModal
 from bot.utils.checks import require_guild_owner
 from bot.utils.discord_io import Problem, api, attempt, failure
 from bot.utils.embed_factory import EmbedFactory, Tone
+from bot.utils.emoji_helper import resolve_emoji_shortcodes
 from bot.utils.i18n import DEFAULT_LANGUAGE, t
 
 if TYPE_CHECKING:
@@ -60,17 +62,28 @@ class EmbedDraft:
     def has_publishable_content(self) -> bool:
         return bool(self.title.strip() or self.description.strip())
 
-    def to_embed(self, lang: str = DEFAULT_LANGUAGE) -> discord.Embed:
+    def to_embed(
+        self,
+        lang: str = DEFAULT_LANGUAGE,
+        *,
+        guild: discord.Guild | None = None,
+        bot: discord.Client | None = None,
+    ) -> discord.Embed:
+        title = resolve_emoji_shortcodes(self.title.strip(), guild, bot=bot)
+        desc = resolve_emoji_shortcodes(self.description.strip(), guild, bot=bot)
         embed = EmbedFactory.build(
-            self.title.strip(),
-            self.description.strip(),
+            title,
+            desc,
             Tone.BRAND,
             lang=lang,
         )
         embed.color = parse_hex_color(self.embed_color, Tone.BRAND.value)
         if self.author_name.strip():
+            author_name = resolve_emoji_shortcodes(
+                self.author_name.strip(), guild, bot=bot
+            )
             embed.set_author(
-                name=self.author_name.strip()[:256],
+                name=author_name[:256],
                 icon_url=self.author_icon_url,
             )
         if self.thumbnail_url:
@@ -78,14 +91,21 @@ class EmbedDraft:
         if self.banner_image_url:
             embed.set_image(url=self.banner_image_url)
         for item in self.fields[:MAX_EMBED_FIELDS]:
+            field_name = resolve_emoji_shortcodes(item.name, guild, bot=bot)
+            field_value = resolve_emoji_shortcodes(item.value, guild, bot=bot)
             embed.add_field(
-                name=item.name[:256],
-                value=item.value[:1024],
+                name=field_name[:256],
+                value=field_value[:1024],
                 inline=item.inline,
             )
         if self.footer_text.strip() or self.footer_icon_url:
+            footer = (
+                resolve_emoji_shortcodes(self.footer_text.strip(), guild, bot=bot)
+                if self.footer_text.strip()
+                else t(lang, "embed.footer")
+            )
             embed.set_footer(
-                text=(self.footer_text.strip() or t(lang, "embed.footer"))[:2048],
+                text=footer[:2048],
                 icon_url=self.footer_icon_url,
             )
         return embed
@@ -104,33 +124,50 @@ def resolve_builder_url(
     return validate_image_url(cleaned)
 
 
-def _format_preview_text(draft: EmbedDraft, lang: str) -> str:
+def _format_preview_text(
+    draft: EmbedDraft,
+    lang: str,
+    *,
+    guild: discord.Guild | None = None,
+    bot: discord.Client | None = None,
+) -> str:
     blocks: list[str] = []
     if draft.outside_content.strip():
+        outside = resolve_emoji_shortcodes(
+            draft.outside_content.strip(), guild, bot=bot
+        )
         blocks.append(
             t(
                 lang,
                 "embed_builder.preview_outside",
-                text=draft.outside_content.strip()[:200],
+                text=outside[:200],
             )
         )
     if draft.author_name.strip():
+        author_name = resolve_emoji_shortcodes(
+            draft.author_name.strip(), guild, bot=bot
+        )
         blocks.append(
-            t(lang, "embed_builder.preview_author", name=draft.author_name.strip())
+            t(lang, "embed_builder.preview_author", name=author_name)
         )
     if draft.title.strip():
-        blocks.append(f"## {draft.title.strip()}")
+        title = resolve_emoji_shortcodes(draft.title.strip(), guild, bot=bot)
+        blocks.append(f"## {title}")
     if draft.description.strip():
-        blocks.append(draft.description.strip())
+        desc = resolve_emoji_shortcodes(draft.description.strip(), guild, bot=bot)
+        blocks.append(desc)
     if draft.fields:
         field_lines: list[str] = []
         for item in draft.fields[:MAX_EMBED_FIELDS]:
             inline_tag = t(lang, "embed_builder.preview_inline") if item.inline else ""
-            field_lines.append(f"**{item.name}**{inline_tag}\n{item.value}")
+            fname = resolve_emoji_shortcodes(item.name, guild, bot=bot)
+            fval = resolve_emoji_shortcodes(item.value, guild, bot=bot)
+            field_lines.append(f"**{fname}**{inline_tag}\n{fval}")
         blocks.append("\n\n".join(field_lines))
     if draft.footer_text.strip():
+        footer = resolve_emoji_shortcodes(draft.footer_text.strip(), guild, bot=bot)
         blocks.append(
-            t(lang, "embed_builder.preview_footer", text=draft.footer_text.strip())
+            t(lang, "embed_builder.preview_footer", text=footer)
         )
     combined = "\n\n".join(blocks)
     if len(combined) > PREVIEW_CHAR_BUDGET:
@@ -411,30 +448,28 @@ class EmbedBuilderView(discord.ui.LayoutView):
         self.done = False
         self._lock = asyncio.Lock()
 
-        accent = parse_hex_color(self.draft.embed_color, Tone.BRAND.value).value
+        accent = parse_hex_color(self.draft.embed_color, V2Palette.BRAND).value
         box: discord.ui.Container = discord.ui.Container(accent_color=accent)
 
         if self.draft.is_untouched:
             box.add_item(discord.ui.TextDisplay(t(lang, "embed_builder.guide")))
         else:
-            preview_text = _format_preview_text(self.draft, lang)
-            if self.draft.thumbnail_url:
+            preview_text = _format_preview_text(self.draft, lang, guild=guild, bot=bot)
+            valid_thumb = sanitize_url(self.draft.thumbnail_url)
+            if valid_thumb is not None:
                 box.add_item(
                     discord.ui.Section(
                         discord.ui.TextDisplay(preview_text),
-                        accessory=discord.ui.Thumbnail(media=self.draft.thumbnail_url),
+                        accessory=discord.ui.Thumbnail(media=valid_thumb),
                     )
                 )
             else:
                 box.add_item(discord.ui.TextDisplay(preview_text))
-            if self.draft.banner_image_url:
-                box.add_item(
-                    discord.ui.MediaGallery(
-                        discord.MediaGalleryItem(media=self.draft.banner_image_url)
-                    )
-                )
+            gallery = ComponentV2Factory.media_gallery(self.draft.banner_image_url)
+            if gallery is not None:
+                box.add_item(gallery)
 
-        box.add_item(discord.ui.Separator(spacing=discord.SeparatorSpacing.small))
+        box.add_item(ComponentV2Factory.separator())
         box.add_item(
             discord.ui.TextDisplay(
                 t(
@@ -461,6 +496,7 @@ class EmbedBuilderView(discord.ui.LayoutView):
         )
         box.add_item(discord.ui.ActionRow(self.select))
         box.add_item(discord.ui.ActionRow(self.send_button, self.cancel_button))
+        box.add_item(ComponentV2Factory.footer(brand=guild.name))
         self.add_item(box)
 
     @property
@@ -555,7 +591,7 @@ class EmbedBuilderView(discord.ui.LayoutView):
                 raise Problem.from_key("embed_builder.err.empty")
             if not interaction.response.is_done():
                 await api("Xác nhận gửi Embed", interaction.response.defer())
-            final_embed = self.draft.to_embed(self.lang)
+            final_embed = self.draft.to_embed(self.lang, guild=self.guild, bot=self.bot)
             send_kwargs: dict[str, Any] = {
                 "embed": final_embed,
                 "allowed_mentions": discord.AllowedMentions(
@@ -563,7 +599,10 @@ class EmbedBuilderView(discord.ui.LayoutView):
                 ),
             }
             if self.draft.outside_content.strip():
-                send_kwargs["content"] = self.draft.outside_content.strip()[:2000]
+                outside = resolve_emoji_shortcodes(
+                    self.draft.outside_content.strip(), self.guild, bot=self.bot
+                )
+                send_kwargs["content"] = outside[:2000]
             sent = await api(
                 "Gửi Embed tới kênh đích", self.target_channel.send(**send_kwargs)
             )
@@ -576,7 +615,7 @@ class EmbedBuilderView(discord.ui.LayoutView):
                     channel=self.target_channel.mention,
                     url=sent.jump_url,
                 ),
-                Tone.SUCCESS.value,
+                V2Palette.SUCCESS,
             )
             await api(
                 "Xác nhận đã gửi Embed",
@@ -593,7 +632,7 @@ class EmbedBuilderView(discord.ui.LayoutView):
             if not interaction.response.is_done():
                 await api("Xác nhận hủy thiết lập Embed", interaction.response.defer())
             closed = _ClosedBuilderView(
-                t(self.lang, "embed_builder.cancelled"), Tone.WARN.value
+                t(self.lang, "embed_builder.cancelled"), V2Palette.WARNING
             )
             await api(
                 "Cập nhật hủy thiết lập Embed",

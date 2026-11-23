@@ -7,10 +7,12 @@ import discord
 
 from bot.cogs.giveaway import parse_hex_color, validate_image_url
 from bot.database.models import GreeterConfig, GuildConfig
+from bot.ui.v2_factory import ComponentV2Factory, V2Palette
 from bot.ui.views import MoonModal
 from bot.utils.checks import check_guild_owner, require_admin
 from bot.utils.discord_io import Problem, api, attempt, failure, respond
 from bot.utils.embed_factory import Tone
+from bot.utils.emoji_helper import resolve_emoji_shortcodes
 from bot.utils.greeter_helper import (
     GreeterSlot,
     GreeterTab,
@@ -80,6 +82,7 @@ def render_greeter_tab_preview(
     *,
     sample_member: discord.Member | None,
     lang: str = DEFAULT_LANGUAGE,
+    bot: discord.Client | None = None,
 ) -> str:
     tab_title = t(lang, f"greeter.tab_title.{tab}")
     if tab == "autorole":
@@ -110,22 +113,28 @@ def render_greeter_tab_preview(
 
     if sample_member is not None:
         outside_preview = render_greeter_text(
-            cfg.outside_text, sample_member, guild, lang=lang
+            cfg.outside_text, sample_member, guild, lang=lang, bot=bot
         )
-        title_preview = render_greeter_text(cfg.title, sample_member, guild, lang=lang)
+        title_preview = render_greeter_text(
+            cfg.title, sample_member, guild, lang=lang, bot=bot
+        )
         desc_preview = render_greeter_text(
-            cfg.description, sample_member, guild, lang=lang
+            cfg.description, sample_member, guild, lang=lang, bot=bot
         )
         footer_preview = (
-            render_greeter_text(cfg.footer, sample_member, guild, lang=lang)
+            render_greeter_text(
+                cfg.footer, sample_member, guild, lang=lang, bot=bot
+            )
             if cfg.footer
             else ""
         )
     else:
-        outside_preview = cfg.outside_text
-        title_preview = cfg.title
-        desc_preview = cfg.description
-        footer_preview = cfg.footer or ""
+        outside_preview = resolve_emoji_shortcodes(cfg.outside_text, guild, bot=bot)
+        title_preview = resolve_emoji_shortcodes(cfg.title, guild, bot=bot)
+        desc_preview = resolve_emoji_shortcodes(cfg.description, guild, bot=bot)
+        footer_preview = (
+            resolve_emoji_shortcodes(cfg.footer, guild, bot=bot) if cfg.footer else ""
+        )
 
     lines = [
         f"### {tab_title}",
@@ -397,10 +406,10 @@ class GreeterPanelView(discord.ui.LayoutView):
         greeter = config.greeter
         sample_member = guild.get_member(owner_id)
         if tab == "autorole":
-            accent = Tone.BRAND.value
+            accent = int(V2Palette.BRAND)
         else:
             slot_cfg = get_slot_settings(greeter, cast(GreeterSlot, tab))
-            fallback = Tone.LOVE.value if tab == "goodbye" else Tone.BRAND.value
+            fallback = int(V2Palette.LOVE if tab == "goodbye" else V2Palette.BRAND)
             accent = parse_hex_color(slot_cfg.color, fallback).value
 
         box: discord.ui.Container = discord.ui.Container(accent_color=accent)
@@ -416,7 +425,7 @@ class GreeterPanelView(discord.ui.LayoutView):
                 )
             )
         )
-        box.add_item(discord.ui.Separator(spacing=discord.SeparatorSpacing.small))
+        box.add_item(ComponentV2Factory.separator())
         box.add_item(
             discord.ui.TextDisplay(
                 render_greeter_tab_preview(
@@ -425,10 +434,11 @@ class GreeterPanelView(discord.ui.LayoutView):
                     tab,
                     sample_member=sample_member,
                     lang=self.lang,
+                    bot=self.bot,
                 )
             )
         )
-        box.add_item(discord.ui.Separator(spacing=discord.SeparatorSpacing.small))
+        box.add_item(ComponentV2Factory.separator())
         box.add_item(discord.ui.ActionRow(GreeterTabSelect(tab, self.lang)))
 
         if tab == "autorole":
@@ -489,6 +499,7 @@ class GreeterPanelView(discord.ui.LayoutView):
                 )
             box.add_item(discord.ui.ActionRow(*buttons))
 
+        box.add_item(ComponentV2Factory.footer(brand=guild.name))
         self.add_item(box)
 
     async def authorize(self, interaction: discord.Interaction) -> None:
@@ -702,6 +713,7 @@ class GreeterPanelView(discord.ui.LayoutView):
                 slot,
                 sample,
                 lang=config.language,
+                bot=self.bot,
                 raise_on_error=True,
             )
             slot_cfg = get_slot_settings(config.greeter, slot)

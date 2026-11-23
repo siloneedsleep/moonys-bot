@@ -5,10 +5,10 @@ from typing import TYPE_CHECKING, Literal
 import discord
 
 from bot.database.models import GuildConfig
+from bot.ui.v2_factory import ComponentV2Factory, V2Palette
 from bot.ui.views import MoonModal
 from bot.utils.checks import guild_of, require_guild_owner
 from bot.utils.discord_io import Problem, api, failure
-from bot.utils.embed_factory import Tone
 from bot.utils.i18n import t
 
 if TYPE_CHECKING:
@@ -170,7 +170,7 @@ class SecurityPanelView(discord.ui.LayoutView):
             discord.ui.ActionRow(ThresholdButton(t(lang, "guard.panel.thresholds"))),
             discord.ui.ActionRow(GuardChannelSelect("logs", lang)),
             discord.ui.ActionRow(GuardChannelSelect("alerts", lang)),
-            discord.ui.Separator(),
+            ComponentV2Factory.separator(),
             discord.ui.TextDisplay(
                 t(
                     lang,
@@ -182,7 +182,8 @@ class SecurityPanelView(discord.ui.LayoutView):
             ),
             discord.ui.ActionRow(TrustedRoleSelect(lang)),
             discord.ui.ActionRow(TrustedUserSelect(lang)),
-            accent_color=Tone.BRAND.value,
+            ComponentV2Factory.footer(),
+            accent_color=V2Palette.DANGER,
         )
         self.add_item(box)
 

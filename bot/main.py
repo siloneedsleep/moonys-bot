@@ -20,7 +20,7 @@ from bot.ui.views import (
     RulesAgreeButton,
 )
 from bot.utils.checks import Handled, command_guard
-from bot.utils.command_tree import MoonysTree, sync_guild_commands
+from bot.utils.command_tree import MoonysTree, sync_global_commands
 from bot.utils.discord_io import Problem, failure
 from bot.utils.security_helpers import Locks
 
@@ -82,19 +82,18 @@ class Moonys(commands.Bot):
             self.db = db
         self.add_check(command_guard)
 
-    async def sync_target_guild(self) -> tuple[int, list[app_commands.AppCommand]]:
-        return await sync_guild_commands(self)
+    async def sync_commands(self) -> tuple[list[int], list[app_commands.AppCommand]]:
+        return await sync_global_commands(self)
 
     async def _try_sync_target_guild(self) -> None:
         try:
-            await self.sync_target_guild()
+            await self.sync_commands()
             self._target_guild_synced = True
         except (discord.HTTPException, discord.RateLimited) as exc:
             self._target_guild_synced = False
             log.warning(
-                "Chưa thể đồng bộ lệnh Slash tới server %s (%s). "
-                "Bot vẫn khởi động bình thường và sẽ tự đồng bộ khi được mời vào server.",
-                self.settings.target_guild_id,
+                "Chưa thể đồng bộ lệnh Slash Global (%s). "
+                "Bot vẫn khởi động bình thường và sẽ thử đồng bộ lại khi sẵn sàng.",
                 exc,
             )
 
@@ -111,10 +110,7 @@ class Moonys(commands.Bot):
         await self._try_sync_target_guild()
 
     async def on_ready(self) -> None:
-        if (
-            not self._target_guild_synced
-            and self.get_guild(self.settings.target_guild_id) is not None
-        ):
+        if not self._target_guild_synced:
             await self._try_sync_target_guild()
         owner_cog = self.get_cog("Owner")
         if owner_cog is not None and hasattr(owner_cog, "restore_presence"):

@@ -77,6 +77,7 @@ class Greeter(MoonCog):
                 "welcome_1",
                 member,
                 lang=config.language,
+                bot=self.bot,
             )
         if greeter.welcome_2_enabled and greeter.welcome_2_channel_id:
             await dispatch_greeter_slot(
@@ -85,6 +86,7 @@ class Greeter(MoonCog):
                 "welcome_2",
                 member,
                 lang=config.language,
+                bot=self.bot,
             )
 
     @commands.Cog.listener()
@@ -100,6 +102,7 @@ class Greeter(MoonCog):
                 "goodbye",
                 member,
                 lang=config.language,
+                bot=self.bot,
             )
 
     @hybrid(name="welcome", aliases=["greeter", "wlc"])

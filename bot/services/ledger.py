@@ -4,7 +4,7 @@ import random
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 from bot.database.adapter import Repository, Transaction
 from bot.database.models import CoupleData, UserEconomy
@@ -362,6 +362,35 @@ class Ledger:
             value = row["love_points"] if couples else row["balance"]
             lines.append(f"**{index}.** {who} • {value:,} {unit}")
         return "\n".join(lines) or t(lang, "economy.leaderboard_empty")
+
+    async def ranking_data(
+        self,
+        guild: int,
+        couples: bool,
+        *,
+        caller_id: int = 0,
+        limit: int = 10,
+    ) -> tuple[list[dict[str, Any]], int | None, int]:
+        model: type[CoupleData | UserEconomy] = (
+            CoupleData if couples else UserEconomy
+        )
+        rows = await self.repo.ranked(model, guild, None)
+        caller_rank: int | None = None
+        caller_value = 0
+        if caller_id:
+            for idx, row in enumerate(rows, 1):
+                matched = (
+                    caller_id in row.get("partners", ())
+                    if couples
+                    else row.get("id") == caller_id
+                )
+                if matched:
+                    caller_rank = idx
+                    caller_value = int(
+                        row.get("love_points" if couples else "balance", 0)
+                    )
+                    break
+        return rows[: max(1, limit)], caller_rank, caller_value
 
     async def adjust_balance(
         self,

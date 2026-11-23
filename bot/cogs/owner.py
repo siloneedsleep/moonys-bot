@@ -176,16 +176,21 @@ class Owner(MoonCog):
     @app_commands.default_permissions(administrator=True)
     @is_bot_owner()
     async def sync(self, ctx: commands.Context[Any]) -> None:
-        """Đồng bộ toàn bộ lệnh Slash về server đích và dọn lệnh Global cũ."""
+        """Đồng bộ toàn bộ lệnh Slash lên Global và dọn lệnh cục bộ cũ."""
         await require_bot_owner(self.bot, ctx.author)
         lang = await lang_of(ctx)
         await acknowledge(ctx, private=True)
-        target_guild_id, synced = await api(
-            "Đồng bộ lệnh Slash về server đích", self.bot.sync_target_guild()
+        cleared_guilds, synced = await api(
+            "Đồng bộ lệnh Slash Global", self.bot.sync_commands()
         )
-        global_note = t(
-            lang,
-            "sync.global_cleared" if self.bot.application_id else "sync.global_skipped",
+        guild_note = (
+            t(
+                lang,
+                "sync.guild_cleared",
+                guilds=", ".join(f"`{gid}`" for gid in cleared_guilds),
+            )
+            if cleared_guilds
+            else t(lang, "sync.guild_skipped")
         )
         await respond(
             ctx,
@@ -194,8 +199,7 @@ class Owner(MoonCog):
                 lang,
                 "sync.done_body",
                 count=len(synced),
-                guild_id=target_guild_id,
-                global_note=global_note,
+                guild_note=guild_note,
             ),
             Tone.SUCCESS,
             private=True,

@@ -10,10 +10,10 @@ from bot.cogs.giveaway import validate_emoji, validate_image_url
 from bot.cogs.quarantine import configure_room, validate_role
 from bot.database.models import GuildConfig, LockdownSnapshot
 from bot.ui.greeter_v2 import GreeterPanelView
+from bot.ui.v2_factory import ComponentV2Factory, V2Palette
 from bot.ui.views import MoonModal
 from bot.utils.checks import guild_of, require_guild_owner
 from bot.utils.discord_io import Problem, api, failure
-from bot.utils.embed_factory import Tone
 from bot.utils.i18n import next_lang, t
 
 if TYPE_CHECKING:
@@ -196,11 +196,16 @@ class GiveawayThemeModal(MoonModal):
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         await self.panel.authorize(interaction)
+        guild = guild_of(interaction)
         banner = validate_image_url(self.banner.value)
         thumb = validate_image_url(self.thumbnail.value)
-        header_emoji = validate_emoji(self.header_emoji.value, "🎉")
-        bullet_emoji = validate_emoji(self.bullet_emoji.value, "🔹")
-        config = await self.panel.bot.db.config(guild_of(interaction).id)
+        header_emoji = validate_emoji(
+            self.header_emoji.value, "🎉", guild=guild, bot=self.panel.bot
+        )
+        bullet_emoji = validate_emoji(
+            self.bullet_emoji.value, "🔹", guild=guild, bot=self.panel.bot
+        )
+        config = await self.panel.bot.db.config(guild.id)
         updates: dict[str, Any] = {
             "giveaway_banner_url": banner,
             "giveaway_thumbnail_url": thumb,
@@ -279,7 +284,7 @@ class SetupView(discord.ui.LayoutView):
         super().__init__(timeout=600)
         self.bot, self.owner, self.page = bot, owner, page
         lang = config.language
-        box: discord.ui.Container = discord.ui.Container(accent_color=Tone.BRAND.value)
+        box: discord.ui.Container = discord.ui.Container(accent_color=V2Palette.BRAND)
         box.add_item(
             discord.ui.Section(
                 discord.ui.TextDisplay(
@@ -308,7 +313,7 @@ class SetupView(discord.ui.LayoutView):
                 ),
             )
         )
-        box.add_item(discord.ui.Separator())
+        box.add_item(ComponentV2Factory.separator())
         if page == 0:
             self.field_rows(box, config, ("trap", "logs", "alerts"), lang)
             box.add_item(
@@ -376,6 +381,7 @@ class SetupView(discord.ui.LayoutView):
                     SetupButton("punishment", punish_label, style=punish_style),
                 )
             )
+        box.add_item(ComponentV2Factory.footer())
         self.add_item(box)
 
     @staticmethod

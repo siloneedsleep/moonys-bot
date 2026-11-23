@@ -21,6 +21,7 @@ from bot.utils.checks import (
     require_guild_owner,
 )
 from bot.utils.discord_io import api
+from bot.utils.emoji_helper import resolve_emoji_shortcodes
 from bot.utils.i18n import DEFAULT_LANGUAGE, guild_lang, t
 
 if TYPE_CHECKING:
@@ -34,7 +35,12 @@ AUTORESPONDER_ALLOWED_MENTIONS = discord.AllowedMentions(
 )
 
 
-def render_autoresponder_text(template: str, message: discord.Message) -> str:
+def render_autoresponder_text(
+    template: str,
+    message: discord.Message,
+    *,
+    bot: discord.Client | None = None,
+) -> str:
     guild = message.guild
     author = message.author
     member_count = (
@@ -54,7 +60,7 @@ def render_autoresponder_text(template: str, message: discord.Message) -> str:
     for token, value in replacements:
         if token in rendered:
             rendered = rendered.replace(token, value)
-    return rendered
+    return resolve_emoji_shortcodes(rendered, guild, bot=bot)
 
 
 def build_autoresponder_embed(
@@ -62,10 +68,11 @@ def build_autoresponder_embed(
     message: discord.Message,
     *,
     lang: str = DEFAULT_LANGUAGE,
+    bot: discord.Client | None = None,
 ) -> discord.Embed:
-    description = render_autoresponder_text(rule.response_text, message)[:4096]
+    description = render_autoresponder_text(rule.response_text, message, bot=bot)[:4096]
     title = (
-        render_autoresponder_text(rule.embed_title, message)[:256]
+        render_autoresponder_text(rule.embed_title, message, bot=bot)[:256]
         if rule.embed_title
         else None
     )
@@ -274,10 +281,12 @@ class AutoResponder(MoonCog):
         }
         if matched.use_embed:
             send_kwargs["embed"] = build_autoresponder_embed(
-                matched, message, lang=lang
+                matched, message, lang=lang, bot=self.bot
             )
         else:
-            rendered = render_autoresponder_text(matched.response_text, message)[:2000]
+            rendered = render_autoresponder_text(
+                matched.response_text, message, bot=self.bot
+            )[:2000]
             if not rendered.strip():
                 return
             send_kwargs["content"] = rendered

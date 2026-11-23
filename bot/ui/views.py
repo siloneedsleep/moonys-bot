@@ -3,14 +3,17 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, Self, cast
 
 import discord
 
 from bot.database.models import GiveawayTemplateConfig
+from bot.ui.v2_factory import BaseV2LayoutView, ComponentV2Factory, V2Palette
 from bot.utils.checks import require_guild_owner, restriction
 from bot.utils.discord_io import Problem, api, attempt, failure, lang_of
 from bot.utils.embed_factory import EmbedFactory, Tone
+from bot.utils.emoji_helper import resolve_single_emoji
 from bot.utils.i18n import DEFAULT_LANGUAGE, t
 
 if TYPE_CHECKING:
@@ -186,8 +189,52 @@ def incident_view(
     return view
 
 
-def parse_button_emoji(raw: str | None) -> discord.PartialEmoji | None:
-    cleaned = (raw or "").strip()
+def incident_v2_view(
+    title: str,
+    body: str,
+    guild_id: int,
+    subject: int,
+    incident: int,
+    *actions: str,
+    accent_color: int | V2Palette = V2Palette.DANGER,
+    emoji: str = "",
+    subtitle: str | None = None,
+    thumbnail_url: str | None = None,
+    footer_text: str | None = "",
+    brand: str = "Moonys Community",
+    outside_text: str | None = None,
+    lang: str = DEFAULT_LANGUAGE,
+) -> BaseV2LayoutView:
+    rows: list[discord.ui.ActionRow[Any]] = []
+    if actions:
+        buttons = [
+            IncidentButton(action, guild_id, subject, incident, lang=lang)
+            for action in actions
+        ]
+        rows.append(discord.ui.ActionRow(*buttons))
+    return ComponentV2Factory.build_card(
+        title=title,
+        emoji=emoji,
+        subtitle=subtitle,
+        sections=[body] if body.strip() else [],
+        thumbnail_url=thumbnail_url,
+        action_rows=rows,
+        accent_color=accent_color,
+        footer_text=footer_text,
+        brand=brand,
+        outside_text=outside_text,
+        timeout=None,
+        lang=lang,
+    )
+
+
+def parse_button_emoji(
+    raw: str | None,
+    *,
+    guild: discord.Guild | None = None,
+    bot: discord.Client | None = None,
+) -> discord.PartialEmoji | None:
+    cleaned = resolve_single_emoji(raw, guild, bot=bot)
     if not cleaned:
         return None
     try:
@@ -350,6 +397,8 @@ def giveaway_button_items(
     preview: bool = False,
     lang: str = DEFAULT_LANGUAGE,
     template: GiveawayTemplateConfig | None = None,
+    guild_obj: discord.Guild | None = None,
+    bot: discord.Client | None = None,
 ) -> tuple[discord.ui.Item[Any], discord.ui.Item[Any]]:
     use_custom = template is not None and template.customized
     if preview:
@@ -363,18 +412,30 @@ def giveaway_button_items(
         else:
             join_item = discord.ui.Button(
                 label=f"{tpl.join_button_label} ({count})"[:80],
-                emoji=parse_button_emoji(tpl.join_button_emoji),
+                emoji=parse_button_emoji(
+                    tpl.join_button_emoji, guild=guild_obj, bot=bot
+                ),
                 style=discord.ButtonStyle.primary,
                 disabled=True,
             )
         list_item: discord.ui.Item[Any] = discord.ui.Button(
             label=tpl.list_button_label[:80],
-            emoji=parse_button_emoji(tpl.list_button_emoji),
+            emoji=parse_button_emoji(tpl.list_button_emoji, guild=guild_obj, bot=bot),
             style=discord.ButtonStyle.secondary,
             disabled=True,
         )
         return join_item, list_item
 
+    join_emoji = (
+        resolve_single_emoji(template.join_button_emoji, guild_obj, bot=bot)
+        if use_custom and template
+        else None
+    )
+    list_emoji = (
+        resolve_single_emoji(template.list_button_emoji, guild_obj, bot=bot)
+        if use_custom and template
+        else "📋"
+    )
     if ended:
         ended_label = t(lang, "buttons.giveaway_ended", count=count)
         join_item = discord.ui.Button(
@@ -390,14 +451,14 @@ def giveaway_button_items(
             count=count,
             lang=lang,
             label=template.join_button_label if use_custom and template else None,
-            emoji=template.join_button_emoji if use_custom and template else None,
+            emoji=join_emoji,
         )
     list_item = GiveawayListButton(
         guild,
         giveaway,
         lang=lang,
         label=template.list_button_label if use_custom and template else None,
-        emoji=template.list_button_emoji if use_custom and template else "📋",
+        emoji=list_emoji,
     )
     return join_item, list_item
 
@@ -567,10 +628,22 @@ class GiveawayEntrantsView(discord.ui.View):
 
 
 HelpOption = tuple[str, str, str]
-HelpRenderer = Callable[[str], Awaitable[discord.Embed]]
+
+
+@dataclass(frozen=True, slots=True)
+class HelpPage:
+    title: str
+    subtitle: str
+    sections: list[str]
+    accent_color: int = int(V2Palette.BRAND)
+    thumbnail_url: str | None = None
+    footer_text: str = ""
+
+
+HelpRenderer = Callable[[str], Awaitable[HelpPage]]
 HelpLangToggler = Callable[
     [discord.Interaction, str],
-    Awaitable[tuple[str, Sequence[HelpOption], discord.Embed]],
+    Awaitable[tuple[str, Sequence[HelpOption], HelpPage]],
 ]
 
 
@@ -587,7 +660,6 @@ class HelpSelect(discord.ui.Select):
             min_values=1,
             max_values=1,
             options=self._build_options(options, current),
-            row=0,
         )
 
     @staticmethod
@@ -620,10 +692,11 @@ class HelpSelect(discord.ui.Select):
         self.view.current = selected
         for option in self.options:
             option.default = option.value == selected
-        embed = await self.view.render(selected)
+        page = await self.view.render(selected)
+        self.view.apply_page(page)
         await api(
             "Chuyển danh mục trợ giúp",
-            interaction.response.edit_message(embed=embed, view=self.view),
+            interaction.response.edit_message(view=self.view),
         )
 
 
@@ -632,7 +705,6 @@ class HelpLanguageButton(discord.ui.Button):
         super().__init__(
             label=t(lang, "lang.toggle_button"),
             style=discord.ButtonStyle.primary,
-            row=1,
         )
 
     async def callback(self, interaction: discord.Interaction) -> None:
@@ -643,19 +715,20 @@ class HelpLanguageButton(discord.ui.Button):
             self.view.message = interaction.message
         if self.view.toggle_language is None:
             raise Problem.from_key("buttons.server_unavailable")
-        new_lang, new_options, embed = await self.view.toggle_language(
+        new_lang, new_options, page = await self.view.toggle_language(
             interaction, self.view.current
         )
         self.view.lang = new_lang
         self.label = t(new_lang, "lang.toggle_button")
         self.view.select.apply_locale(new_options, self.view.current, new_lang)
+        self.view.apply_page(page)
         await api(
             "Đổi ngôn ngữ trợ giúp",
-            interaction.response.edit_message(embed=embed, view=self.view),
+            interaction.response.edit_message(view=self.view),
         )
 
 
-class HelpView(discord.ui.View):
+class HelpView(BaseV2LayoutView):
     def __init__(
         self,
         owner: int,
@@ -663,36 +736,46 @@ class HelpView(discord.ui.View):
         render: HelpRenderer,
         *,
         initial: str = "overview",
+        initial_page: HelpPage | None = None,
         timeout: float = 60.0,
         lang: str = DEFAULT_LANGUAGE,
         toggle_language: HelpLangToggler | None = None,
     ) -> None:
-        super().__init__(timeout=timeout)
+        super().__init__(author_id=None, lang=lang, timeout=timeout)
         self.owner = owner
         self.render = render
         self.current = initial
-        self.lang = lang
         self.toggle_language = toggle_language
-        self.message: discord.Message | None = None
         self.select = HelpSelect(options, initial, lang=lang)
-        self.add_item(self.select)
-        if toggle_language is not None:
-            self.lang_button: HelpLanguageButton | None = HelpLanguageButton(lang=lang)
-            self.add_item(self.lang_button)
-        else:
-            self.lang_button = None
+        self.lang_button: HelpLanguageButton | None = (
+            HelpLanguageButton(lang=lang) if toggle_language is not None else None
+        )
+        self.apply_page(
+            initial_page
+            or HelpPage(
+                title=t(lang, "help.title"),
+                subtitle="",
+                sections=[],
+                accent_color=int(V2Palette.BRAND),
+            )
+        )
 
-    async def on_timeout(self) -> None:
-        for child in self.children:
-            if isinstance(child, (discord.ui.Select, discord.ui.Button)):
-                child.disabled = True
-        if self.message is not None:
-            await attempt("Khóa menu trợ giúp đã hết hạn", self.message.edit(view=self))
+    def apply_page(self, page: HelpPage) -> None:
+        self.clear_items()
+        rows: list[discord.ui.ActionRow[Any]] = [discord.ui.ActionRow(self.select)]
+        if self.lang_button is not None:
+            rows.append(discord.ui.ActionRow(self.lang_button))
+        self.add_item(
+            ComponentV2Factory.build_container(
+                title=page.title,
+                subtitle=page.subtitle or None,
+                sections=page.sections,
+                thumbnail_url=page.thumbnail_url,
+                action_rows=rows,
+                accent_color=page.accent_color,
+                footer_text=page.footer_text,
+            )
+        )
 
-    async def on_error(
-        self,
-        interaction: discord.Interaction,
-        error: Exception,
-        item: discord.ui.Item,
-    ) -> None:
-        await failure(interaction, error)
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return True

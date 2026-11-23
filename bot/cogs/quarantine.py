@@ -9,7 +9,8 @@ from discord.ext import commands
 
 from bot.config import ALLOWED_GUILD_ID
 from bot.database.models import Case, GuildConfig, LockdownSnapshot, QuarantineSnapshot
-from bot.ui.views import IncidentButton, incident_view
+from bot.ui.v2_factory import V2Palette, user_avatar_url
+from bot.ui.views import IncidentButton, incident_v2_view
 from bot.utils.checks import (
     MoonCog,
     check_bot_owner,
@@ -27,7 +28,7 @@ from bot.utils.discord_io import (
     respond,
     safe_guild_channels,
 )
-from bot.utils.embed_factory import EmbedFactory, Tone
+from bot.utils.embed_factory import Tone
 from bot.utils.i18n import t
 from bot.utils.security_helpers import (
     assignable,
@@ -440,25 +441,26 @@ class Quarantine(MoonCog):
                         raise
                     case.panel = 0
             if not case.panel:
-                panel = await api(
-                    "Gửi hồ sơ vụ việc",
-                    thread.send(
-                        embed=EmbedFactory.build(
-                            t(lang, "quarantine.panel_title"),
-                            t(
-                                lang,
-                                "quarantine.panel_body",
-                                member=member.mention,
-                                reason=case.reason,
-                            ),
-                            Tone.WARN,
-                            lang=lang,
-                        ),
-                        view=incident_view(
-                            guild.id, member.id, thread.id, "restore", "ban", lang=lang
-                        ),
+                dossier_view = incident_v2_view(
+                    t(lang, "quarantine.panel_title"),
+                    t(
+                        lang,
+                        "quarantine.panel_body",
+                        member=member.mention,
+                        reason=case.reason,
                     ),
+                    guild.id,
+                    member.id,
+                    thread.id,
+                    "restore",
+                    "ban",
+                    emoji="🔒",
+                    thumbnail_url=user_avatar_url(member),
+                    accent_color=V2Palette.DANGER,
+                    brand=guild.name,
+                    lang=lang,
                 )
+                panel = await api("Gửi hồ sơ vụ việc", thread.send(view=dossier_view))
                 case.panel = panel.id
             case.phase = "open"
             await self.bot.db.save(case)

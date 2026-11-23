@@ -5,10 +5,10 @@ from typing import TYPE_CHECKING, Any
 import discord
 
 from bot.database.models import BotPresenceConfig
+from bot.ui.v2_factory import ComponentV2Factory, V2Palette
 from bot.ui.views import MoonModal
 from bot.utils.checks import require_bot_owner
 from bot.utils.discord_io import Problem, api, attempt, failure
-from bot.utils.embed_factory import Tone
 from bot.utils.i18n import DEFAULT_LANGUAGE, t
 
 if TYPE_CHECKING:
@@ -22,10 +22,10 @@ STATUS_MAP: dict[str, discord.Status] = {
     "invisible": discord.Status.invisible,
 }
 STATUS_ACCENT_COLORS: dict[str, int] = {
-    "online": Tone.SUCCESS.value,
-    "idle": Tone.WARN.value,
-    "dnd": Tone.DANGER.value,
-    "invisible": 0x747F8D,
+    "online": int(V2Palette.SUCCESS),
+    "idle": int(V2Palette.WARNING),
+    "dnd": int(V2Palette.DANGER),
+    "invisible": int(V2Palette.SLATE),
 }
 STREAMING_ACCENT_COLOR = 0x9146FF
 
@@ -343,7 +343,7 @@ class PresenceControlView(discord.ui.LayoutView):
         accent = (
             STREAMING_ACCENT_COLOR
             if config.activity_type == "streaming" and config.stream_url
-            else STATUS_ACCENT_COLORS.get(config.status, Tone.BRAND.value)
+            else STATUS_ACCENT_COLORS.get(config.status, int(V2Palette.BRAND))
         )
         box: discord.ui.Container = discord.ui.Container(accent_color=accent)
         box.add_item(
@@ -351,7 +351,7 @@ class PresenceControlView(discord.ui.LayoutView):
                 render_presence_preview(config, cog.bot, lang, closed=closed)
             )
         )
-        box.add_item(discord.ui.Separator(spacing=discord.SeparatorSpacing.small))
+        box.add_item(ComponentV2Factory.separator())
 
         self.status_select = PresenceStatusSelect(config.status, lang, disabled=closed)
         self.activity_select = PresenceActivitySelect(
@@ -374,6 +374,7 @@ class PresenceControlView(discord.ui.LayoutView):
         box.add_item(discord.ui.ActionRow(self.status_select))
         box.add_item(discord.ui.ActionRow(self.activity_select))
         box.add_item(discord.ui.ActionRow(self.edit_button, self.close_button))
+        box.add_item(ComponentV2Factory.footer())
         self.add_item(box)
 
     async def authorize(self, interaction: discord.Interaction) -> None:

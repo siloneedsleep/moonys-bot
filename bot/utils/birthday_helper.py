@@ -11,6 +11,7 @@ from bot.cogs.giveaway import parse_hex_color
 from bot.database.models import BirthdayConfig
 from bot.utils.discord_io import Problem
 from bot.utils.embed_factory import EmbedFactory, Tone
+from bot.utils.emoji_helper import resolve_emoji_shortcodes
 from bot.utils.i18n import DEFAULT_LANGUAGE, t
 
 MIN_BIRTH_YEAR = 1950
@@ -168,6 +169,7 @@ def render_birthday_text(
     age: int | None,
     reward_mooncoin: int,
     lang: str = DEFAULT_LANGUAGE,
+    bot: discord.Client | None = None,
 ) -> str:
     if not template:
         return ""
@@ -185,7 +187,7 @@ def render_birthday_text(
         lambda match: mapping[match.group(1)],
         template.replace("\\n", "\n"),
     )
-    return rendered.strip()
+    return resolve_emoji_shortcodes(rendered.strip(), guild, bot=bot)
 
 
 def build_birthday_celebration_payload(
@@ -195,6 +197,7 @@ def build_birthday_celebration_payload(
     *,
     age: int | None,
     lang: str = DEFAULT_LANGUAGE,
+    bot: discord.Client | None = None,
 ) -> tuple[str, discord.Embed, discord.AllowedMentions]:
     outside = render_birthday_text(
         cfg.outside_text,
@@ -203,6 +206,7 @@ def build_birthday_celebration_payload(
         age=age,
         reward_mooncoin=cfg.reward_mooncoin,
         lang=lang,
+        bot=bot,
     )
     if cfg.ping_everyone and "@everyone" not in outside:
         outside = f"@everyone {outside}".strip()
@@ -214,6 +218,7 @@ def build_birthday_celebration_payload(
             age=age,
             reward_mooncoin=cfg.reward_mooncoin,
             lang=lang,
+            bot=bot,
         )
         or f"🎉 HAPPY BIRTHDAY {member.display_name}!"
     )
@@ -224,6 +229,7 @@ def build_birthday_celebration_payload(
         age=age,
         reward_mooncoin=cfg.reward_mooncoin,
         lang=lang,
+        bot=bot,
     )
     embed = EmbedFactory.build(title, description, Tone.LOVE, lang=lang)
     embed.color = parse_hex_color(cfg.embed_color, fallback=Tone.LOVE.value)

@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Self
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import discord
 from discord.ext import commands
@@ -51,6 +51,7 @@ from bot.ui.embed_builder_v2 import (
     EmbedMetaModal,
 )
 from bot.ui.setup_v2 import PAGES, GiveawayThemeModal, SetupView
+from bot.ui.v2_factory import extract_v2_text
 from bot.ui.views import (
     GiveawayEntrantsView,
     GiveawayJoinButton,
@@ -106,8 +107,9 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.bot.__aexit__, None, None, None)
         with patch.object(self.bot.tree, "sync", AsyncMock(return_value=[])) as sync:
             await self.bot.setup_hook()
-            sync.assert_awaited_once_with(
-                guild=discord.Object(id=DEFAULT_TARGET_GUILD_ID)
+            self.assertEqual(
+                sync.await_args_list,
+                [call(guild=discord.Object(id=DEFAULT_TARGET_GUILD_ID)), call()],
             )
         # The fixture uses a small synthetic guild ID for the existing feature tests.
         allow_test_guild = patch(
@@ -994,12 +996,15 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         # 1. Overview for regular member hides Admin Setup & admin commands
         reg_ctx = make_ctx(regular)
         await help_cog.help_command.callback(help_cog, reg_ctx, None)
-        reg_embed = reg_ctx.send.await_args.kwargs["embed"]
-        reg_view = reg_ctx.send.await_args.kwargs["view"]
+        reg_kwargs = reg_ctx.send.await_args.kwargs
+        self.assertNotIn("embed", reg_kwargs)
+        self.assertNotIn("content", reg_kwargs)
+        reg_view = reg_kwargs["view"]
         self.assertIsInstance(reg_view, HelpView)
+        self.assertIsInstance(reg_view, discord.ui.LayoutView)
         self.assertEqual(reg_view.timeout, 60.0)
-        self.assertIn("`!`", reg_embed.description)
-        select = reg_view.children[0]
+        self.assertIn("`!`", extract_v2_text(reg_view))
+        select = reg_view.select
         self.assertIsInstance(select, HelpSelect)
         option_keys = [opt.value for opt in select.options]
         self.assertEqual(
@@ -1017,18 +1022,20 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("admin", option_keys)
 
-        # Switching category via Select updates embed with both slash & prefix syntax
+        # Switching category via Select updates V2 Container with both slash & prefix syntax
         inter = MagicMock(spec=discord.Interaction)
         inter.user = regular
         inter.message = reg_view.message
         inter.response.edit_message = AsyncMock()
         select._values = ["economy"]
         await select.callback(inter)
-        econ_embed = inter.response.edit_message.await_args.kwargs["embed"]
-        self.assertIn("`/daily`", econ_embed.description)
-        self.assertIn("`!daily`", econ_embed.description)
-        self.assertNotIn("/gend", econ_embed.description)
-        self.assertNotIn("/greroll", econ_embed.description)
+        econ_kwargs = inter.response.edit_message.await_args.kwargs
+        self.assertNotIn("embed", econ_kwargs)
+        econ_text = extract_v2_text(econ_kwargs["view"])
+        self.assertIn("`/daily`", econ_text)
+        self.assertIn("`!daily`", econ_text)
+        self.assertNotIn("/gend", econ_text)
+        self.assertNotIn("/greroll", econ_text)
 
         # Non-owner attempting to use Select is rejected
         other_inter = MagicMock(spec=discord.Interaction)
@@ -1045,7 +1052,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         admin_ctx = make_ctx(admin)
         await help_cog.help_command.callback(help_cog, admin_ctx, None)
         admin_view = admin_ctx.send.await_args.kwargs["view"]
-        admin_select = admin_view.children[0]
+        admin_select = admin_view.select
         self.assertIn("admin", [opt.value for opt in admin_select.options])
         admin_inter = MagicMock(spec=discord.Interaction)
         admin_inter.user = admin
@@ -1053,10 +1060,10 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         admin_inter.response.edit_message = AsyncMock()
         admin_select._values = ["admin"]
         await admin_select.callback(admin_inter)
-        admin_embed = admin_inter.response.edit_message.await_args.kwargs["embed"]
-        self.assertIn("`/setup`", admin_embed.description)
-        self.assertIn("`[Owner Server]`", admin_embed.description)
-        self.assertIn("`/say`", admin_embed.description)
+        admin_text = extract_v2_text(admin_inter.response.edit_message.await_args.kwargs["view"])
+        self.assertIn("`/setup`", admin_text)
+        self.assertIn("`[Owner Server]`", admin_text)
+        self.assertIn("`/say`", admin_text)
 
         # 3. Single-command lookup: blocked for non-admin on admin commands & unknown commands
         for hidden_cmd in ("setup", "panic", "gend", "greroll", "nonexistent"):
@@ -1071,20 +1078,22 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         )
         daily_ctx = make_ctx(regular)
         await help_cog.help_command.callback(help_cog, daily_ctx, "!daily")
-        daily_embed = daily_ctx.send.await_args.kwargs["embed"]
-        self.assertIn("`/daily`", daily_embed.description)
-        self.assertIn("`!daily`", daily_embed.description)
-        self.assertIn("Once per UTC day", daily_embed.description)
-        self.assertIn("WHITELIST", daily_embed.description)
-        self.assertIn("Blocked in this channel", daily_embed.description)
+        daily_view = daily_ctx.send.await_args.kwargs["view"]
+        self.assertIsInstance(daily_view, discord.ui.LayoutView)
+        daily_text = extract_v2_text(daily_view)
+        self.assertIn("`/daily`", daily_text)
+        self.assertIn("`!daily`", daily_text)
+        self.assertIn("Once per UTC day", daily_text)
+        self.assertIn("WHITELIST", daily_text)
+        self.assertIn("Blocked in this channel", daily_text)
 
         # Owner lookup of /gcreate displays parameters & Event Manager permissions
         gcreate_ctx = make_ctx(admin)
         await help_cog.help_command.callback(help_cog, gcreate_ctx, "/gcreate")
-        gcreate_embed = gcreate_ctx.send.await_args.kwargs["embed"]
-        self.assertIn("`prize`", gcreate_embed.description)
-        self.assertIn("`auto_coin_payout`", gcreate_embed.description)
-        self.assertIn("Event Manager", gcreate_embed.description)
+        gcreate_text = extract_v2_text(gcreate_ctx.send.await_args.kwargs["view"])
+        self.assertIn("`prize`", gcreate_text)
+        self.assertIn("`auto_coin_payout`", gcreate_text)
+        self.assertIn("Event Manager", gcreate_text)
 
         # 4. Autocomplete hides Event Manager & admin commands from regular members
         reg_auto = await help_cog.help_autocomplete(SimpleNamespace(user=regular), "g")
@@ -1387,9 +1396,13 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             reply_kwargs = target_msg.reply.await_args.kwargs
             self.assertFalse(reply_kwargs["mention_author"])
             self.assertEqual(reply_kwargs["files"], [fake_file])
-            self.assertEqual(reply_kwargs["embed"].title, "Thông báo")
-            self.assertEqual(reply_kwargs["embed"].description, "Thông báo bảo trì")
+            self.assertNotIn("embed", reply_kwargs)
             self.assertNotIn("content", reply_kwargs)
+            say_v2 = reply_kwargs["view"]
+            self.assertIsInstance(say_v2, discord.ui.LayoutView)
+            say_v2_text = extract_v2_text(say_v2)
+            self.assertIn("Thông báo", say_v2_text)
+            self.assertIn("Thông báo bảo trì", say_v2_text)
 
         # 3. Invalid reply link/ID raises Problem
         with self.assertRaises(Problem):
@@ -1596,7 +1609,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
                 0xD64550,
             )
 
-        # Owner Server clicking HelpLanguageButton toggles DB & refreshes Embed + View live
+        # Owner Server clicking HelpLanguageButton toggles DB & refreshes V2 View live
         good_inter = MagicMock(spec=discord.Interaction)
         good_inter.client = self.bot
         good_inter.guild = guild
@@ -1606,8 +1619,10 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         await lang_btn.callback(good_inter)
         self.assertEqual((await self.bot.db.config(guild.id)).language, "en")
         self.assertEqual(lang_btn.label, "🌐 Language: English / Tiếng Việt")
-        switched_embed = good_inter.response.edit_message.await_args.kwargs["embed"]
-        self.assertEqual(switched_embed.title, "Moonys BOT • Help Center")
+        edit_kwargs = good_inter.response.edit_message.await_args.kwargs
+        self.assertNotIn("embed", edit_kwargs)
+        switched_view = edit_kwargs["view"]
+        self.assertIn("Moonys BOT • Help Center", extract_v2_text(switched_view))
         self.assertEqual(help_view.select.placeholder, "Select a category...")
 
         # 3. SetupView Components V2 includes language button and refreshes in both locales
@@ -2477,40 +2492,46 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
                 verify_role=verify_role,
             )
             kwargs = send_mock.await_args.kwargs
-            embed = kwargs["embed"]
-            self.assertEqual(
-                embed.author.name, f"HỆ THỐNG QUẢN TRỊ {guild.name.upper()}"
-            )
-            self.assertEqual(embed.title, "📜 NỘI QUY CỘNG ĐỒNG MOONYS")
-            self.assertLessEqual(len(embed.description), 4096)
-            self.assertIn("https://discord.com/terms", embed.description)
-            self.assertIn("https://discord.com/guidelines", embed.description)
-            self.assertIn("**5.", embed.description)
-            self.assertIn("> ", embed.description)
-            self.assertEqual(
-                embed.thumbnail.url, "https://cdn.example.com/server-icon.png"
-            )
-            self.assertEqual(
-                embed.image.url, "https://cdn.example.com/rules-banner.png"
-            )
-            self.assertEqual(
-                embed.footer.text,
+            self.assertNotIn("embed", kwargs)
+            self.assertNotIn("content", kwargs)
+            rules_card = kwargs["view"]
+            self.assertIsInstance(rules_card, discord.ui.LayoutView)
+            self.assertTrue(rules_card.is_persistent())
+            rules_text = extract_v2_text(rules_card)
+            self.assertIn(f"HỆ THỐNG QUẢN TRỊ {guild.name.upper()}", rules_text)
+            self.assertIn("📜 NỘI QUY CỘNG ĐỒNG MOONYS", rules_text)
+            self.assertIn("https://discord.com/terms", rules_text)
+            self.assertIn("https://discord.com/guidelines", rules_text)
+            self.assertIn("**5.", rules_text)
+            self.assertIn("> ", rules_text)
+            self.assertIn(
                 f"{guild.name} • Tuân thủ nội quy để giữ môi trường văn minh",
+                rules_text,
             )
-            self.assertEqual(embed.footer.icon_url, "https://cdn.example.com/bot.png")
-            self.assertIsNotNone(embed.timestamp)
-            self.assertTrue(kwargs["view"].is_persistent())
+            thumb_item = next(
+                c for c in rules_card.walk_children() if isinstance(c, discord.ui.Thumbnail)
+            )
             self.assertEqual(
-                kwargs["view"].children[0].item.custom_id,
-                f"rules:agree:{verify_role.id}",
+                thumb_item.media.url, "https://cdn.example.com/server-icon.png"
             )
+            gallery_item = next(
+                c for c in rules_card.walk_children() if isinstance(c, discord.ui.MediaGallery)
+            )
+            self.assertEqual(
+                gallery_item.items[0].media.url,
+                "https://cdn.example.com/rules-banner.png",
+            )
+            agree_btn = next(
+                c for c in rules_card.walk_children() if isinstance(c, RulesAgreeButton)
+            )
+            self.assertEqual(agree_btn.item.custom_id, f"rules:agree:{verify_role.id}")
             self.assertTrue(
                 owner_inter.followup.send.await_args.kwargs["ephemeral"]
                 if owner_inter.followup.send.await_count
                 else owner_inter.response.send_message.await_args.kwargs["ephemeral"]
             )
 
-            # /say with use_embed=True sets guild.icon.url as thumbnail automatically
+            # /say with use_embed=True sets guild.icon.url as V2 Section Thumbnail automatically
             say_inter = _make_inter(guild_owner)
             say_inter.edit_original_response = AsyncMock()
             say_inter.delete_original_response = AsyncMock()
@@ -2526,12 +2547,19 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
                     use_embed=True,
                     title="Tin tức",
                 )
-            say_embed = send_mock.await_args.kwargs["embed"]
+            say_kwargs = send_mock.await_args.kwargs
+            self.assertNotIn("embed", say_kwargs)
+            self.assertNotIn("content", say_kwargs)
+            say_thumb = next(
+                c
+                for c in say_kwargs["view"].walk_children()
+                if isinstance(c, discord.ui.Thumbnail)
+            )
             self.assertEqual(
-                say_embed.thumbnail.url, "https://cdn.example.com/server-icon.png"
+                say_thumb.media.url, "https://cdn.example.com/server-icon.png"
             )
 
-        # Fallback thumbnail to bot avatar when server has no icon
+        # Fallback thumbnail to bot avatar when server has no icon & no RulesAgreeButton when omitted
         with (
             patch.object(Moonys, "user", property(lambda _: fake_bot_user)),
             patch.object(discord.Guild, "icon", property(lambda _: None)),
@@ -2540,9 +2568,14 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             ) as send_fallback,
         ):
             await admin_cog.rules.callback(admin_cog, _make_inter(guild_owner))
-            fb_embed = send_fallback.await_args.kwargs["embed"]
-            self.assertEqual(fb_embed.thumbnail.url, "https://cdn.example.com/bot.png")
-            self.assertNotIn("view", send_fallback.await_args.kwargs)
+            fb_view = send_fallback.await_args.kwargs["view"]
+            fb_thumb = next(
+                c for c in fb_view.walk_children() if isinstance(c, discord.ui.Thumbnail)
+            )
+            self.assertEqual(fb_thumb.media.url, "https://cdn.example.com/bot.png")
+            self.assertFalse(
+                any(isinstance(c, RulesAgreeButton) for c in fb_view.walk_children())
+            )
 
         # 3. Persistent RulesAgreeButton grants role on first click & detects already-verified
         m = re.fullmatch(
@@ -2826,7 +2859,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         bot_owner.guild = guild
         bot_owner.guild_permissions = discord.Permissions.none()
 
-        # 1. Default target guild is 1363104385135153192 and in-memory tree stays intact
+        # 1. Default target guild is 1363104385135153192 and commands live globally (no guild duplicates)
         self.assertEqual(DEFAULT_TARGET_GUILD_ID, 1363104385135153192)
         self.assertEqual(self.bot.settings.target_guild_id, 1363104385135153192)
         self.assertEqual(len(self.bot.tree.get_commands()), 63)
@@ -2836,13 +2869,25 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
                     guild=discord.Object(id=DEFAULT_TARGET_GUILD_ID)
                 )
             ),
-            63,
+            0,
         )
 
-        # 2. Sync the target guild and retain local command definitions.
+        # 2. Global sync clears leftover guild-scoped commands first, then syncs globally.
         fake_synced = [
             SimpleNamespace(name=c.name) for c in self.bot.tree.get_commands()
         ]
+        dev_guild_id = 555555
+        self.bot.settings = Settings(
+            "offline",
+            "!",
+            "",
+            "test",
+            Path(":memory:"),
+            dev_guild=dev_guild_id,
+            owner_id=777,
+        )
+        self.bot.tree.copy_global_to(guild=discord.Object(id=DEFAULT_TARGET_GUILD_ID))
+        self.bot.tree.copy_global_to(guild=discord.Object(id=dev_guild_id))
         with (
             patch.object(Moonys, "application_id", property(lambda _: 999888777)),
             patch.object(
@@ -2852,15 +2897,57 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
                 self.bot.http, "bulk_upsert_global_commands", AsyncMock(return_value=[])
             ) as mock_clear_global,
         ):
-            target_id, synced = await self.bot.sync_target_guild()
-            self.assertEqual(target_id, 1363104385135153192)
+            cleared_guilds, synced = await self.bot.sync_commands()
+            self.assertEqual(cleared_guilds, [1363104385135153192, dev_guild_id])
             self.assertEqual(len(synced), 63)
-            mock_sync.assert_awaited_once_with(
-                guild=discord.Object(id=1363104385135153192)
+            self.assertEqual(
+                mock_sync.await_args_list,
+                [
+                    call(guild=discord.Object(id=1363104385135153192)),
+                    call(guild=discord.Object(id=dev_guild_id)),
+                    call(),
+                ],
             )
             mock_clear_global.assert_not_awaited()
+            self.assertEqual(
+                len(
+                    self.bot.tree.get_commands(
+                        guild=discord.Object(id=DEFAULT_TARGET_GUILD_ID)
+                    )
+                ),
+                0,
+            )
+            self.assertEqual(
+                len(self.bot.tree.get_commands(guild=discord.Object(id=dev_guild_id))),
+                0,
+            )
             # In-memory global command tree MUST NOT be wiped
             self.assertEqual(len(self.bot.tree.get_commands()), 63)
+
+        # Resilience: guild clear failure does not prevent global sync
+        self.bot.settings = Settings(
+            "offline", "!", "", "test", Path(":memory:"), None, owner_id=777
+        )
+        with patch.object(
+            self.bot.tree,
+            "sync",
+            AsyncMock(
+                side_effect=[
+                    discord.HTTPException(
+                        SimpleNamespace(status=403, reason="Missing Access"),  # type: ignore[arg-type]
+                        "no access",
+                    ),
+                    fake_synced,
+                ]
+            ),
+        ) as mock_resilient_sync:
+            cleared_guilds, synced = await self.bot.sync_commands()
+            self.assertEqual(cleared_guilds, [])
+            self.assertEqual(len(synced), 63)
+            self.assertEqual(
+                mock_resilient_sync.await_args_list,
+                [call(guild=discord.Object(id=1363104385135153192)), call()],
+            )
 
         # 3. /sync & !sync reject regular members and Guild Owners (Owner BOT only)
         def _make_ctx(author: discord.Member) -> MagicMock:
@@ -2877,7 +2964,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
                 await owner_cog.sync.callback(owner_cog, _make_ctx(denied))
             self.assertEqual(err.exception.rank, "Owner BOT")
 
-        # 4. Owner BOT syncs the authorized guild and receives a Vietnamese embed.
+        # 4. Owner BOT syncs globally and receives a Vietnamese embed.
         with (
             patch.object(Moonys, "application_id", property(lambda _: 999888777)),
             patch.object(
@@ -2889,12 +2976,13 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         ):
             ok_ctx = _make_ctx(bot_owner)
             await owner_cog.sync.callback(owner_cog, ok_ctx)
-            mock_sync.assert_awaited_once_with(
-                guild=discord.Object(id=1363104385135153192)
+            self.assertEqual(
+                mock_sync.await_args_list,
+                [call(guild=discord.Object(id=1363104385135153192)), call()],
             )
             mock_clear_global.assert_not_awaited()
             embed = ok_ctx.send.await_args.kwargs["embed"]
-            self.assertIn("Đã đồng bộ lệnh Slash thành công", embed.title)
+            self.assertIn("Đã đồng bộ lệnh Slash Global thành công", embed.title)
             self.assertIn("63", embed.description)
             self.assertIn("1363104385135153192", embed.description)
             self.assertEqual(len(self.bot.tree.get_commands()), 63)
@@ -3167,8 +3255,8 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             h_ctx.interaction = None
             h_ctx.send = AsyncMock()
             await help_cog.help_command.callback(help_cog, h_ctx, query)
-            embed = h_ctx.send.await_args.kwargs["embed"]
-            self.assertIn(expected, embed.title)
+            view = h_ctx.send.await_args.kwargs["view"]
+            self.assertIn(expected, extract_v2_text(view))
 
     async def test_serverinfo_embed_and_compact_shortcuts_in_help(self) -> None:
         guild = self.guild
@@ -3193,26 +3281,33 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             patch.object(discord.Guild, "banner", property(lambda _: fake_banner)),
         ):
             await util_cog.serverinfo.callback(util_cog, ctx)
-            embed = ctx.send.await_args.kwargs["embed"]
-            self.assertEqual(embed.author.name, guild.name)
-            self.assertEqual(embed.author.icon_url, fake_icon.url)
-            self.assertEqual(embed.title, "📊 THÔNG TIN MÁY CHỦ")
-            self.assertEqual(embed.thumbnail.url, fake_icon.url)
-            self.assertEqual(embed.image.url, fake_banner.url)
-            self.assertEqual(len(embed.fields), 8)
-            field_map = {f.name: f.value for f in embed.fields}
-            self.assertIn("<@99>", field_map["👑 Chủ sở hữu"])
-            self.assertEqual(field_map["🆔 ID Máy chủ"], f"`{guild.id}`")
-            self.assertIn("Con người: **3**", field_map["👥 Thành viên (4)"])
-            self.assertIn("Bot: **1**", field_map["👥 Thành viên (4)"])
-            self.assertIn("Kênh chữ: **1**", field_map["💬 Kênh (1)"])
-            self.assertIn("4** vai trò", field_map["🎭 Vai trò & Emoji"])
-            self.assertIn("Cấp 0", field_map["🚀 Cấp độ Boost"])
-            self.assertIn("Đang tắt", field_map["🛡️ Bảo mật Moonys"])
-            self.assertIn(member.display_name, embed.footer.text)
-            self.assertIsNotNone(embed.timestamp)
+            info_kwargs = ctx.send.await_args.kwargs
+            self.assertNotIn("embed", info_kwargs)
+            self.assertNotIn("content", info_kwargs)
+            info_view = info_kwargs["view"]
+            self.assertIsInstance(info_view, discord.ui.LayoutView)
+            info_text = extract_v2_text(info_view)
+            self.assertIn(guild.name, info_text)
+            self.assertIn("📊 THÔNG TIN MÁY CHỦ", info_text)
+            self.assertIn(f"`{guild.id}`", info_text)
+            self.assertIn("<@99>", info_text)
+            self.assertIn("Con người: **3**", info_text)
+            self.assertIn("Bot: **1**", info_text)
+            self.assertIn("Kênh chữ: **1**", info_text)
+            self.assertIn("4** vai trò", info_text)
+            self.assertIn("Cấp 0", info_text)
+            self.assertIn("Đang tắt", info_text)
+            self.assertIn(member.display_name, info_text)
+            info_thumb = next(
+                c for c in info_view.walk_children() if isinstance(c, discord.ui.Thumbnail)
+            )
+            self.assertEqual(info_thumb.media.url, fake_icon.url)
+            info_banner = next(
+                c for c in info_view.walk_children() if isinstance(c, discord.ui.MediaGallery)
+            )
+            self.assertEqual(info_banner.items[0].media.url, fake_banner.url)
 
-            # Active Panic Mode reflected in Moonys Security field
+            # Active Panic Mode reflected in Moonys Security section
             await self.bot.db.save(LockdownSnapshot(guild.id))
             ctx2 = MagicMock(spec=commands.Context)
             ctx2.bot = self.bot
@@ -3222,9 +3317,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             ctx2.interaction = None
             ctx2.send = AsyncMock()
             await util_cog.serverinfo.callback(util_cog, ctx2)
-            embed2 = ctx2.send.await_args.kwargs["embed"]
-            sec_val = next(f.value for f in embed2.fields if "Bảo mật" in f.name)
-            self.assertIn("Đang bật", sec_val)
+            self.assertIn("Đang bật", extract_v2_text(ctx2.send.await_args.kwargs["view"]))
 
         # /help Utility & Economy categories display compact shortcuts (`msi`, `mb`, `md`, `mcf`)
         h_ctx = MagicMock(spec=commands.Context)
@@ -3237,7 +3330,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         h_ctx.send = AsyncMock(return_value=h_msg)
         await help_cog.help_command.callback(help_cog, h_ctx, None)
         h_view = h_ctx.send.await_args.kwargs["view"]
-        h_select = h_view.children[0]
+        h_select = h_view.select
 
         inter = MagicMock(spec=discord.Interaction)
         inter.user = member
@@ -3245,16 +3338,16 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         inter.response.edit_message = AsyncMock()
         h_select._values = ["utility"]
         await h_select.callback(inter)
-        util_embed = inter.response.edit_message.await_args.kwargs["embed"]
-        self.assertIn("`/serverinfo`", util_embed.description)
-        self.assertIn("`msi`", util_embed.description)
+        util_text = extract_v2_text(inter.response.edit_message.await_args.kwargs["view"])
+        self.assertIn("`/serverinfo`", util_text)
+        self.assertIn("`msi`", util_text)
 
         h_select._values = ["economy"]
         await h_select.callback(inter)
-        econ_embed = inter.response.edit_message.await_args.kwargs["embed"]
-        self.assertIn("`mb`", econ_embed.description)
-        self.assertIn("`md`", econ_embed.description)
-        self.assertIn("`mcf`", econ_embed.description)
+        econ_text = extract_v2_text(inter.response.edit_message.await_args.kwargs["view"])
+        self.assertIn("`mb`", econ_text)
+        self.assertIn("`md`", econ_text)
+        self.assertIn("`mcf`", econ_text)
 
     async def test_addrole_command_permissions_validation_and_audit_log(self) -> None:
         guild = self.guild
@@ -3589,7 +3682,9 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             test_inter = _make_interaction(guild_owner)
             await panel.handle_action(test_inter, "test")
             mock_test_send.assert_awaited_once()
-            self.assertIn("embed", mock_test_send.await_args.kwargs)
+            self.assertIn("view", mock_test_send.await_args.kwargs)
+            self.assertNotIn("embed", mock_test_send.await_args.kwargs)
+            self.assertNotIn("content", mock_test_send.await_args.kwargs)
             test_reply = test_inter.response.send_message.await_args.kwargs["embed"]
             self.assertIn("Test thành công", test_reply.title)
 
@@ -3649,28 +3744,37 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             mock_auto_roles.assert_not_awaited()
             self.assertEqual(sent_by_channel, [])
 
-            # Human join triggers auto-roles (only missing role_staff) + Welcome 1 (Embed) + Welcome 2 (Plain Text)
+            # Human join triggers auto-roles (only missing role_staff) + Welcome 1 (Components V2) + Welcome 2 (Plain Text)
             await greeter_cog.on_member_join(member_target)
             mock_auto_roles.assert_awaited_once()
             self.assertEqual(mock_auto_roles.await_args.args, (role_staff,))
             self.assertEqual([ch_id for ch_id, _ in sent_by_channel], [201, 202])
             w1_kwargs = sent_by_channel[0][1]
             w2_kwargs = sent_by_channel[1][1]
-            self.assertIn("embed", w1_kwargs)
-            self.assertEqual(
-                w1_kwargs["embed"].image.url, "https://cdn.example.com/welcome.gif"
+            self.assertNotIn("embed", w1_kwargs)
+            self.assertNotIn("content", w1_kwargs)
+            w1_view = w1_kwargs["view"]
+            self.assertIsInstance(w1_view, discord.ui.LayoutView)
+            w1_banner = next(
+                c for c in w1_view.walk_children() if isinstance(c, discord.ui.MediaGallery)
             )
+            self.assertEqual(
+                w1_banner.items[0].media.url, "https://cdn.example.com/welcome.gif"
+            )
+            self.assertIn(f"<@{member_target.id}>", extract_v2_text(w1_view))
             self.assertTrue(w1_kwargs["allowed_mentions"].users)
             self.assertNotIn("embed", w2_kwargs)
             self.assertIn(f"<@{member_target.id}>", w2_kwargs["content"])
 
-            # Human leave triggers Goodbye Embed in channel 203
+            # Human leave triggers Goodbye Components V2 in channel 203
             sent_by_channel.clear()
             await greeter_cog.on_member_remove(member_target)
             self.assertEqual([ch_id for ch_id, _ in sent_by_channel], [203])
-            self.assertIn("embed", sent_by_channel[0][1])
+            bye_kwargs = sent_by_channel[0][1]
+            self.assertNotIn("embed", bye_kwargs)
+            self.assertNotIn("content", bye_kwargs)
             self.assertIn(
-                member_target.display_name, sent_by_channel[0][1]["embed"].description
+                member_target.display_name, extract_v2_text(bye_kwargs["view"])
             )
 
         # 5. /setup shortcut button opens GreeterPanelView & /help lists /welcome under [Owner Server]
@@ -5006,33 +5110,37 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         reg_help_ctx.channel = announce_channel
         await help_cog.help_command.callback(help_cog, reg_help_ctx, None)
         reg_view = reg_help_ctx.send.await_args.kwargs["view"]
-        reg_select = reg_view.children[0]
+        reg_select = reg_view.select
         reg_select._values = ["utility"]
         reg_inter = _make_inter(member_a)
         reg_inter.message = reg_view.message
         await reg_select.callback(reg_inter)
-        reg_util_embed = reg_inter.response.edit_message.await_args.kwargs["embed"]
+        reg_util_text = extract_v2_text(
+            reg_inter.response.edit_message.await_args.kwargs["view"]
+        )
         for user_cmd in (
             "birthday",
             "birthday-set",
             "birthday-list",
             "birthday-remove",
         ):
-            self.assertIn(f"`/{user_cmd}`", reg_util_embed.description)
-        self.assertNotIn("`/birthday-config`", reg_util_embed.description)
+            self.assertIn(f"`/{user_cmd}`", reg_util_text)
+        self.assertNotIn("`/birthday-config`", reg_util_text)
 
         owner_help_ctx = _make_ctx(guild_owner)
         owner_help_ctx.channel = announce_channel
         await help_cog.help_command.callback(help_cog, owner_help_ctx, None)
         owner_view = owner_help_ctx.send.await_args.kwargs["view"]
-        owner_select = owner_view.children[0]
+        owner_select = owner_view.select
         owner_select._values = ["utility"]
         owner_inter = _make_inter(guild_owner)
         owner_inter.message = owner_view.message
         await owner_select.callback(owner_inter)
-        owner_util_embed = owner_inter.response.edit_message.await_args.kwargs["embed"]
-        self.assertIn("`/birthday-config`", owner_util_embed.description)
-        self.assertIn("[Owner Server]", owner_util_embed.description)
+        owner_util_text = extract_v2_text(
+            owner_inter.response.edit_message.await_args.kwargs["view"]
+        )
+        self.assertIn("`/birthday-config`", owner_util_text)
+        self.assertIn("[Owner Server]", owner_util_text)
 
     async def test_emoji_and_sticker_stealer_commands_batch_reply_slots_and_help(
         self,
@@ -5436,24 +5544,24 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         reg_help = _make_ctx(member_regular)
         await help_cog.help_command.callback(help_cog, reg_help, None)
         reg_view = reg_help.send.await_args.kwargs["view"]
-        reg_sel = reg_view.children[0]
+        reg_sel = reg_view.select
         reg_sel._values = ["utility"]
         reg_inter = MagicMock(spec=discord.Interaction)
         reg_inter.user = member_regular
         reg_inter.message = reg_view.message
         reg_inter.response.edit_message = AsyncMock()
         await reg_sel.callback(reg_inter)
-        reg_desc = reg_inter.response.edit_message.await_args.kwargs[
-            "embed"
-        ].description
+        reg_desc = extract_v2_text(
+            reg_inter.response.edit_message.await_args.kwargs["view"]
+        )
         self.assertNotIn("`/steal`", reg_desc)
         self.assertNotIn("`/steal-sticker`", reg_desc)
 
         owner_detail = _make_ctx(guild_owner)
         await help_cog.help_command.callback(help_cog, owner_detail, "steal")
-        detail_embed = owner_detail.send.await_args.kwargs["embed"]
-        self.assertIn("Quản lý Emoji & Sticker", detail_embed.description)
-        self.assertIn("cuopemoji", detail_embed.description)
+        detail_text = extract_v2_text(owner_detail.send.await_args.kwargs["view"])
+        self.assertIn("Quản lý Emoji & Sticker", detail_text)
+        self.assertIn("cuopemoji", detail_text)
 
     async def test_voice_teleport_and_tpall_permissions_hierarchy_prefix_and_help(
         self,
@@ -5659,7 +5767,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         await help_cog.help_command.callback(help_cog, mod_detail, "teleport")
         self.assertIn(
             "Di chuyển Thành viên Voice",
-            mod_detail.send.await_args.kwargs["embed"].description,
+            extract_v2_text(mod_detail.send.await_args.kwargs["view"]),
         )
         guild.get_role(102)._permissions = 0
 

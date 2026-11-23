@@ -9,8 +9,17 @@ import discord
 
 from bot.cogs.giveaway import parse_hex_color, validate_hex_color
 from bot.database.models import GreeterConfig
+from bot.ui.v2_factory import (
+    BaseV2LayoutView,
+    ComponentV2Factory,
+    V2Palette,
+    guild_icon_url,
+    sanitize_url,
+    user_avatar_url,
+)
 from bot.utils.discord_io import Problem, api
 from bot.utils.embed_factory import Tone
+from bot.utils.emoji_helper import resolve_emoji_shortcodes
 from bot.utils.i18n import DEFAULT_LANGUAGE, t
 
 log = logging.getLogger(__name__)
@@ -140,6 +149,7 @@ def render_greeter_text(
     guild: discord.Guild | None = None,
     *,
     lang: str = DEFAULT_LANGUAGE,
+    bot: discord.Client | None = None,
 ) -> str:
     if not template:
         return ""
@@ -165,20 +175,71 @@ def render_greeter_text(
         "created_relative": f"<t:{created_ts}:R>",
         "joined_relative": joined_rel,
     }
-    return _PLACEHOLDER_RE.sub(
+    rendered = _PLACEHOLDER_RE.sub(
         lambda match: values.get(match.group(1), match.group(0)),
         template,
     )
+    return resolve_emoji_shortcodes(rendered, target_guild, bot=bot)
 
 
 def resolve_thumbnail_url(
     mode: str, member: discord.Member, guild: discord.Guild
 ) -> str | None:
     if mode == "user":
-        return member.display_avatar.url
+        return user_avatar_url(member)
     if mode == "server":
-        return guild.icon.url if guild.icon is not None else None
+        return guild_icon_url(guild)
     return None
+
+
+def build_greeter_v2_view(
+    greeter: GreeterConfig,
+    slot: GreeterSlot,
+    member: discord.Member,
+    guild: discord.Guild,
+    *,
+    lang: str = DEFAULT_LANGUAGE,
+    bot: discord.Client | None = None,
+) -> BaseV2LayoutView | None:
+    cfg = get_slot_settings(greeter, slot)
+    if not cfg.use_embed:
+        return None
+    outside = render_greeter_text(
+        cfg.outside_text, member, guild, lang=lang, bot=bot
+    ).strip()
+    title = render_greeter_text(cfg.title, member, guild, lang=lang, bot=bot).strip()
+    desc = render_greeter_text(
+        cfg.description, member, guild, lang=lang, bot=bot
+    ).strip()
+    banner = sanitize_url(cfg.banner_url)
+    if not any((outside, title, desc, banner)):
+        return None
+
+    fallback_tone = int(V2Palette.LOVE if slot == "goodbye" else V2Palette.BRAND)
+    color = parse_hex_color(cfg.color, fallback_tone).value
+    thumb_url = resolve_thumbnail_url(cfg.thumbnail_mode, member, guild)
+    footer_text = ""
+    if slot == "welcome_1" and cfg.footer:
+        rendered_footer = render_greeter_text(
+            cfg.footer, member, guild, lang=lang, bot=bot
+        ).strip()
+        if rendered_footer:
+            footer_text = (
+                rendered_footer
+                if rendered_footer.startswith("-# ")
+                else f"-# ✦ {rendered_footer}"
+            )
+    return ComponentV2Factory.build_card(
+        title=title or guild.name,
+        sections=[desc] if desc else [],
+        thumbnail_url=thumb_url,
+        banner_url=banner,
+        outside_text=outside or None,
+        accent_color=color,
+        footer_text=footer_text,
+        brand=guild.name,
+        lang=lang,
+    )
 
 
 def build_greeter_payload(
@@ -188,11 +249,16 @@ def build_greeter_payload(
     guild: discord.Guild,
     *,
     lang: str = DEFAULT_LANGUAGE,
+    bot: discord.Client | None = None,
 ) -> tuple[str | None, discord.Embed | None]:
     cfg = get_slot_settings(greeter, slot)
-    outside = render_greeter_text(cfg.outside_text, member, guild, lang=lang).strip()
-    title = render_greeter_text(cfg.title, member, guild, lang=lang).strip()
-    desc = render_greeter_text(cfg.description, member, guild, lang=lang).strip()
+    outside = render_greeter_text(
+        cfg.outside_text, member, guild, lang=lang, bot=bot
+    ).strip()
+    title = render_greeter_text(cfg.title, member, guild, lang=lang, bot=bot).strip()
+    desc = render_greeter_text(
+        cfg.description, member, guild, lang=lang, bot=bot
+    ).strip()
 
     if not cfg.use_embed:
         plain = outside or desc or title
@@ -214,7 +280,9 @@ def build_greeter_payload(
 
     guild_icon = guild.icon.url if guild.icon is not None else None
     if slot == "welcome_1" and cfg.footer:
-        footer_text = render_greeter_text(cfg.footer, member, guild, lang=lang).strip()
+        footer_text = render_greeter_text(
+            cfg.footer, member, guild, lang=lang, bot=bot
+        ).strip()
         if footer_text:
             embed.set_footer(text=footer_text[:2048], icon_url=guild_icon)
     else:
@@ -230,6 +298,7 @@ async def dispatch_greeter_slot(
     member: discord.Member,
     *,
     lang: str = DEFAULT_LANGUAGE,
+    bot: discord.Client | None = None,
     raise_on_error: bool = False,
 ) -> discord.Message | None:
     cfg = get_slot_settings(greeter, slot)
@@ -244,21 +313,30 @@ async def dispatch_greeter_slot(
             raise Problem.from_key("greeter.err.channel_missing")
         return None
 
-    content, embed = build_greeter_payload(greeter, slot, member, guild, lang=lang)
-    if content is None and embed is None:
-        if raise_on_error:
-            raise Problem.from_key("greeter.err.empty_content")
-        return None
-
+    cfg = get_slot_settings(greeter, slot)
     send_kwargs: dict[str, Any] = {
         "allowed_mentions": discord.AllowedMentions(
             users=True, roles=False, everyone=False
         ),
     }
-    if content is not None:
+    if cfg.use_embed:
+        v2_view = build_greeter_v2_view(
+            greeter, slot, member, guild, lang=lang, bot=bot
+        )
+        if v2_view is None:
+            if raise_on_error:
+                raise Problem.from_key("greeter.err.empty_content")
+            return None
+        send_kwargs["view"] = v2_view
+    else:
+        content, _ = build_greeter_payload(
+            greeter, slot, member, guild, lang=lang, bot=bot
+        )
+        if content is None:
+            if raise_on_error:
+                raise Problem.from_key("greeter.err.empty_content")
+            return None
         send_kwargs["content"] = content
-    if embed is not None:
-        send_kwargs["embed"] = embed
 
     if raise_on_error:
         return await api(

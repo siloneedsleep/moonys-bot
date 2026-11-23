@@ -10,7 +10,13 @@ from discord.ext import commands
 
 from bot.cogs.giveaway import validate_image_url
 from bot.ui.embed_builder_v2 import EmbedBuilderView
-from bot.ui.views import rules_view
+from bot.ui.v2_factory import (
+    ComponentV2Factory,
+    V2Palette,
+    guild_icon_url,
+    user_avatar_url,
+)
+from bot.ui.views import RulesAgreeButton
 from bot.utils.checks import (
     MoonCog,
     guild_of,
@@ -19,7 +25,8 @@ from bot.utils.checks import (
     require_guild_owner,
 )
 from bot.utils.discord_io import Problem, acknowledge, api, attempt, log_event, respond
-from bot.utils.embed_factory import EmbedFactory, Tone
+from bot.utils.embed_factory import Tone
+from bot.utils.emoji_helper import resolve_emoji_shortcodes
 from bot.utils.i18n import (
     SUPPORTED_LANGUAGES,
     guild_lang,
@@ -217,6 +224,10 @@ class Admin(MoonCog):
                 target_channel.fetch_message(reply_id),
             )
 
+        content = resolve_emoji_shortcodes(content, guild, bot=self.bot)
+        if title:
+            title = resolve_emoji_shortcodes(title, guild, bot=self.bot)
+
         send_kwargs: dict[str, Any] = {
             "allowed_mentions": discord.AllowedMentions(
                 everyone=True,
@@ -226,13 +237,19 @@ class Admin(MoonCog):
             ),
         }
         if use_embed:
-            embed_title = title.strip()[:256] if title and title.strip() else ""
-            embed = EmbedFactory.build(embed_title, content, Tone.BRAND, lang=lang)
-            if guild.icon:
-                embed.set_thumbnail(url=guild.icon.url)
-            send_kwargs["embed"] = embed
-            if ping_prefix:
-                send_kwargs["content"] = ping_prefix
+            embed_title = title.strip()[:256] if title and title.strip() else guild.name
+            thumb_url = guild_icon_url(guild) or user_avatar_url(self.bot.user)
+            say_card = ComponentV2Factory.build_card(
+                title=embed_title,
+                sections=[content] if content else [],
+                thumbnail_url=thumb_url,
+                outside_text=ping_prefix or None,
+                accent_color=V2Palette.BRAND,
+                footer_text="",
+                brand=guild.name,
+                lang=lang,
+            )
+            send_kwargs["view"] = say_card
         else:
             combined = f"{ping_prefix} {content}".strip() if ping_prefix else content
             if combined:
@@ -289,7 +306,12 @@ class Admin(MoonCog):
         lang = await guild_lang(self.bot, guild.id)
 
         raw_content = message.replace("\\n", "\n").strip()
-        resolved_content = _resolve_mentions(guild, raw_content)
+        resolved_content = resolve_emoji_shortcodes(
+            _resolve_mentions(guild, raw_content), guild, bot=self.bot
+        )
+        resolved_title = (
+            resolve_emoji_shortcodes(title, guild, bot=self.bot) if title else title
+        )
 
         prefix_pings: list[str] = []
         if ping_user is not None:
@@ -344,7 +366,7 @@ class Admin(MoonCog):
             resolved_content,
             lang=lang,
             use_embed=use_embed,
-            title=title,
+            title=resolved_title,
             reply_id=reply_id,
             mention_reply=mention_reply,
             ping_prefix=ping_prefix,
@@ -389,7 +411,11 @@ class Admin(MoonCog):
         await require_guild_owner(self.bot, guild, ctx.author)
         lang = await guild_lang(self.bot, guild.id)
 
-        content = _resolve_mentions(guild, message.replace("\\n", "\n").strip())
+        content = resolve_emoji_shortcodes(
+            _resolve_mentions(guild, message.replace("\\n", "\n").strip()),
+            guild,
+            bot=self.bot,
+        )
         attachments = list(ctx.message.attachments)
         if not content and not attachments:
             raise Problem.from_key("say.err.empty")
@@ -464,31 +490,39 @@ class Admin(MoonCog):
 
         await acknowledge(interaction, private=True)
 
-        embed = EmbedFactory.build(
-            t(lang, "rules.embed.title"),
-            t(lang, "rules.embed.description"),
-            Tone.BRAND,
+        thumb_url = guild_icon_url(guild) or user_avatar_url(self.bot.user)
+        action_rows: list[discord.ui.ActionRow[Any]] = (
+            [discord.ui.ActionRow(RulesAgreeButton(verify_role.id, lang=lang))]
+            if verify_role is not None
+            else []
+        )
+        rules_card = ComponentV2Factory.build_card(
+            title=resolve_emoji_shortcodes(
+                t(lang, "rules.embed.title"), guild, bot=self.bot
+            ),
+            subtitle=resolve_emoji_shortcodes(
+                f"**{t(lang, 'rules.embed.author', guild=guild.name.upper())}**",
+                guild,
+                bot=self.bot,
+            ),
+            sections=[
+                resolve_emoji_shortcodes(
+                    t(lang, "rules.embed.description"), guild, bot=self.bot
+                )
+            ],
+            thumbnail_url=thumb_url,
+            banner_url=valid_banner,
+            action_rows=action_rows,
+            accent_color=V2Palette.BRAND,
+            footer_text=resolve_emoji_shortcodes(
+                f"-# ✦ {t(lang, 'rules.embed.footer', guild=guild.name)}",
+                guild,
+                bot=self.bot,
+            ),
+            timeout=None,
             lang=lang,
         )
-        bot_avatar = (
-            self.bot.user.display_avatar.url if self.bot.user is not None else None
-        )
-        thumb_url = guild.icon.url if guild.icon else bot_avatar
-        if thumb_url:
-            embed.set_thumbnail(url=thumb_url)
-        embed.set_author(name=t(lang, "rules.embed.author", guild=guild.name.upper()))
-        if valid_banner:
-            embed.set_image(url=valid_banner)
-        embed.set_footer(
-            text=t(lang, "rules.embed.footer", guild=guild.name),
-            icon_url=bot_avatar,
-        )
-
-        send_kwargs: dict[str, Any] = {"embed": embed}
-        if verify_role is not None:
-            send_kwargs["view"] = rules_view(verify_role.id, lang=lang)
-
-        sent = await api("Đăng bảng Nội quy", target_channel.send(**send_kwargs))
+        sent = await api("Đăng bảng Nội quy", target_channel.send(view=rules_card))
         role_note = (
             t(lang, "rules.sent_role_note", role=verify_role.mention)
             if verify_role is not None
