@@ -3,6 +3,37 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Literal
 
+MIN_BET = 50
+MAX_BET = 250000
+
+
+def parse_bet_amount(raw: str, wallet: int, bank: int = 0, *, bank_bet: bool = False) -> int:
+    raw = str(raw).strip().lower()
+    if raw in ("all", "max"):
+        amount = wallet
+    elif raw == "half":
+        amount = wallet // 2
+    else:
+        m = re.fullmatch(r"(\d+(?:\.\d+)?)([km]?)", raw)
+        if not m:
+            raise ValueError("invalid bet amount")
+        num = float(m.group(1))
+        suffix = m.group(2)
+        if suffix == "k":
+            num *= 1000
+        elif suffix == "m":
+            num *= 1000000
+        amount = int(num)
+    if bank_bet:
+        raise ValueError("bank bet not allowed")
+    if amount < MIN_BET:
+        raise ValueError(f"min bet {MIN_BET}")
+    if amount > MAX_BET:
+        raise ValueError(f"max bet {MAX_BET}")
+    if amount > wallet:
+        raise ValueError("insufficient funds")
+    return amount
+
 import discord
 from discord import app_commands
 from discord.ext import commands

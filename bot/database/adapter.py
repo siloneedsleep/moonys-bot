@@ -22,6 +22,7 @@ from bot.database.models import (
     AutoResponderStore,
     BirthdayConfig,
     BotPresenceConfig,
+    BotSettings,
     GiveawayTemplateConfig,
     GreeterConfig,
     GuildConfig,

@@ -378,15 +378,57 @@ class GuildConfig(Record):
 
 
 @dataclass(slots=True)
+class VerifyChannelSnapshot(Record):
+    bucket: ClassVar[str] = "verify_channel"
+    role_id: int = 0
+    everyone_view: bool | None = None
+    member_view: bool | None = None
+
+
+@dataclass(slots=True)
+class BotSettings(Record):
+    bucket: ClassVar[str] = "bot_settings"
+    bot_admin_ids: list[int] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        self.bot_admin_ids = list(dict.fromkeys(int(x) for x in (self.bot_admin_ids or [])))
+
+
+@dataclass(slots=True)
 class UserEconomy(Record):
     bucket: ClassVar[str] = "wallet"
     balance: int = 0
+    wallet: int = 0
+    bank: int = 0
+    xp: int = 0
+    level: int = 1
+    work_xp: int = 0
+    work_level: int = 1
+    daily_streak: int = 0
+    luck_points: int = 0
     inventory: dict[str, int] = field(default_factory=dict)
     timers: dict[str, int] = field(default_factory=dict)
     streak: int = 0
     jobs: int = 0
     couple: int = 0
     color_role: int = 0
+
+    def __post_init__(self) -> None:
+        for f in ("balance", "wallet", "bank", "xp", "work_xp", "daily_streak", "streak", "luck_points"):
+            v = getattr(self, f)
+            try:
+                v = int(v)
+            except (TypeError, ValueError):
+                v = 0
+            setattr(self, f, max(0, v))
+        self.level = max(1, int(self.level or 1))
+        self.work_level = max(1, int(self.work_level or 1))
+        if self.wallet == 0 and self.balance:
+            self.wallet = self.balance
+        if self.balance == 0 and self.wallet:
+            self.balance = self.wallet
+        if self.daily_streak == 0 and self.streak:
+            self.daily_streak = self.streak
 
     @property
     def rank(self) -> int:

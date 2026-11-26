@@ -416,6 +416,7 @@ class Ledger:
             else:
                 raise Problem.from_key("economy.err.setbal_action")
             wallet.balance = new_balance
+            wallet.wallet = new_balance
             await tx.put(wallet)
             return previous, new_balance - previous, new_balance
 

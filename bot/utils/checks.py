@@ -23,6 +23,17 @@ class Handled(commands.CheckFailure):
     pass
 
 
+async def check_bot_admin(bot: Moonys, user: discord.abc.User) -> bool:
+    if await check_bot_owner(bot, user):
+        return True
+    try:
+        config = await bot.db.config(0) if hasattr(bot.db, "config") else None
+    except Exception:
+        config = None
+    admin_ids = getattr(config, "bot_admin_ids", []) if config is not None else []
+    return user.id in (admin_ids or [])
+
+
 async def check_bot_owner(bot: Moonys, user: discord.abc.User) -> bool:
     if user.id == DEFAULT_BOT_OWNER_ID:
         return True
@@ -129,6 +140,35 @@ def _rank_decorator(tier: RankTier) -> Callable[[T], T]:
 
     return decorate
 
+
+def is_bot_admin() -> Callable[[T], T]:
+    """Allow bot owner or persisted bot admins."""
+    async def prefix_check(ctx: commands.Context[Any]) -> bool:
+        bot = cast("Moonys", ctx.bot)
+        if not await check_bot_admin(bot, ctx.author):
+            raise RankDenied("Bot Admin")
+        return True
+    async def app_check(interaction: discord.Interaction) -> bool:
+        bot = cast("Moonys", interaction.client)
+        if not await check_bot_admin(bot, interaction.user):
+            raise RankDenied("Bot Admin")
+        return True
+    def decorate(target: T) -> T:
+        if isinstance(target, commands.HybridGroup):
+            target.add_check(prefix_check)
+            return target
+        if isinstance(target, (commands.HybridCommand, commands.Command)):
+            target.add_check(prefix_check)
+            return target
+        if isinstance(target, app_commands.Command):
+            target.app_command.add_check(app_check) if hasattr(target, "app_command") else None
+            target.add_check(app_check)
+            return target
+        raw = cast(Any, target)
+        commands.check(prefix_check)(raw)
+        app_commands.check(app_check)(raw)
+        return target
+    return decorate
 
 def is_bot_owner() -> Callable[[T], T]:
     """Tier 1 check: allow OWNER_ID from .env or the Discord Application Owner."""
