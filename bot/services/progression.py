@@ -40,7 +40,9 @@ def parse_amount(raw: str, max_value: int | None = None) -> int:
 def parse_bet_amount(
     raw: str, wallet: int, bank: int = 0, *, bank_bet: bool = False
 ) -> int:
-    amount = parse_amount(raw, wallet)
+    token = str(raw).strip().lower()
+    available = min(wallet, MAX_BET) if token in {"all", "max"} else wallet
+    amount = parse_amount(token, available)
     if bank_bet or not MIN_BET <= amount <= MAX_BET:
         raise ValueError("invalid wallet wager")
     return amount

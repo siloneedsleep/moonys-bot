@@ -301,7 +301,8 @@ class Gambling(MoonCog):
             pool = await tx.get(LotteryPool, guild)
             user = await tx.get(UserEconomy, guild, uid)
             try:
-                amt = parse_bet_amount(bet, user.balance)
+                remaining = MAX_BET - pool.entries.get(str(uid), 0)
+                amt = parse_bet_amount(bet, min(user.balance, remaining))
             except ValueError as exc:
                 raise Problem.from_key("owo.bet") from exc
             weight = pool.entries.get(str(uid), 0) + amt

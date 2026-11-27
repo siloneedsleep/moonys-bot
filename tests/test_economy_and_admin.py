@@ -25,6 +25,16 @@ class BetParsingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_bet_amount("10", 1000)
 
+    def test_all_caps_at_wallet_or_round_limit(self):
+        for token in ("all", "max", " ALL "):
+            for wallet, expected in ((50, 50), (120000, 120000), (250000, 250000), (1000000, 250000)):
+                self.assertEqual(parse_bet_amount(token, wallet), expected)
+            for wallet in (0, 49):
+                with self.assertRaises(ValueError):
+                    parse_bet_amount(token, wallet, bank=1000000)
+            with self.assertRaises(ValueError):
+                parse_bet_amount(token, 1000000, bank_bet=True)
+
     def test_max_bet(self):
         with self.assertRaises(ValueError):
             parse_bet_amount("300000", 1000000)

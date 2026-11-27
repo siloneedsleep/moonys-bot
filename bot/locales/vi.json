@@ -1177,7 +1177,7 @@
   "owo.social": "Tương tác",
   "owo.social_desc": "Bạn bè và biểu cảm",
   "owo.busy": "Hãy kết thúc lượt chơi đang mở.",
-  "owo.bet": "Cược từ 50 đến 250.000 MC trong ví.",
+  "owo.bet": "Cược từ 50 đến 250.000 MC trong ví. all/max dùng số dư có thể cược, tối đa 250.000 MC và hạn mức còn lại của lượt.",
   "owo.wait": "Thử lại <t:{ready}:R>.",
   "owo.forfeit": "Hết giờ · mất lượt cược.",
   "owo.result": "Thưởng {credit:,} MC",

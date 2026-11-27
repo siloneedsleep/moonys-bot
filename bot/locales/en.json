@@ -1177,7 +1177,7 @@
   "owo.social": "Social",
   "owo.social_desc": "Friends and expressions",
   "owo.busy": "Finish your current round first.",
-  "owo.bet": "Wager 50 to 250,000 MC from your wallet.",
+  "owo.bet": "Wager 50 to 250,000 MC from your wallet. all/max uses your available balance, capped at 250,000 MC and the remaining round allowance.",
   "owo.wait": "Try again <t:{ready}:R>.",
   "owo.forfeit": "Timed out · wager forfeited.",
   "owo.result": "Payout {credit:,} MC",

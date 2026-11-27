@@ -312,6 +312,27 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual((await self.bot.db.get(LotteryPool, 99)).last_winner, 101)
 
+    async def test_all_wager_debits_cap_and_lottery_remaining_allowance(self):
+        account = UserEconomy(99, 101, balance=1000000, bank=500000)
+        refresh(account, self.now)
+        account.quests = ["hunt", "work", "cookie"]
+        await self.bot.db.save(account)
+        games = self.bot.ledger.games
+        game = await games.begin(99, 101, "all")
+        wallet = await self.bot.db.get(UserEconomy, 99, 101)
+        self.assertEqual((game.wager, wallet.balance, wallet.bank), (250000, 750000, 500000))
+        await games.finish(game, 0, played=False)
+        cog = self.bot.get_cog("Gambling")
+        await cog.lottery.callback(cog, self.ctx, "100k")
+        before = (await self.bot.db.get(UserEconomy, 99, 101)).balance
+        await cog.lottery.callback(cog, self.ctx, "all")
+        self.assertEqual((await self.bot.db.get(LotteryPool, 99)).entries, {"101": 250000})
+        after = (await self.bot.db.get(UserEconomy, 99, 101)).balance
+        self.assertEqual(before - after, 150000)
+        with self.assertRaises(Problem):
+            await cog.lottery.callback(cog, self.ctx, "all")
+        self.assertEqual((await self.bot.db.get(UserEconomy, 99, 101)).balance, after)
+
     async def test_boss_shared_payout_and_replay(self):
         await self.bot.db.save(BossRaid(99, hp=1, damage={"102": 999}))
         await self.bot.db.save(
