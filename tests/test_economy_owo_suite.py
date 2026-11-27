@@ -12,7 +12,7 @@ from discord.ext import commands
 from discord.ext.commands.view import StringView
 
 from bot.cogs.gambling import Table
-from bot.cogs.help import can_view_command, discover_commands
+from bot.cogs.help import CORE_CATEGORIES, can_view_command, discover_commands
 from bot.config import Settings
 from bot.database.models import (
     ActionCounts,
@@ -39,6 +39,8 @@ from bot.services.progression import (
     transfer,
 )
 from bot.services.zoo import catch, convert, fight, fighters
+from bot.ui.v2_factory import extract_v2_text
+from bot.ui.views import HelpPageButton, HelpView
 from bot.utils.action_gifs import FALLBACK, REACTIONS, reaction_gif
 from bot.utils.discord_io import Problem, RankDenied
 from bot.utils.i18n import load_locale
@@ -122,6 +124,50 @@ class RulesTests(unittest.TestCase):
 
 
 class CommandTests(unittest.IsolatedAsyncioTestCase):
+    async def test_help_all_commands_reachable_and_group_lookup(self):
+        cog = self.bot.get_cog("Help")
+        visible = discover_commands(self.bot)
+        for lang in ("vi", "en"):
+            for spec in CORE_CATEGORIES:
+                page = cog._render_category(spec, visible, lang)
+                render = AsyncMock(return_value=page)
+                view = HelpView(101, [(spec.key, spec.key, "")], render,
+                                initial=spec.key, initial_page=page, lang=lang)
+                chunks = []
+                while True:
+                    chunks.append(extract_v2_text(view))
+                    self.assertLessEqual(len(chunks[-1]), 3800)
+                    self.assertLessEqual(view.total_children_count, 40)
+                    nxt = next((item for item in view.walk_children()
+                                if isinstance(item, HelpPageButton) and item.step == 1), None)
+                    if nxt is None or nxt.disabled:
+                        break
+                    denied = MagicMock(spec=discord.Interaction)
+                    denied.user = self.target
+                    with self.assertRaises(Problem):
+                        await nxt.callback(denied)
+                    interaction = MagicMock(spec=discord.Interaction)
+                    interaction.user = self.member
+                    interaction.response.is_done.return_value = False
+                    interaction.response.edit_message = AsyncMock()
+                    await nxt.callback(interaction)
+                combined = "\n".join(chunks)
+                for info in visible.values():
+                    if info.cog_name in spec.cogs:
+                        self.assertIn(info.slash_name or info.name, combined)
+
+        self.ctx.command = self.bot.get_command("help")
+        self.ctx.view = StringView("admin set-exp")
+        self.ctx.message.attachments = []
+        await self.ctx.command._parse_arguments(self.ctx)
+        self.assertEqual(self.ctx.kwargs["command_name"], "admin set-exp")
+        await cog.help_command.callback(cog, self.ctx, command_name="/action hug")
+        self.assertIn("/action hug", extract_v2_text(self.ctx.send.await_args.kwargs["view"]))
+        interaction = MagicMock(spec=discord.Interaction)
+        interaction.user = self.member
+        choices = await cog.help_autocomplete(interaction, "mhug")
+        self.assertEqual([(item.name, item.value) for item in choices], [("/action hug", "hug")])
+
     async def asyncSetUp(self):
         self.bot = Moonys(
             Settings("offline", "m!", "", "test", Path(":memory:"), None, owner_id=1234)

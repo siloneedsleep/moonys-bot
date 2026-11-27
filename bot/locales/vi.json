@@ -1315,5 +1315,8 @@
   "help.cmd.admin_remove-money": "Trừ MoonCoin",
   "help.cmd.admin_set-streak": "Đặt chuỗi điểm danh",
   "help.cmd.admin_set-level": "Đặt cấp và EXP cơ sở",
-  "help.cmd.admin_set-exp": "Chỉnh EXP và tính lại cấp"
+  "help.cmd.admin_set-exp": "Chỉnh EXP và tính lại cấp",
+  "help.page_previous": "← Trang trước",
+  "help.page_next": "Trang sau →",
+  "help.page_number": "Trang {page}/{total}"
 }

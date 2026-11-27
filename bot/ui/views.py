@@ -698,6 +698,7 @@ class HelpSelect(discord.ui.Select):
             self.view.message = interaction.message
         selected = self.values[0]
         self.view.current = selected
+        self.view.page_index = 0
         for option in self.options:
             option.default = option.value == selected
         page = await self.view.render(selected)
@@ -753,6 +754,7 @@ class HelpView(BaseV2LayoutView):
         self.owner = owner
         self.render = render
         self.current = initial
+        self.page_index = 0
         self.toggle_language = toggle_language
         self.select = HelpSelect(options, initial, lang=lang)
         self.lang_button: HelpLanguageButton | None = (
@@ -770,14 +772,33 @@ class HelpView(BaseV2LayoutView):
 
     def apply_page(self, page: HelpPage) -> None:
         self.clear_items()
+        # Reserve room for the header, footer and controls inside the V2 budget.
+        pages: list[list[str]] = [[]]
+        used = 0
+        for section in page.sections:
+            for start in range(0, len(section), 2600):
+                block = section[start:start + 2600]
+                if used + len(block) + 2 > 2600 and pages[-1]:
+                    pages.append([])
+                    used = 0
+                pages[-1].append(block)
+                used += len(block) + 2
+        self.page_index = min(self.page_index, len(pages) - 1)
         rows: list[discord.ui.ActionRow[Any]] = [discord.ui.ActionRow(self.select)]
+        if len(pages) > 1:
+            rows.append(discord.ui.ActionRow(
+                HelpPageButton(-1, t(self.lang, "help.page_previous"), self.page_index == 0),
+                HelpPageButton(1, t(self.lang, "help.page_next"), self.page_index == len(pages) - 1),
+            ))
         if self.lang_button is not None:
             rows.append(discord.ui.ActionRow(self.lang_button))
         self.add_item(
             ComponentV2Factory.build_container(
                 title=page.title,
-                subtitle=page.subtitle or None,
-                sections=page.sections,
+                subtitle=(page.subtitle + " · " + t(
+                    self.lang, "help.page_number", page=self.page_index + 1, total=len(pages)
+                )) if len(pages) > 1 else page.subtitle or None,
+                sections=pages[self.page_index],
                 thumbnail_url=page.thumbnail_url,
                 action_rows=rows,
                 accent_color=page.accent_color,
@@ -787,3 +808,18 @@ class HelpView(BaseV2LayoutView):
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return True
+
+
+class HelpPageButton(discord.ui.Button):
+    def __init__(self, step: int, label: str, disabled: bool) -> None:
+        super().__init__(label=label, disabled=disabled, style=discord.ButtonStyle.secondary)
+        self.step = step
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        assert isinstance(self.view, HelpView)
+        if interaction.user.id != self.view.owner:
+            raise Problem.from_key("help.owner_only")
+        page = await self.view.render(self.view.current)
+        self.view.page_index = max(0, self.view.page_index + self.step)
+        self.view.apply_page(page)
+        await ComponentV2Factory.edit_v2(interaction, self.view)

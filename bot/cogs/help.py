@@ -35,11 +35,13 @@ if TYPE_CHECKING:
     from bot.main import Moonys
 
 RANK_BADGES: dict[str, str] = {
+    "BOT_ADMIN": "[Bot Admin]",
     "OWNER_BOT": "[Owner BOT]",
     "OWNER_SERVER": "[Owner Server]",
     "EVENT_MANAGER": "[Event Manager]",
 }
 RANK_NAMES: dict[str, str] = {
+    "BOT_ADMIN": "Bot Admin",
     "OWNER_BOT": "Owner BOT",
     "OWNER_SERVER": "Owner Server",
     "EVENT_MANAGER": "Event Manager",
@@ -459,8 +461,8 @@ def format_syntax(
         parts.append(f"`/{info.slash_name or info.name}{sig}`")
     if info.has_prefix:
         parts.append(f"`{prefix}{info.name}{sig}`")
-        if not include_params and info.aliases:
-            compact = f"`m{info.aliases[0]}`"
+        if not include_params:
+            compact = f"`m{info.aliases[0] if info.aliases else info.name}`"
             if compact not in parts:
                 parts.append(compact)
     if info.has_slash and not info.has_prefix:
@@ -618,7 +620,7 @@ class Help(MoonCog):
                 lines.append(f"▸ {syntax}{badge}\n• {_localized_description(info, lang)}")
         sections: list[str] = []
         if lines:
-            sections.append("\n".join(lines))
+            sections.extend(lines)
         passive = spec.passive_note(lang)
         if passive:
             sections.append(passive)
@@ -717,7 +719,7 @@ class Help(MoonCog):
     @hybrid(name="help", aliases=["h", "trogiup", "lenh"])
     @app_commands.describe(command_name="Tên lệnh cần tra cứu chi tiết (tùy chọn)")
     async def help_command(
-        self, ctx: commands.Context, command_name: str | None = None
+        self, ctx: commands.Context, *, command_name: str | None = None
     ) -> None:
         """Mở trung tâm trợ giúp tương tác hoặc tra cứu chi tiết một lệnh."""
         guild = guild_of(ctx)
@@ -845,14 +847,18 @@ class Help(MoonCog):
         query = current.strip().lower().lstrip("/")
         visible = await self._visible_commands(interaction.user)
         matches = [
-            name for name in sorted(visible) if not query or query in name.lower()
+            name for name, info in sorted(visible.items())
+            if not query or any(query in token.lower() for token in (
+                name, info.slash_name, *info.aliases,
+                *(f"m{alias}" for alias in info.aliases), f"m{name}",
+            ))
         ]
         return [
             app_commands.Choice(
                 name=(
-                    f"/{name} {visible[name].badge}"
+                    f"/{visible[name].slash_name or name} {visible[name].badge}"
                     if visible[name].badge
-                    else f"/{name}"
+                    else f"/{visible[name].slash_name or name}"
                 ),
                 value=name,
             )

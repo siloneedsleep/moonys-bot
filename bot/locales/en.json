@@ -1315,5 +1315,8 @@
   "help.cmd.admin_remove-money": "Remove MoonCoin",
   "help.cmd.admin_set-streak": "Set the daily streak",
   "help.cmd.admin_set-level": "Set level and base XP",
-  "help.cmd.admin_set-exp": "Change XP and recalculate level"
+  "help.cmd.admin_set-exp": "Change XP and recalculate level",
+  "help.page_previous": "← Previous",
+  "help.page_next": "Next →",
+  "help.page_number": "Page {page}/{total}"
 }

@@ -996,7 +996,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
 
         # 1. Overview for regular member hides Admin Setup & admin commands
         reg_ctx = make_ctx(regular)
-        await help_cog.help_command.callback(help_cog, reg_ctx, None)
+        await help_cog.help_command.callback(help_cog, reg_ctx, command_name=None)
         reg_kwargs = reg_ctx.send.await_args.kwargs
         self.assertNotIn("embed", reg_kwargs)
         self.assertNotIn("content", reg_kwargs)
@@ -1054,7 +1054,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
 
         # 2. Overview for Administrator includes Admin Setup & admin commands
         admin_ctx = make_ctx(admin)
-        await help_cog.help_command.callback(help_cog, admin_ctx, None)
+        await help_cog.help_command.callback(help_cog, admin_ctx, command_name=None)
         admin_view = admin_ctx.send.await_args.kwargs["view"]
         admin_select = admin_view.select
         self.assertIn("admin", [opt.value for opt in admin_select.options])
@@ -1072,7 +1072,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         # 3. Single-command lookup: blocked for non-admin on admin commands & unknown commands
         for hidden_cmd in ("setup", "panic", "gend", "greroll", "nonexistent"):
             blocked_ctx = make_ctx(regular)
-            await help_cog.help_command.callback(help_cog, blocked_ctx, hidden_cmd)
+            await help_cog.help_command.callback(help_cog, blocked_ctx, command_name=hidden_cmd)
             warn_embed = blocked_ctx.send.await_args.kwargs["embed"]
             self.assertEqual(warn_embed.color.value, 0xD89A32)  # Tone.WARN
 
@@ -1081,7 +1081,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             guild.id, mode="WHITELIST", channels=[], language="en"
         )
         daily_ctx = make_ctx(regular)
-        await help_cog.help_command.callback(help_cog, daily_ctx, "!daily")
+        await help_cog.help_command.callback(help_cog, daily_ctx, command_name="!daily")
         daily_view = daily_ctx.send.await_args.kwargs["view"]
         self.assertIsInstance(daily_view, discord.ui.LayoutView)
         daily_text = extract_v2_text(daily_view)
@@ -1093,7 +1093,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
 
         # Owner lookup of /gcreate displays parameters & Event Manager permissions
         gcreate_ctx = make_ctx(admin)
-        await help_cog.help_command.callback(help_cog, gcreate_ctx, "/gcreate")
+        await help_cog.help_command.callback(help_cog, gcreate_ctx, command_name="/gcreate")
         gcreate_text = extract_v2_text(gcreate_ctx.send.await_args.kwargs["view"])
         self.assertIn("`prize`", gcreate_text)
         self.assertIn("`auto_coin_payout`", gcreate_text)
@@ -1587,7 +1587,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
 
         # 2. Interactive HelpView language button: locked to Owner Server / Owner BOT
         help_ctx = make_ctx(guild_owner)
-        await help_cog.help_command.callback(help_cog, help_ctx, None)
+        await help_cog.help_command.callback(help_cog, help_ctx, command_name=None)
         help_view = help_ctx.send.await_args.kwargs["view"]
         lang_btn = help_view.lang_button
         self.assertIsInstance(lang_btn, HelpLanguageButton)
@@ -3258,7 +3258,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             h_ctx.channel = self.guild.get_channel(201)
             h_ctx.interaction = None
             h_ctx.send = AsyncMock()
-            await help_cog.help_command.callback(help_cog, h_ctx, query)
+            await help_cog.help_command.callback(help_cog, h_ctx, command_name=query)
             view = h_ctx.send.await_args.kwargs["view"]
             self.assertIn(expected, extract_v2_text(view))
 
@@ -3332,7 +3332,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         h_msg = MagicMock(spec=discord.Message)
         h_msg.edit = AsyncMock()
         h_ctx.send = AsyncMock(return_value=h_msg)
-        await help_cog.help_command.callback(help_cog, h_ctx, None)
+        await help_cog.help_command.callback(help_cog, h_ctx, command_name=None)
         h_view = h_ctx.send.await_args.kwargs["view"]
         h_select = h_view.select
 
@@ -5112,7 +5112,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         # 9. /help visibility: regular members see user birthday commands only; Owner sees /birthday-config
         reg_help_ctx = _make_ctx(member_a)
         reg_help_ctx.channel = announce_channel
-        await help_cog.help_command.callback(help_cog, reg_help_ctx, None)
+        await help_cog.help_command.callback(help_cog, reg_help_ctx, command_name=None)
         reg_view = reg_help_ctx.send.await_args.kwargs["view"]
         reg_select = reg_view.select
         reg_select._values = ["utility"]
@@ -5133,7 +5133,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
 
         owner_help_ctx = _make_ctx(guild_owner)
         owner_help_ctx.channel = announce_channel
-        await help_cog.help_command.callback(help_cog, owner_help_ctx, None)
+        await help_cog.help_command.callback(help_cog, owner_help_ctx, command_name=None)
         owner_view = owner_help_ctx.send.await_args.kwargs["view"]
         owner_select = owner_view.select
         owner_select._values = ["utility"]
@@ -5546,7 +5546,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
 
         # 10. /help integration: hidden from regular members, visible to Owner with localized permission
         reg_help = _make_ctx(member_regular)
-        await help_cog.help_command.callback(help_cog, reg_help, None)
+        await help_cog.help_command.callback(help_cog, reg_help, command_name=None)
         reg_view = reg_help.send.await_args.kwargs["view"]
         reg_sel = reg_view.select
         reg_sel._values = ["utility"]
@@ -5562,7 +5562,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("`/steal-sticker`", reg_desc)
 
         owner_detail = _make_ctx(guild_owner)
-        await help_cog.help_command.callback(help_cog, owner_detail, "steal")
+        await help_cog.help_command.callback(help_cog, owner_detail, command_name="steal")
         detail_text = extract_v2_text(owner_detail.send.await_args.kwargs["view"])
         self.assertIn("Quản lý Emoji & Sticker", detail_text)
         self.assertIn("cuopemoji", detail_text)
@@ -5768,7 +5768,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
 
         # 6. /help integration: visible to member_a (has move_members) with localized label, hidden without it
         mod_detail = _make_ctx(member_a)
-        await help_cog.help_command.callback(help_cog, mod_detail, "teleport")
+        await help_cog.help_command.callback(help_cog, mod_detail, command_name="teleport")
         self.assertIn(
             "Di chuyển Thành viên Voice",
             extract_v2_text(mod_detail.send.await_args.kwargs["view"]),
