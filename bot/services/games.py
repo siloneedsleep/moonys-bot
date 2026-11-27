@@ -28,7 +28,7 @@ def slots_payout(reels: list[str], bet: int) -> int:
 
 
 def hand_value(hand: list[int]) -> int:
-    total = sum(hand)
+    total = sum(min(card, 10) for card in hand)
     return total + 10 if 1 in hand and total <= 11 else total
 
 
@@ -108,4 +108,4 @@ class Games:
 
 
 def draw_card(rng: random.Random) -> int:
-    return min(10, rng.randint(1, 13))
+    return rng.randint(1, 13)

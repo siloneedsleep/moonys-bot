@@ -98,6 +98,8 @@ class RulesTests(unittest.TestCase):
         self.assertEqual(slots_payout(["🌙"] * 3, 100), 1000)
         self.assertEqual(hand_value([1, 1, 9]), 21)
         self.assertEqual(hand_value([1, 10, 8]), 19)
+        self.assertEqual(hand_value([1, 13]), 21)
+        self.assertEqual(hand_value([12, 11, 1]), 21)
         self.assertEqual(highlow_payout(100, 4, 7, "up"), 180)
         self.assertEqual(highlow_payout(100, 5, 5, "equal"), 500)
         self.assertGreater(mines_payout(100, 3, 3), mines_payout(100, 3, 2))
@@ -124,6 +126,64 @@ class RulesTests(unittest.TestCase):
 
 
 class CommandTests(unittest.IsolatedAsyncioTestCase):
+    async def test_blackjack_card_images_double_and_hidden_dealer(self):
+        self.member.display_name = "Silo"
+        account = UserEconomy(99, 101, balance=1000)
+        refresh(account, self.now)
+        account.quests = ["hunt", "work", "cookie"]
+        await self.bot.db.save(account)
+        cog = self.bot.get_cog("Gambling")
+        with patch("bot.cogs.gambling.draw_card", side_effect=[5, 6, 10, 7]):
+            await cog.blackjack.callback(cog, self.ctx, "100")
+        kwargs = self.ctx.send.await_args.kwargs
+        view = kwargs["view"]
+        self.assertEqual(kwargs["files"][0].filename, "blackjack.png")
+        self.assertTrue(view.image_bytes.startswith(b"\x89PNG"))
+        self.assertIn("Silo", extract_v2_text(view))
+        self.assertIn("100 MC", extract_v2_text(view))
+        first_image = view.image_bytes
+        view.dealer[1] = 13
+        view.render()
+        self.assertEqual(first_image, view.image_bytes, "Hidden card must not affect the sent image")
+        view.dealer[1] = 7
+        interaction = MagicMock(spec=discord.Interaction)
+        interaction.user = self.member
+        interaction.client = self.bot
+        interaction.response.defer = AsyncMock()
+        interaction.response.is_done.return_value = True
+        interaction.edit_original_response = AsyncMock()
+        with patch("bot.cogs.gambling.restriction", AsyncMock(return_value=None)), patch(
+            "bot.cogs.gambling.draw_card", return_value=10
+        ):
+            await view.play(interaction, "double")
+        self.assertTrue(view.done)
+        self.assertEqual(view.game.wager, 200)
+        self.assertEqual(view.credit, 400)
+        self.assertEqual((await self.bot.db.get(UserEconomy, 99, 101)).balance, 1200)
+        self.assertNotEqual(first_image, view.image_bytes)
+        edit = interaction.edit_original_response.await_args.kwargs
+        self.assertEqual(edit["attachments"][0].fp.getvalue(), view.image_bytes)
+        self.assertTrue(all(item.disabled for item in view.walk_children() if isinstance(item, discord.ui.Button)))
+        self.assertIn("200 MC", extract_v2_text(view))
+        await view.play(interaction, "stand")
+        await view.on_timeout()
+        self.assertEqual((await self.bot.db.get(UserEconomy, 99, 101)).balance, 1200)
+
+    async def test_blackjack_timeout_reveals_and_disables_controls(self):
+        await self.bot.db.save(UserEconomy(99, 101, balance=500))
+        game = await self.bot.ledger.games.begin(99, 101, "100")
+        with patch("bot.cogs.gambling.draw_card", side_effect=[4, 10, 7, 9]):
+            view = Table(self.bot.ledger, game, "blackjack", "vi", 3, "Silo")
+        original = view.image_bytes
+        view.message = MagicMock(spec=discord.Message)
+        view.message.edit = AsyncMock()
+        await view.on_timeout()
+        self.assertNotEqual(original, view.image_bytes)
+        self.assertIn("Hết giờ", extract_v2_text(view))
+        self.assertEqual(view.message.edit.await_args.kwargs["attachments"][0].filename, "blackjack.png")
+        self.assertNotIn(101, self.bot.ledger.games.active_game_users)
+        self.assertTrue(all(item.disabled for item in view.walk_children() if isinstance(item, discord.ui.Button)))
+
     async def test_help_all_commands_reachable_and_group_lookup(self):
         cog = self.bot.get_cog("Help")
         visible = discover_commands(self.bot)

@@ -485,9 +485,12 @@ class ComponentV2Factory:
         view: discord.ui.LayoutView,
         *,
         allowed_mentions: discord.AllowedMentions | None = None,
+        attachments: Sequence[discord.Attachment | discord.File] | None = None,
         action: str = "Cập nhật thẻ giao diện",
     ) -> Any:
         kwargs: dict[str, Any] = {"view": view}
+        if attachments is not None:
+            kwargs["attachments"] = list(attachments)
         if allowed_mentions is not None:
             kwargs["allowed_mentions"] = allowed_mentions
         if interaction.response.is_done():

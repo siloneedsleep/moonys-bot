@@ -6,3 +6,4 @@ motor>=3.7.1,<4
 certifi>=2024.0.0
 aiosqlite>=0.21,<1
 python-dotenv>=1.0,<2
+Pillow>=11,<13

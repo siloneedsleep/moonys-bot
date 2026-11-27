@@ -30,6 +30,7 @@ from bot.ui.economy_v2 import (
     build_earn_v2_card,
     build_rob_v2_card,
 )
+from bot.ui.games_v2 import game_card, result_status
 from bot.ui.v2_factory import ComponentV2Factory, V2Palette
 from bot.utils.checks import (
     MoonCog,
@@ -216,9 +217,10 @@ class Economy(MoonCog):
         lang = await guild_lang(self.bot, guild.id)
         games = self.bot.ledger.games
         game = await games.begin(guild.id, ctx.author.id, bet)
+        player = discord.utils.escape_markdown(str(ctx.author.display_name))
         try:
             if side:
-                msg = await card(ctx, "economy.coinflip_title", "🪙 …")
+                msg = await ComponentV2Factory.send_v2(ctx, game_card(player, game.wager, "coinflip", lang, details=["🪙 …"]))
             else:
                 view = CoinflipV2View(self.bot, guild, ctx.author, game.wager, game=game, lang=lang)
                 await ComponentV2Factory.send_v2(ctx, view)
@@ -230,9 +232,10 @@ class Economy(MoonCog):
         credit = game.wager * 2 if sides[side] == landed else 0
         await games.finish(game, credit)
         await asyncio.sleep(0.8)
-        result = t(lang, "economy.coinflip_side." + landed) + " · " + t(lang, "owo.result", credit=credit)
+        result = t(lang, "economy.coinflip_side." + landed)
         if msg:
-            await msg.edit(view=ComponentV2Factory.build_card(title="🪙", sections=[result]))
+            status, color = result_status(lang, game.wager, credit)
+            await msg.edit(view=game_card(player, game.wager, "coinflip", lang, details=[result], status=status, color=color))
 
     @hybrid("ECONOMY", aliases=["bxh"])
     async def leaderboard(self, ctx: commands.Context) -> None:

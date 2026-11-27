@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from io import BytesIO
 from sqlite3 import OperationalError
 from typing import TYPE_CHECKING, cast
 
@@ -14,7 +15,6 @@ from discord.ext import commands, tasks
 
 from bot.database.adapter import Transaction
 from bot.database.models import LotteryPool, UserEconomy
-from bot.services.accounts import card
 from bot.services.games import (
     SYMBOLS,
     WEIGHTS,
@@ -26,6 +26,13 @@ from bot.services.games import (
     slots_payout,
 )
 from bot.services.progression import MAX_BET, parse_bet_amount, record_event
+from bot.ui.games_v2 import (
+    TABLE_COLOR,
+    blackjack_image,
+    game_card,
+    game_container,
+    result_status,
+)
 from bot.ui.v2_factory import BaseV2LayoutView, ComponentV2Factory
 from bot.utils.checks import MoonCog, guild_of, hybrid, restriction
 from bot.utils.discord_io import Problem
@@ -34,7 +41,12 @@ from bot.utils.i18n import guild_lang, t
 
 class GameButton(discord.ui.Button):
     def __init__(self, key: str, label: str, disabled: bool = False):
-        super().__init__(label=label, disabled=disabled)
+        style = discord.ButtonStyle.secondary
+        if key in {"hit", "cash"}:
+            style = discord.ButtonStyle.success
+        elif key == "stand":
+            style = discord.ButtonStyle.danger
+        super().__init__(label=label, disabled=disabled, style=style)
         self.key = key
 
     async def callback(self, interaction: discord.Interaction) -> None:
@@ -43,15 +55,33 @@ class GameButton(discord.ui.Button):
 
 
 class Table(BaseV2LayoutView):
-    def __init__(self, ledger, game: Round, kind: str, lang: str, count: int):
+    def __init__(
+        self,
+        ledger,
+        game: Round,
+        kind: str,
+        lang: str,
+        count: int,
+        player_name: str = "",
+    ):
         super().__init__(author_id=game.user, lang=lang, timeout=45)
         self.ledger = ledger
         self.game = game
         self.kind = kind
+        self.player_name = (
+            player_name
+            if isinstance(player_name, str) and player_name
+            else str(game.user)
+        )
+        self.credit: int | None = None
+        self.timed_out = False
+        self.image_bytes: bytes | None = None
         self.lock = asyncio.Lock()
         rng = ledger.random
         self.hand = [draw_card(rng), draw_card(rng)]
         self.dealer = [draw_card(rng), draw_card(rng)]
+        self.hand_suits = [rng.randrange(4) for _ in self.hand]
+        self.dealer_suits = [rng.randrange(4) for _ in self.dealer]
         self.mines = set(rng.sample(range(16), count))
         self.opened: set[int] = set()
         self.hint, self.hidden = rng.randint(1, 100), rng.randint(1, 100)
@@ -61,7 +91,13 @@ class Table(BaseV2LayoutView):
         if self.kind == "mines":
             buttons = [
                 GameButton(
-                    str(i), "💎" if i in self.opened else str(i + 1), i in self.opened
+                    str(i),
+                    "💣"
+                    if self.done and i in self.mines
+                    else "💎"
+                    if i in self.opened
+                    else str(i + 1),
+                    self.done or i in self.opened,
                 )
                 for i in range(16)
             ]
@@ -69,7 +105,9 @@ class Table(BaseV2LayoutView):
                 discord.ui.ActionRow(*buttons[i : i + 4]) for i in range(0, 16, 4)
             ] + [
                 discord.ui.ActionRow(
-                    GameButton("cash", t(self.lang, "owo.cash"), not self.opened)
+                    GameButton(
+                        "cash", t(self.lang, "owo.cash"), self.done or not self.opened
+                    )
                 )
             ]
         keys = (
@@ -83,7 +121,11 @@ class Table(BaseV2LayoutView):
                     GameButton(
                         key,
                         t(self.lang, "owo." + key),
-                        key == "double" and len(self.hand) != 2,
+                        self.done
+                        or (
+                            key == "double"
+                            and (len(self.hand) != 2 or self.game.wager * 2 > MAX_BET)
+                        ),
                     )
                     for key in keys
                 )
@@ -91,20 +133,75 @@ class Table(BaseV2LayoutView):
         ]
 
     def render(self, result: str = "") -> None:
+        color = TABLE_COLOR
+        status = result or t(self.lang, "game.turn")
+        if self.credit is not None:
+            status, color = result_status(self.lang, self.game.wager, self.credit)
+            if self.timed_out:
+                status = t(self.lang, "owo.forfeit") + "\n" + status
+        details = []
         if self.kind == "blackjack":
-            dealer = self.dealer if result else [self.dealer[0], "?"]
-            detail = f"🃏 {self.hand} ({hand_value(self.hand)}) · 🎩 {dealer}"
+            dealer = list(zip(self.dealer, self.dealer_suits, strict=True))
+            visible_dealer: list[tuple[int, int] | None] = (
+                list(dealer) if self.done else [dealer[0], None]
+            )
+            dealer_score = (
+                str(hand_value(self.dealer))
+                if self.done
+                else f"{hand_value(self.dealer[:1])}+?"
+            )
+            self.image_bytes = blackjack_image(
+                t(self.lang, "game.dealer"),
+                self.player_name,
+                visible_dealer,
+                list(zip(self.hand, self.hand_suits, strict=True)),
+                dealer_score,
+                str(hand_value(self.hand)),
+            )
+            if self.done and hand_value(self.hand) > 21:
+                status = t(self.lang, "game.bust") + "\n" + status
+            elif self.done and len(self.hand) == 2 and hand_value(self.hand) == 21:
+                status = "🃏 Blackjack!\n" + status
         elif self.kind == "mines":
-            detail = f"💣 {len(self.mines)} · 💎 {len(self.opened)} · {self.safe_credit():,} MC"
+            details = [
+                t(
+                    self.lang,
+                    "game.mines_end" if self.done else "game.mines",
+                    mines=len(self.mines),
+                    safe=len(self.opened),
+                    credit=self.safe_credit(),
+                )
+            ]
         else:
-            detail = f"{self.hint} ↔ {self.hidden if result else '?'}"
+            details = [
+                t(
+                    self.lang,
+                    "game.highlow",
+                    hint=self.hint,
+                    hidden=self.hidden if self.done else "?",
+                )
+            ]
         self.clear_items()
         self.add_item(
-            ComponentV2Factory.build_container(
-                title=self.kind.title(),
-                sections=[detail, result],
-                action_rows=[] if result else self.rows(),
+            game_container(
+                discord.utils.escape_markdown(self.player_name),
+                self.game.wager,
+                self.kind,
+                self.lang,
+                details=details,
+                status=status,
+                color=color,
+                image_url="attachment://blackjack.png" if self.image_bytes else None,
             )
+        )
+        for row in self.rows():
+            self.add_item(row)
+
+    def files(self) -> list[discord.File]:
+        return (
+            [discord.File(BytesIO(self.image_bytes), filename="blackjack.png")]
+            if self.image_bytes
+            else []
         )
 
     def safe_credit(self) -> int:
@@ -116,6 +213,8 @@ class Table(BaseV2LayoutView):
 
     async def settle(self, credit: int, *, timeout: bool = False) -> None:
         await self.ledger.games.finish(self.game, credit)
+        self.credit = credit
+        self.timed_out = timeout
         self.done = True
         self.stop()
         self.render(
@@ -131,6 +230,7 @@ class Table(BaseV2LayoutView):
             await self.ledger.games.double(self.game)
         if key != "stand":
             self.hand.append(draw_card(self.ledger.random))
+            self.hand_suits.append(self.ledger.random.randrange(4))
         total = hand_value(self.hand)
         if total > 21:
             return 0
@@ -138,6 +238,7 @@ class Table(BaseV2LayoutView):
             return None
         while hand_value(self.dealer) < 17:
             self.dealer.append(draw_card(self.ledger.random))
+            self.dealer_suits.append(self.ledger.random.randrange(4))
         other = hand_value(self.dealer)
         if total == other:
             return self.game.wager
@@ -177,14 +278,16 @@ class Table(BaseV2LayoutView):
                 self.render()
             else:
                 await self.settle(credit)
-            await ComponentV2Factory.edit_v2(interaction, self)
+            await ComponentV2Factory.edit_v2(
+                interaction, self, attachments=self.files()
+            )
 
     async def on_timeout(self) -> None:
         async with self.lock:
             if not self.done:
                 await self.settle(0, timeout=True)
                 if self.message:
-                    await self.message.edit(view=self)
+                    await self.message.edit(view=self, attachments=self.files())
 
 
 class Gambling(MoonCog):
@@ -201,7 +304,7 @@ class Gambling(MoonCog):
         ledger = self.bot.ledger
         game = await ledger.games.begin(guild.id, ctx.author.id, bet)
         try:
-            view = Table(ledger, game, kind, lang, count)
+            view = Table(ledger, game, kind, lang, count, ctx.author.display_name)
             if kind == "blackjack" and 21 in (
                 hand_value(view.hand),
                 hand_value(view.dealer),
@@ -215,7 +318,12 @@ class Gambling(MoonCog):
                     if player
                     else 0
                 )
-            await ComponentV2Factory.send_v2(ctx, view)
+            await ComponentV2Factory.send_v2(
+                ctx,
+                view,
+                files=view.files(),
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
         except BaseException:
             await ledger.games.finish(game, game.wager, played=False)
             raise
@@ -245,9 +353,19 @@ class Gambling(MoonCog):
         lang = await guild_lang(self.bot, guild.id)
         ledger = self.bot.ledger
         game = await ledger.games.begin(guild.id, ctx.author.id, bet)
+        player = discord.utils.escape_markdown(str(ctx.author.display_name))
+        kind = "slots" if snail is None else "snailgarden"
         try:
-            name = "Slots" if snail is None else "Snail Garden"
-            msg = await card(ctx, name, "🎰 …" if snail is None else "🐌 ① ② ③ ④")
+            view = game_card(
+                player,
+                game.wager,
+                kind,
+                lang,
+                details=["🎰 ▫️ │ ▫️ │ ▫️" if snail is None else f"🐌 #{snail} · ① ② ③ ④"],
+            )
+            msg = await ComponentV2Factory.send_v2(
+                ctx, view, allowed_mentions=discord.AllowedMentions.none()
+            )
             if snail is None:
                 reels = ledger.random.choices(SYMBOLS, weights=WEIGHTS, k=3)
                 await asyncio.sleep(0.8)
@@ -262,20 +380,31 @@ class Gambling(MoonCog):
                     ]
                     if msg and tick < 4:
                         await msg.edit(
-                            view=ComponentV2Factory.build_card(
-                                title=name, sections=["\n".join(lanes)]
+                            view=game_card(
+                                player,
+                                game.wager,
+                                kind,
+                                lang,
+                                details=[f"🐌 #{snail}", "\n".join(lanes)],
                             )
                         )
-                result = "\n".join(lanes) + f"\n🏁 #{order[0]}"
+                result = f"🐌 #{snail}\n" + "\n".join(lanes) + f"\n🏁 #{order[0]}"
                 credit = game.wager * 7 // 2 if snail == order[0] else 0
             await ledger.games.finish(game, credit)
         except BaseException:
             await ledger.games.finish(game, game.wager, played=False)
             raise
         if msg:
+            status, color = result_status(lang, game.wager, credit)
             await msg.edit(
-                view=ComponentV2Factory.build_card(
-                    title=name, sections=[result, t(lang, "owo.result", credit=credit)]
+                view=game_card(
+                    player,
+                    game.wager,
+                    kind,
+                    lang,
+                    details=[result],
+                    status=status,
+                    color=color,
                 )
             )
 
@@ -296,6 +425,7 @@ class Gambling(MoonCog):
         """Góp MoonCoin vào kỳ quay sáu giờ."""
         guild, uid = guild_of(ctx).id, ctx.author.id
         now = int(self.bot.ledger.clock())
+        lang = await guild_lang(self.bot, guild)
 
         async def buy(tx: Transaction):
             pool = await tx.get(LotteryPool, guild)
@@ -317,9 +447,28 @@ class Gambling(MoonCog):
             await tx.put(user)
             await tx.put(pool)
             total = sum(pool.entries.values())
-            return f"🎟️ {weight:,} / {total:,} MC · {100 * weight / total:.2f}% · <t:{pool.closes}:R>"
+            return amt, t(
+                lang,
+                "game.lottery",
+                weight=weight,
+                total=total,
+                chance=f"{100 * weight / total:.2f}",
+                closes=pool.closes,
+            )
 
-        await card(ctx, "owo.lottery", await self.bot.db.mutate(guild, (0, uid), buy))
+        amount, detail = await self.bot.db.mutate(guild, (0, uid), buy)
+        await ComponentV2Factory.send_v2(
+            ctx,
+            game_card(
+                discord.utils.escape_markdown(str(ctx.author.display_name)),
+                amount,
+                "lottery",
+                lang,
+                details=[detail],
+                status=t(lang, "game.entry_saved"),
+            ),
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
 
     @tasks.loop(seconds=30)
     async def draw_lotteries(self):

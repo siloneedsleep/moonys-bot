@@ -12,6 +12,7 @@ from bot.database.models import CoupleData, UserEconomy
 from bot.services.games import Round
 from bot.services.ledger import CATALOG, JOB_KEYS
 from bot.services.progression import refresh
+from bot.ui.games_v2 import game_container, result_status
 from bot.ui.v2_factory import (
     BaseV2LayoutView,
     ComponentV2Factory,
@@ -639,8 +640,13 @@ class CoinflipV2View(BaseV2LayoutView):
         async with self._lock:
             if not self.done:
                 await self.bot.ledger.games.finish(self.game, 0)
-                await super().on_timeout()
                 self.done = True
+                self.stop()
+                self._build_result(None, 0)
+                if self.message:
+                    await self.message.edit(view=self)
+                elif self.interaction:
+                    await self.interaction.edit_original_response(view=self)
 
     def _build_prompt(self) -> None:
         self.clear_items()
@@ -659,29 +665,29 @@ class CoinflipV2View(BaseV2LayoutView):
             ),
         )
         self.add_item(
-            ComponentV2Factory.build_container(
-                title=t(self.lang, "economy.coinflip_title"),
-                emoji="🪙",
-                subtitle=t(self.lang, "economy.coinflip.bet_pill", bet=self.bet),
-                sections=[
-                    t(
-                        self.lang,
-                        "economy.coinflip_prompt",
-                        user=self.caller.mention,
-                        bet=self.bet,
-                    )
-                ],
-                thumbnail_url=_avatar_url(self.caller),
-                action_rows=[controls],
-                accent_color=V2Palette.GOLD,
-                footer_text=t(self.lang, "economy.coinflip.footer"),
-                brand=self.guild.name,
+            game_container(
+                discord.utils.escape_markdown(str(self.caller.display_name)), self.bet, "coinflip", self.lang,
+                details=["🪙  ◯  /  🦅"], status=t(self.lang, "game.coinflip_pick"),
             )
         )
+        self.add_item(controls)
+
+    def _build_result(self, landed: str | None, credit: int) -> None:
+        status, color = result_status(self.lang, self.bet, credit)
+        details = [t(self.lang, "economy.coinflip_side." + landed)] if landed else []
+        if landed is None:
+            status = t(self.lang, "owo.forfeit") + "\n" + status
+        self.clear_items()
+        self.add_item(game_container(
+            discord.utils.escape_markdown(str(self.caller.display_name)), self.bet, "coinflip", self.lang,
+            details=details, status=status, color=color,
+        ))
 
     async def flip(
         self, interaction: discord.Interaction, side: Literal["heads", "tails"]
     ) -> None:
+        if not await self.interaction_check(interaction):
+            return
         if interaction.message is not None:
             self.message = interaction.message
         await acknowledge(interaction)
@@ -693,7 +699,7 @@ class CoinflipV2View(BaseV2LayoutView):
             )
             if reason:
                 raise Problem(reason)
-            current_lang = await guild_lang(self.bot, self.guild.id)
+            self.lang = await guild_lang(self.bot, self.guild.id)
             landed = self.bot.ledger.random.choice(("heads", "tails"))
             won = side == landed
             credit = self.bet * 2 if won else 0
@@ -701,20 +707,7 @@ class CoinflipV2View(BaseV2LayoutView):
             self.done = True
             self.stop()
             await asyncio.sleep(0.8)
-            body = t(current_lang, "economy.coinflip_side." + landed) + " · " + t(current_lang, "owo.result", credit=credit)
-            self.clear_items()
-            self.add_item(
-                ComponentV2Factory.build_container(
-                    title=t(current_lang, "economy.coinflip_result_title"),
-                    emoji="🏆" if won else "🪙",
-                    subtitle=t(current_lang, "economy.coinflip.bet_pill", bet=self.bet),
-                    sections=[body],
-                    thumbnail_url=_avatar_url(self.caller),
-                    accent_color=V2Palette.SUCCESS if won else V2Palette.SLATE,
-                    footer_text=self.caller.display_name,
-                    brand=self.guild.name,
-                )
-            )
+            self._build_result(landed, credit)
             await ComponentV2Factory.edit_v2(interaction, self)
 
 
