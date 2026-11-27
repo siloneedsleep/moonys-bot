@@ -13,7 +13,9 @@ import bot.cogs
 from bot.cogs.verify_start import VerifyGateButton
 from bot.config import ALLOWED_GUILD_ID, Settings
 from bot.database.adapter import Repository, open_repository
+from bot.services.accounts import accounts
 from bot.services.ledger import Ledger
+from bot.services.progression import gain
 from bot.ui.views import (
     GiveawayJoinButton,
     GiveawayListButton,
@@ -76,6 +78,7 @@ class Moonys(commands.Bot):
             max_ratelimit_timeout=30.0,
         )
         self.settings = settings
+        self._chat_rewards = commands.CooldownMapping.from_cooldown(1, 60, commands.BucketType.member)
         self.locks = Locks()
         self._owns_repository = db is None
         self._target_guild_synced = False
@@ -134,7 +137,21 @@ class Moonys(commands.Bot):
             return
         prefixes = await self.get_prefix(message)
         prefix_tuple = (prefixes,) if isinstance(prefixes, str) else tuple(prefixes)
-        if not message.content.startswith(prefix_tuple):
+        if not message.content.startswith(prefix_tuple) or not (await self.get_context(message)).valid:
+            if message.content.lower().startswith(("/", self.settings.prefix.lower())) or not message.content.strip():
+                return
+            if self._chat_rewards.update_rate_limit(message, self.ledger.clock()):
+                return
+            cfg = await self.db.config(message.guild.id)
+            if cfg.economy and message.channel.id != cfg.trap:
+                now = int(self.ledger.clock())
+
+                def chat(user):
+                    if now - user.timers.get("chat", 0) >= 60:
+                        user.timers["chat"] = now
+                        gain(user, self.ledger.random.randint(15, 25))
+
+                await accounts(self.db, message.guild.id, (message.author.id,), chat)
             return
         config = await self.db.config(message.guild.id)
         if message.channel.id == config.trap:

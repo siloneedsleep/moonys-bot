@@ -619,6 +619,7 @@ class VerifyGateTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(verify_cog)
         assert verify_cog is not None
         member_role = self._create_mock_role(8002, "Member", position=5)
+        guild._roles[member_role.id] = member_role
 
         # 1. Reject when not initialized
         await self.bot.db.configure(guild.id, verify_initialized=False)
@@ -688,7 +689,7 @@ class VerifyGateTests(unittest.IsolatedAsyncioTestCase):
             with patch("asyncio.sleep", new=AsyncMock()):
                 await verify_cog._handle_whitelist_sync(sync_inter)
             public_chan.set_permissions.assert_awaited()
-            exempt_chan.set_permissions.assert_awaited()
+            exempt_chan.set_permissions.assert_not_awaited()
 
             # Test reset gate
             reset_inter = MagicMock(spec=discord.Interaction)

@@ -8,6 +8,8 @@ from typing import Any, Literal
 
 from bot.database.adapter import Repository, Transaction
 from bot.database.models import CoupleData, UserEconomy
+from bot.services.games import Games
+from bot.services.progression import checked_amount, record_event
 from bot.utils.discord_io import Problem
 from bot.utils.i18n import DEFAULT_LANGUAGE, t
 
@@ -71,6 +73,7 @@ class Ledger:
     ) -> None:
         self.repo = repo
         self.clock = clock
+        self.games = Games(self)
         self.random = random.SystemRandom()
 
     async def _lang(self, guild: int) -> str:
@@ -129,6 +132,7 @@ class Ledger:
             bonus = (
                 payout * 5 * couple.tier // 100 if couple and action != "hunt" else 0
             )
+            record_event(wallet, action, now)
             wallet.balance += payout + bonus
             await tx.put(wallet)
             return t(
@@ -140,7 +144,7 @@ class Ledger:
                 balance=wallet.balance,
             )
 
-        return await self.repo.run(update)
+        return await self.repo.mutate(guild, (user,), update)
 
     async def buy(self, guild: int, user: int, item: str) -> str:
         if item not in CATALOG:
@@ -155,6 +159,7 @@ class Ledger:
                 raise Problem.from_key("economy.err.already_charm")
             charge(wallet, CATALOG[item].price)
             wallet.inventory[item] = wallet.inventory.get(item, 0) + 1
+            record_event(wallet, "buy", self.clock())
             await tx.put(wallet)
             return t(
                 lang,
@@ -164,7 +169,7 @@ class Ledger:
                 balance=wallet.balance,
             )
 
-        return await self.repo.run(update)
+        return await self.repo.mutate(guild, (user,), update)
 
     async def rob(self, guild: int, user: int, victim: int) -> str:
         if user == victim:
@@ -186,7 +191,7 @@ class Ledger:
                 thief.balance += take
                 detail = t(lang, "economy.rob_success", amount=take)
             else:
-                fine = min(100, thief.balance // 4)
+                fine = thief.balance // 10
                 thief.balance -= fine
                 target.balance += fine
                 detail = t(lang, "economy.rob_caught", victim=victim, fine=fine)
@@ -194,30 +199,37 @@ class Ledger:
             await tx.put(target)
             return detail
 
-        return await self.repo.run(update)
+        return await self.repo.mutate(guild, (user, victim), update)
 
     async def flip(self, guild: int, user: int, bet: int, side: str) -> str:
-        amount_ok(bet)
+        lang = await self._lang(guild)
+        game = await self.games.begin(guild, user, str(bet))
+        landed = self.random.choice(("heads", "tails"))
+        won = landed == side
+        await self.games.finish(game, 2 * game.wager if won else 0)
+        user_wallet = await self.repo.get(UserEconomy, guild, user)
+        return t(lang, "economy.coinflip_won" if won else "economy.coinflip_lost",
+                 landed=t(lang, f"economy.coinflip_side.{landed}"), bet=game.wager, balance=user_wallet.balance)
+
+    async def bank_move(self, guild: int, user: int, action: str, amount: str) -> tuple[int, str]:
         lang = await self._lang(guild)
 
-        async def update(tx: Transaction) -> str:
+        async def update(tx: Transaction) -> tuple[int, str]:
             wallet = await tx.get(UserEconomy, guild, user)
-            cooldown(wallet, "flip", int(self.clock()), 5, lang)
-            charge(wallet, bet)
-            landed = self.random.choice(("heads", "tails"))
-            if side == landed:
-                wallet.balance += bet * 2
+            couple = await tx.find(CoupleData, guild, wallet.couple)
+            if not couple or user not in couple.partners:
+                raise Problem.from_key("marriage.err.not_active")
+            deposit = action == "deposit"
+            moved = checked_amount(amount, wallet.balance if deposit else couple.bank)
+            amount_ok(moved)
+            delta = moved if deposit else -moved
+            wallet.balance -= delta
+            couple.bank += delta
             await tx.put(wallet)
-            key = "economy.coinflip_won" if side == landed else "economy.coinflip_lost"
-            return t(
-                lang,
-                key,
-                landed=t(lang, f"economy.coinflip_side.{landed}"),
-                bet=bet,
-                balance=wallet.balance,
-            )
+            await tx.put(couple)
+            return moved, t(lang, "marriage.bank_result", bank=couple.bank, balance=wallet.balance)
 
-        return await self.repo.run(update)
+        return await self.repo.mutate(guild, (user,), update)
 
     async def marry(
         self, guild: int, first: int, second: int, certificate: int
@@ -244,17 +256,19 @@ class Ledger:
             await tx.put(couple)
             return couple
 
-        return await self.repo.run(update)
+        return await self.repo.mutate(guild, (first, second), update)
 
     async def household(
         self,
         guild: int,
         user: int,
         action: str,
-        amount: int = 0,
+        amount: int | str = 0,
         *,
         expected: int = 0,
     ) -> str:
+        if action in ("deposit", "withdraw"):
+            return (await self.bank_move(guild, user, action, str(amount)))[1]
         lang = await self._lang(guild)
 
         async def update(tx: Transaction) -> str:
@@ -288,23 +302,6 @@ class Ledger:
                     "marriage.love_result",
                     points=couple.love_points,
                     streak=couple.streak,
-                )
-            elif action in ("deposit", "withdraw"):
-                amount_ok(amount)
-                if action == "deposit":
-                    charge(wallet, amount)
-                    couple.bank += amount
-                else:
-                    if amount > couple.bank:
-                        raise Problem.from_key("marriage.err.bank_insufficient")
-                    couple.bank -= amount
-                    wallet.balance += amount
-                await tx.put(wallet)
-                result = t(
-                    lang,
-                    "marriage.bank_result",
-                    bank=couple.bank,
-                    balance=wallet.balance,
                 )
             elif action == "upgrade":
                 cost = (couple.tier + 1) * 500
@@ -340,7 +337,10 @@ class Ledger:
             await tx.put(couple)
             return result
 
-        return await self.repo.run(update)
+        account = await self.repo.get(UserEconomy, guild, user)
+        household = await self.repo.find(CoupleData, guild, account.couple)
+        partners = tuple(household.partners) if household else (user,)
+        return await self.repo.mutate(guild, (user, *partners), update)
 
     async def ranking(self, guild: int, couples: bool) -> str:
         lang = await self._lang(guild)
@@ -420,4 +420,4 @@ class Ledger:
             await tx.put(wallet)
             return previous, new_balance - previous, new_balance
 
-        return await self.repo.run(update)
+        return await self.repo.mutate(guild, (user,), update)

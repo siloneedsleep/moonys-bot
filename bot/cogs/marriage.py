@@ -64,21 +64,21 @@ class Marriage(MoonCog):
         action="Chọn nạp vào (deposit) hoặc rút ra (withdraw)",
         amount="Số MoonCoin muốn nạp hoặc rút",
     )
-    async def bank(self, ctx: commands.Context, action: str, amount: int) -> None:
+    async def bank(self, ctx: commands.Context, action: str, amount: str) -> None:
         """Nạp hoặc rút MoonCoin giữa ví cá nhân và ngân hàng chung."""
         norm_action = action.strip().lower()
         if norm_action not in ("deposit", "withdraw"):
             raise Problem.from_key("marriage.err.unknown_op")
         guild = guild_of(ctx)
         lang = await guild_lang(self.bot, guild.id)
-        detail = await self.bot.ledger.household(
+        moved, detail = await self.bot.ledger.bank_move(
             guild.id, ctx.author.id, norm_action, amount
         )
         card = build_couple_bank_v2_card(
             guild,
             ctx.author,
             "deposit" if norm_action == "deposit" else "withdraw",
-            amount,
+            moved,
             detail,
             lang=lang,
         )

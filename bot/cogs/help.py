@@ -19,6 +19,7 @@ from bot.ui.views import HelpOption, HelpPage, HelpView
 from bot.utils.checks import (
     MoonCog,
     accessible,
+    check_bot_admin,
     check_bot_owner,
     check_event_manager,
     check_guild_owner,
@@ -95,6 +96,7 @@ class CommandInfo:
     rank: str
     badge: str
     cooldown_key: str
+    slash_name: str = ""
     cooldown_rate: int = 0
     cooldown_per: float = 0.0
 
@@ -134,8 +136,13 @@ CORE_CATEGORIES: tuple[CategorySpec, ...] = (
         key="economy",
         label_key="help.cat.economy.label",
         desc_key="help.cat.economy.desc",
-        cogs=("Economy",),
+        cogs=("Economy", "Progression"),
         tone=Tone.BRAND,
+    ),
+    CategorySpec(key="games", label_key="owo.games", desc_key="owo.games_desc", cogs=("Gambling",)),
+    CategorySpec(key="zoo", label_key="owo.zoo", desc_key="owo.zoo_desc", cogs=("Animals",)),
+    CategorySpec(
+        key="social", label_key="owo.social", desc_key="owo.social_desc", cogs=("FunSocial", "FunTools", "Actions"),
     ),
     CategorySpec(
         key="marriage",
@@ -202,6 +209,8 @@ def _localized_description(info: CommandInfo, lang: str) -> str:
 
 
 def _format_permissions(info: CommandInfo, lang: str) -> str:
+    if info.rank == "BOT_ADMIN":
+        return "Bot Admin"
     if info.rank == "OWNER_BOT":
         return t(lang, "help.perm_owner_bot")
     if info.rank == "OWNER_SERVER":
@@ -323,12 +332,12 @@ def _detect_rank(
     cog_name: str,
 ) -> str:
     explicit = str(extras.get("rank", "")).upper()
-    if explicit in ("OWNER_BOT", "OWNER_SERVER", "EVENT_MANAGER"):
+    if explicit in ("BOT_ADMIN", "OWNER_BOT", "OWNER_SERVER", "EVENT_MANAGER"):
         return explicit
     for cmd in (app_cmd, prefix_cmd):
         callback = getattr(cmd, "callback", None)
         cb_rank = str(getattr(callback, "__moonys_rank__", "")).upper()
-        if cb_rank in ("OWNER_BOT", "OWNER_SERVER", "EVENT_MANAGER"):
+        if cb_rank in ("BOT_ADMIN", "OWNER_BOT", "OWNER_SERVER", "EVENT_MANAGER"):
             return cb_rank
     if (
         (default_perms is not None and default_perms.value != 0)
@@ -341,7 +350,7 @@ def _detect_rank(
 
 def discover_commands(bot: Moonys) -> dict[str, CommandInfo]:
     prefix_map: dict[str, commands.Command[Any, Any, Any]] = {
-        cmd.name: cmd for cmd in bot.commands if not cmd.hidden
+        cmd.qualified_name: cmd for cmd in bot.walk_commands() if not cmd.hidden
     }
     app_map: dict[str, app_commands.Command[Any, Any, Any]] = {}
     for cmd in bot.tree.get_commands():
@@ -350,7 +359,11 @@ def discover_commands(bot: Moonys) -> dict[str, CommandInfo]:
         elif isinstance(cmd, app_commands.Group):
             for sub in cmd.commands:
                 if isinstance(sub, app_commands.Command):
-                    app_map[f"{cmd.name} {sub.name}"] = sub
+                    candidate = prefix_map.get(sub.name)
+                    if candidate is not None and getattr(candidate, "app_command", None) is sub:
+                        app_map[sub.name] = sub
+                    else:
+                        app_map[sub.qualified_name] = sub
 
     discovered: dict[str, CommandInfo] = {}
     for name in sorted(set(prefix_map) | set(app_map)):
@@ -393,6 +406,7 @@ def discover_commands(bot: Moonys) -> dict[str, CommandInfo]:
             description=description,
             has_slash=app_cmd is not None,
             has_prefix=prefix_cmd is not None,
+            slash_name=app_cmd.qualified_name if app_cmd else "",
             parameters=_extract_params(prefix_cmd, app_cmd),
             category_filter=category_filter,
             default_permissions=default_perms,
@@ -408,6 +422,8 @@ def discover_commands(bot: Moonys) -> dict[str, CommandInfo]:
 async def can_view_command(
     bot: Moonys, info: CommandInfo, member: discord.Member
 ) -> bool:
+    if info.rank == "BOT_ADMIN":
+        return await check_bot_admin(bot, member)
     if info.rank == "OWNER_BOT":
         return await check_bot_owner(bot, member)
     if info.rank == "OWNER_SERVER":
@@ -440,7 +456,7 @@ def format_syntax(
         sig = " " + " ".join(tokens)
     parts: list[str] = []
     if info.has_slash:
-        parts.append(f"`/{info.name}{sig}`")
+        parts.append(f"`/{info.slash_name or info.name}{sig}`")
     if info.has_prefix:
         parts.append(f"`{prefix}{info.name}{sig}`")
         if not include_params and info.aliases:
@@ -627,7 +643,7 @@ class Help(MoonCog):
     ) -> BaseV2LayoutView:
         lang = config.language
         prefix = self.bot.settings.prefix
-        cmd_ref = f"/{info.name}" if info.has_slash else f"{prefix}{info.name}"
+        cmd_ref = f"/{info.slash_name or info.name}" if info.has_slash else f"{prefix}{info.name}"
         base_title = t(lang, "help.detail_title", cmd=cmd_ref)
         title = f"{base_title} {info.badge}" if info.badge else base_title
         primary_lines = [
@@ -731,7 +747,7 @@ class Help(MoonCog):
                             query = candidate
                             break
 
-            found = all_commands.get(query)
+            found = all_commands.get(query) or next((item for item in all_commands.values() if item.slash_name == query), None)
             if found is None:
                 found = next(
                     (
@@ -775,7 +791,7 @@ class Help(MoonCog):
 
         visible = await self._visible_commands(member)
         is_owner_server = await check_guild_owner(self.bot, guild, member)
-        show_admin = is_owner_server or member.guild_permissions.administrator
+        show_admin = is_owner_server or member.guild_permissions.administrator or await check_bot_admin(self.bot, member)
         categories = build_categories(self.bot, visible, show_admin_category=show_admin)
         spec_map = {spec.key: spec for spec in categories}
         options = self._build_options(categories, lang)

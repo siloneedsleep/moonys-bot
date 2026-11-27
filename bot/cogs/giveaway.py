@@ -1506,7 +1506,7 @@ class Giveaway(MoonCog):
                 await tx.put(current)
                 return current, "joined", weight, balance
 
-            return await self.bot.db.run(mutate)
+            return await self.bot.db.mutate(guild.id, (member.id,), mutate)
 
     async def _flush_scheduled_card(self, key: tuple[int, int], delay: float) -> None:
         try:
@@ -2358,7 +2358,7 @@ class Giveaway(MoonCog):
                 await tx.put(current)
                 return current
 
-            ended = await self.bot.db.run(complete)
+            ended = await self.bot.db.mutate(guild.id, tuple(parse_entrants(existing.entrants)), complete)
             if ended is None:
                 return None
 

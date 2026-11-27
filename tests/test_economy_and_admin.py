@@ -2,9 +2,8 @@ from __future__ import annotations
 
 import unittest
 
-from bot.cogs.economy import parse_bet_amount, MIN_BET, MAX_BET
-from bot.database.models import UserEconomy, BotSettings
-from bot.utils.checks import check_bot_admin
+from bot.cogs.economy import parse_bet_amount
+from bot.database.models import BotSettings, UserEconomy
 
 
 class BetParsingTests(unittest.TestCase):
@@ -54,11 +53,7 @@ class ModelTests(unittest.TestCase):
         self.assertGreaterEqual(u.streak, 0)
 
     def test_level_formula(self):
-        u = UserEconomy(1, 1)
-        u.xp = 400
-        # level=int((xp//100)**0.5)+1
-        expected = int((400 // 100) ** 0.5) + 1
-        self.assertEqual(expected, 3)
+        self.assertEqual(UserEconomy(1, 1, xp=400).level, 2)
 
     def test_bot_settings(self):
         s = BotSettings(0, bot_admin_ids=[1, 1, 2])
@@ -67,7 +62,8 @@ class ModelTests(unittest.TestCase):
 
 class LocaleParityTests(unittest.TestCase):
     def test_keys_parity(self):
-        import json, os
+        import json
+        import os
         base = os.path.join(os.path.dirname(__file__), "..", "bot", "locales")
         with open(os.path.join(base, "vi.json"), encoding="utf-8") as f:
             vi = json.load(f)

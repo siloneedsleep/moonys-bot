@@ -1,0 +1,389 @@
+from __future__ import annotations
+
+import asyncio
+import random
+import unittest
+from pathlib import Path
+from string import Formatter
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import discord
+from discord.ext import commands
+from discord.ext.commands.view import StringView
+
+from bot.cogs.gambling import Table
+from bot.cogs.help import can_view_command, discover_commands
+from bot.config import Settings
+from bot.database.models import (
+    ActionCounts,
+    BossRaid,
+    BotSettings,
+    LotteryPool,
+    UserEconomy,
+    UserZooData,
+)
+from bot.main import Moonys
+from bot.services.accounts import accounts, is_give_limit_exempt
+from bot.services.games import (
+    hand_value,
+    highlow_payout,
+    mines_payout,
+    slots_payout,
+)
+from bot.services.progression import (
+    gain,
+    parse_amount,
+    period,
+    record_event,
+    refresh,
+    transfer,
+)
+from bot.services.zoo import catch, convert, fight, fighters
+from bot.utils.action_gifs import FALLBACK, REACTIONS, reaction_gif
+from bot.utils.discord_io import Problem, RankDenied
+from bot.utils.i18n import load_locale
+
+
+class RulesTests(unittest.TestCase):
+    def test_amount_and_level(self):
+        for raw, expected in [
+            ("10,000", 10000),
+            ("10K", 10000),
+            ("1.5m", 1500000),
+            ("half", 750000),
+            ("max", 1500000),
+            ("all", 1500000),
+        ]:
+            self.assertEqual(parse_amount(raw, 1500000), expected)
+        for raw in ["1,00", "1e5", "1.2", "1.0001k", "-1", "1.5m0"]:
+            with self.assertRaises(ValueError):
+                parse_amount(raw)
+        for xp, level in [(100, 1), (2500, 5), (10000, 10), (1000000, 100)]:
+            self.assertEqual(UserEconomy(1, 1, xp=xp).level, level)
+
+    def test_sender_receiver_caps_reset_and_exemption(self):
+        now = 16 * 3600 + 3599
+        a = UserEconomy(1, 1, balance=200000, xp=400)
+        b = UserEconomy(1, 2)
+        transfer(a, b, "25k", False, now)
+        with self.assertRaises(Problem):
+            transfer(a, b, "1", False, now)
+        gain(b, 900)
+        transfer(a, b, "25k", False, now)
+        with self.assertRaises(Problem):
+            transfer(a, b, "1", False, now)
+        transfer(a, b, "10k", True, now)
+        self.assertEqual(
+            (a.daily_given_amount, b.daily_received_amount), (50000, 50000)
+        )
+        self.assertNotEqual(period(now)[0], period(now + 1)[0])
+        transfer(a, b, "1", False, now + 1)
+        self.assertEqual((a.daily_given_amount, b.daily_received_amount), (1, 1))
+
+    def test_quest_credit_once_per_date(self):
+        user = UserEconomy(1, 1)
+        refresh(user, 20)
+        self.assertEqual(len(set(user.quests)), 3)
+        for _ in range(10):
+            record_event(user, user.quests[0], 20)
+        self.assertEqual(user.balance, 120)
+        self.assertEqual(len(user.quest_claims), 1)
+        refresh(user, 20 + 86400)
+        self.assertFalse(user.quest_claims)
+
+    def test_round_math_and_zoo(self):
+        self.assertEqual(slots_payout(["🍒", "🍒", "💎"], 101), 151)
+        self.assertEqual(slots_payout(["🌙"] * 3, 100), 1000)
+        self.assertEqual(hand_value([1, 1, 9]), 21)
+        self.assertEqual(hand_value([1, 10, 8]), 19)
+        self.assertEqual(highlow_payout(100, 4, 7, "up"), 180)
+        self.assertEqual(highlow_payout(100, 5, 5, "equal"), 500)
+        self.assertGreater(mines_payout(100, 3, 3), mines_payout(100, 3, 2))
+        zoo = UserZooData(1, 1)
+        catch(zoo, random.Random(2), 5, 0)
+        self.assertEqual(sum(zoo.caught_history.values()), 5)
+        zoo.animals = {"rabbit": 3}
+        zoo.team = ["rabbit"]
+        self.assertEqual(convert(zoo, "common", "all", False), 40)
+        self.assertEqual(zoo.animals["rabbit"], 1)
+        self.assertTrue(fight(fighters(zoo), [("fox", 1, 1)], random.Random(2))[0])
+
+    def test_locale_format_parity(self):
+        vi, en = load_locale("vi"), load_locale("en")
+        self.assertEqual(vi.keys(), en.keys())
+
+        def fields(value):
+            return sorted(
+                name for _, name, _, _ in Formatter().parse(value) if name is not None
+            )
+
+        for key in vi:
+            self.assertEqual(fields(vi[key]), fields(en[key]), key)
+
+
+class CommandTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.bot = Moonys(
+            Settings("offline", "m!", "", "test", Path(":memory:"), None, owner_id=1234)
+        )
+        await self.bot.__aenter__()
+        self.addAsyncCleanup(self.bot.__aexit__, None, None, None)
+        with patch.object(self.bot.tree, "sync", AsyncMock(return_value=[])):
+            await self.bot.setup_hook()
+        self.bot.is_owner = AsyncMock(return_value=False)
+        self.now = 2_000_000_000
+        self.bot.ledger.clock = lambda: self.now
+        self.guild = MagicMock(spec=discord.Guild, id=99, owner_id=909)
+        self.guild.get_channel.return_value = None
+        self.member = self.user(101)
+        self.target = self.user(102)
+        self.ctx = MagicMock(spec=commands.Context)
+        self.ctx.guild, self.ctx.author, self.ctx.bot = (
+            self.guild,
+            self.member,
+            self.bot,
+        )
+        self.ctx.message = MagicMock(spec=discord.Message)
+        self.ctx.interaction = None
+        self.ctx.send = AsyncMock()
+
+    def user(self, uid):
+        member = MagicMock(spec=discord.Member, id=uid, bot=False, mention=f"<@{uid}>")
+        member.guild = self.guild
+        member.guild_permissions = discord.Permissions.none()
+        return member
+
+    async def test_aliases_payloads_and_real_prefix_conversion(self):
+        for key, name in {
+            "h": "help",
+            "b": "bal",
+            "k": "kick",
+            "d": "daily",
+            "w": "work",
+            "s": "shop",
+            "si": "serverinfo",
+            "ar": "autores",
+            "afk": "afk",
+            "cf": "coinflip",
+            "sl": "slots",
+            "lb": "lootbox",
+            "pay": "give",
+        }.items():
+            self.assertEqual(self.bot.get_command(key).name, name)
+        app = self.bot.tree.get_command("action")
+        self.assertEqual(set(REACTIONS), {cmd.name for cmd in app.commands})
+        self.assertEqual(len(REACTIONS), 22)
+        for key in REACTIONS:
+            self.assertEqual(
+                self.bot.get_command(key).app_command.qualified_name, f"action {key}"
+            )
+        self.assertLessEqual(len(self.bot.tree.get_commands()), 100)
+        self.assertEqual(discover_commands(self.bot)["hug"].slash_name, "action hug")
+        self.guild.get_member.return_value = self.target
+        for prefix in ["m!", "m"]:
+            for command, arguments in [
+                ("bank", "deposit 10k"),
+                ("setbal", "<@123456789012345678> set 10k"),
+                ("give", "<@123456789012345678> half"),
+            ]:
+                ctx = self.ctx
+                ctx.command = self.bot.get_command(command)
+                ctx.prefix = prefix
+                ctx.current_parameter = None
+                ctx.view = StringView(arguments)
+                ctx.message.attachments = []
+                await ctx.command._parse_arguments(ctx)
+                self.assertEqual(ctx.args[-1], arguments.split()[-1])
+
+    async def test_authority_and_admin_edits(self):
+        admin = self.bot.get_cog("Admin")
+        self.assertFalse(await is_give_limit_exempt(self.bot, self.member))
+        with self.assertRaises(RankDenied):
+            await admin.edit_profile(self.ctx, self.target, "xp", "set", "100")
+        await self.bot.db.save(BotSettings(0, bot_admin_ids=[101]))
+        self.assertTrue(await is_give_limit_exempt(self.bot, self.member))
+        with self.assertRaises(RankDenied):
+            await admin.manage_admins(self.ctx, "add", self.target)
+        await admin.edit_profile(self.ctx, self.target, "level", "set", "5")
+        await admin.edit_profile(self.ctx, self.target, "xp", "remove", "900")
+        row = await self.bot.db.get(UserEconomy, 99, 102)
+        self.assertEqual((row.level, row.xp), (4, 1600))
+        info = discover_commands(self.bot)
+        for name in ["admin", "admin set-exp"]:
+            self.assertFalse(await can_view_command(self.bot, info[name], self.target))
+            self.assertTrue(await can_view_command(self.bot, info[name], self.member))
+        self.ctx.author = self.user(1234)
+        await admin.manage_admins(self.ctx, "add", self.target)
+        self.assertIn(102, (await self.bot.db.get(BotSettings, 0)).bot_admin_ids)
+        self.assertTrue(await is_give_limit_exempt(self.bot, self.user(909)))
+        ordinary = self.user(900)
+        ordinary.guild_permissions = discord.Permissions(administrator=True)
+        self.assertTrue(await is_give_limit_exempt(self.bot, ordinary))
+
+    async def test_double_spend_and_round_settlement(self):
+        db = self.bot.db
+        await db.save(UserEconomy(99, 101, balance=100))
+
+        async def send(uid):
+            return await accounts(
+                db, 99, (101, uid), lambda a, b: transfer(a, b, "100", False, self.now)
+            )
+
+        results = await asyncio.gather(send(102), send(103), return_exceptions=True)
+        self.assertEqual(sum(isinstance(r, Problem) for r in results), 1)
+        self.assertEqual((await db.get(UserEconomy, 99, 101)).wallet, 0)
+        await db.save(UserEconomy(99, 101, balance=200))
+        games = self.bot.ledger.games
+        game = await games.begin(99, 101, "half")
+        self.assertEqual((await db.get(UserEconomy, 99, 101)).balance, 100)
+        with self.assertRaises(Problem):
+            await games.begin(99, 101, "50")
+        await games.double(game)
+        await asyncio.gather(games.finish(game, 400), games.finish(game, 400))
+        self.assertEqual((await db.get(UserEconomy, 99, 101)).balance, 400)
+        self.assertFalse(games.active_game_users)
+
+    async def test_interactive_grid_timeout_and_lottery_draw(self):
+        await self.bot.db.save(UserEconomy(99, 101, balance=200))
+        ledger = self.bot.ledger
+        game = await ledger.games.begin(99, 101, "100")
+        view = Table(ledger, game, "mines", "vi", 3)
+        self.assertEqual([len(row.children) for row in view.rows()], [4, 4, 4, 4, 1])
+        await view.on_timeout()
+        self.assertEqual((await self.bot.db.get(UserEconomy, 99, 101)).balance, 100)
+        self.assertNotIn(101, ledger.games.active_game_users)
+        cog = self.bot.get_cog("Gambling")
+        self.now += 10
+        await cog.lottery.callback(cog, self.ctx, "all")
+        pool = await self.bot.db.get(LotteryPool, 99)
+        self.assertEqual(pool.entries, {"101": 100})
+        after_entry = (await self.bot.db.get(UserEconomy, 99, 101)).balance
+        self.now = pool.closes
+        await cog.draw_lotteries()
+        await cog.draw_lotteries()
+        self.assertEqual(
+            (await self.bot.db.get(UserEconomy, 99, 101)).balance, after_entry + 100
+        )
+        self.assertEqual((await self.bot.db.get(LotteryPool, 99)).last_winner, 101)
+
+    async def test_boss_shared_payout_and_replay(self):
+        await self.bot.db.save(BossRaid(99, hp=1, damage={"102": 999}))
+        await self.bot.db.save(
+            UserZooData(99, 101, animals={"rabbit": 1}, team=["rabbit"])
+        )
+        animals = self.bot.get_cog("Animals")
+        await animals.strike(99, 101, 1)
+        self.assertEqual((await self.bot.db.get(UserEconomy, 99, 102)).balance, 999)
+        with self.assertRaises(Problem):
+            await animals.strike(99, 101, 1)
+
+    async def test_action_offline_fallback_and_pair_count(self):
+        session = MagicMock()
+        session.get.side_effect = TimeoutError()
+        cog = self.bot.get_cog("Actions")
+        for key in REACTIONS:
+            self.assertEqual(await reaction_gif(session, key), FALLBACK[key])
+        with patch(
+            "bot.cogs.actions.reaction_gif", AsyncMock(return_value=FALLBACK["hug"])
+        ):
+            view = await cog.make_view(99, self.member, self.target, "hug")
+            self.assertEqual(view.author_id, self.target.id)
+            self.assertEqual(view.timeout, 60)
+            with self.assertRaises(Problem):
+                await cog.make_view(99, self.member, self.target, "hug")
+            reverse = await cog.make_view(
+                99, self.target, self.member, "hug", reply=False
+            )
+            self.assertFalse(
+                any(isinstance(c, discord.ui.Button) for c in reverse.walk_children())
+            )
+        self.assertEqual(
+            (await self.bot.db.get(ActionCounts, 99, 101)).counts, {"102:hug": 1}
+        )
+
+    async def test_animated_wagers_and_natural_blackjack(self):
+        db, ledger = self.bot.db, self.bot.ledger
+        wallet = UserEconomy(99, 101, balance=1000)
+        refresh(wallet, self.now)
+        wallet.quests = ["hunt", "battle", "cookie"]
+        await db.save(wallet)
+        msg = MagicMock(spec=discord.Message)
+        msg.edit = AsyncMock()
+        self.ctx.send.return_value = msg
+        gambling = self.bot.get_cog("Gambling")
+        economy = self.bot.get_cog("Economy")
+
+        async def balance():
+            return (await db.get(UserEconomy, 99, 101)).balance
+
+        with patch("bot.cogs.gambling.asyncio.sleep", AsyncMock()):
+            with patch.object(ledger.random, "sample", return_value=[2, 1, 3, 4]):
+                await gambling.snailgarden.callback(gambling, self.ctx, "100", 2)
+            self.assertEqual(await balance(), 1250)
+            self.assertEqual(msg.edit.await_count, 4)
+            self.now += 6
+            with patch.object(ledger.random, "choices", return_value=["🌙"] * 3):
+                await gambling.slots.callback(gambling, self.ctx, "100")
+            self.assertEqual(await balance(), 2150)
+            self.now += 6
+            with patch.object(ledger.random, "choice", return_value="heads"):
+                await economy.coinflip.callback(economy, self.ctx, "100", "ngua")
+            self.assertEqual(await balance(), 2250)
+        self.now += 6
+        with patch("bot.cogs.gambling.draw_card", side_effect=[1, 10, 4, 5]):
+            await gambling.blackjack.callback(gambling, self.ctx, "100")
+        self.assertEqual(await balance(), 2400)
+        self.assertFalse(ledger.games.active_game_users)
+
+    async def test_chat_xp_cooldown_and_command_exclusion(self):
+        from bot.config import ALLOWED_GUILD_ID
+
+        message = MagicMock(spec=discord.Message)
+        message.guild = MagicMock(spec=discord.Guild, id=ALLOWED_GUILD_ID)
+        message.author = self.member
+        message.channel = MagicMock(id=12)
+        message.content = "mình đang trò chuyện"
+        with (
+            patch.object(self.bot, "get_prefix", AsyncMock(return_value=("m!", "m"))),
+            patch.object(
+                self.bot, "get_context", AsyncMock(return_value=MagicMock(valid=False))
+            ),
+        ):
+            await self.bot.on_message(message)
+            await self.bot.on_message(message)
+            row = await self.bot.db.get(UserEconomy, ALLOWED_GUILD_ID, 101)
+            self.assertTrue(15 <= row.xp <= 25)
+            self.now += 60
+            message.content = "m!test"
+            await self.bot.on_message(message)
+            self.assertEqual(
+                (await self.bot.db.get(UserEconomy, ALLOWED_GUILD_ID, 101)).xp, row.xp
+            )
+            message.content = "xin chào"
+            await self.bot.on_message(message)
+            self.assertGreater(
+                (await self.bot.db.get(UserEconomy, ALLOWED_GUILD_ID, 101)).xp, row.xp
+            )
+
+    async def test_autohunt_claim_and_equipment(self):
+        animals = self.bot.get_cog("Animals")
+        await self.bot.db.save(UserEconomy(99, 101, balance=100))
+        await self.bot.db.save(
+            UserZooData(99, 101, animals={"rabbit": 2}, essence=5, weapon_crates=1)
+        )
+        await animals.team.callback(animals, self.ctx, "add", "rabbit")
+        await animals.crate.callback(animals, self.ctx, "1")
+        await animals.equip.callback(animals, self.ctx, "1", 1)
+        with self.assertRaises(Problem):
+            await animals.dismantle.callback(animals, self.ctx, "1")
+        await animals.autohunt.callback(animals, self.ctx, 2)
+        self.assertEqual((await self.bot.db.get(UserEconomy, 99, 101)).balance, 84)
+        await animals.autohunt.callback(animals, self.ctx, None)
+        self.now += 120
+        await animals.autohunt.callback(animals, self.ctx, None)
+        await animals.autohunt.callback(animals, self.ctx, None)
+        zoo = await self.bot.db.get(UserZooData, 99, 101)
+        self.assertEqual(
+            (zoo.essence, zoo.autohunt_ready, sum(zoo.caught_history.values())),
+            (3, 0, 2),
+        )

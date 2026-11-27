@@ -2,13 +2,20 @@ from __future__ import annotations
 
 import asyncio
 import re
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable
+from math import isqrt
+from typing import TYPE_CHECKING, Any, Literal
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
 from bot.cogs.giveaway import validate_image_url
+from bot.database.adapter import Transaction
+from bot.database.models import BotSettings, UserEconomy
+from bot.services.accounts import accounts, card
+from bot.services.ledger import MAX_ADMIN_AMOUNT
+from bot.services.progression import checked_amount, gain
 from bot.ui.embed_builder_v2 import EmbedBuilderView
 from bot.ui.v2_factory import (
     ComponentV2Factory,
@@ -19,12 +26,24 @@ from bot.ui.v2_factory import (
 from bot.ui.views import RulesAgreeButton
 from bot.utils.checks import (
     MoonCog,
+    check_bot_admin,
     guild_of,
     hybrid,
+    is_bot_admin,
+    is_bot_owner,
     is_guild_owner,
+    require_bot_owner,
     require_guild_owner,
 )
-from bot.utils.discord_io import Problem, acknowledge, api, attempt, log_event, respond
+from bot.utils.discord_io import (
+    Problem,
+    RankDenied,
+    acknowledge,
+    api,
+    attempt,
+    log_event,
+    respond,
+)
 from bot.utils.embed_factory import Tone
 from bot.utils.emoji_helper import resolve_emoji_shortcodes
 from bot.utils.i18n import (
@@ -111,7 +130,119 @@ def parse_reply_target(raw: str) -> tuple[int | None, int | None, int]:
     raise Problem.from_key("say.err.reply_id")
 
 
+def admin_group(callback: Callable[..., Any]) -> commands.HybridGroup:
+    return commands.hybrid_group(name="admin", invoke_without_command=True)(callback)
+
+
+def subcommand(group: commands.HybridGroup, name: str) -> Callable[..., commands.HybridCommand]:
+    return group.command(name=name)
+
+
 class Admin(MoonCog):
+    @admin_group
+    @app_commands.guild_only()
+    @is_bot_admin()
+    async def admin(self, ctx: commands.Context) -> None:
+        """Quản trị hồ sơ MoonCoin và danh sách Bot Admin."""
+        await card(ctx, "owo.admin", " · ".join(cmd.name for cmd in self.admin.commands if cmd.name not in {"add", "remove", "list"}))
+
+    async def audit(self, ctx: commands.Context, body: str) -> None:
+        guild = guild_of(ctx)
+        cfg = await self.bot.db.config(guild.id)
+        channel = guild.get_channel(cfg.security_log_channel_id)
+        if isinstance(channel, discord.TextChannel):
+            view = ComponentV2Factory.build_card(title=t(cfg.language, "owo.admin"), sections=[body])
+            await attempt("Ghi nhật ký quản trị", channel.send(view=view, allowed_mentions=discord.AllowedMentions.none()))
+
+    async def manage_admins(self, ctx: commands.Context, action: str, user: discord.Member | None) -> None:
+        await require_bot_owner(self.bot, ctx.author)
+        if user is not None and user.bot:
+            raise Problem.from_key("economy.err.human_member")
+
+        async def change(tx: Transaction) -> list[int]:
+            settings = await tx.get(BotSettings, 0)
+            ids = set(settings.bot_admin_ids)
+            if user is not None:
+                if action == "add":
+                    ids.add(user.id)
+                else:
+                    ids.discard(user.id)
+                settings.bot_admin_ids = sorted(ids)
+                await tx.put(settings)
+            return sorted(ids)
+
+        ids = await self.bot.db.mutate(0, (0,), change)
+        if user is not None:
+            await self.audit(ctx, f"{ctx.author.mention} · {action} · {user.mention}")
+        await card(ctx, "owo.admin", ", ".join(f"<@{uid}>" for uid in ids) or "∅")
+
+    async def edit_profile(self, ctx: commands.Context, user: discord.Member, field: str, op: str, raw: str) -> None:
+        if not await check_bot_admin(self.bot, ctx.author):
+            raise RankDenied("Bot Admin")
+        if user.bot:
+            raise Problem.from_key("economy.err.human_member")
+        maximum = isqrt(MAX_ADMIN_AMOUNT // 100) if field == "level" else MAX_ADMIN_AMOUNT
+        amount = checked_amount(raw, maximum, zero=field != "level")
+
+        def change(account: UserEconomy) -> str:
+            before = getattr(account, field)
+            value = {"set": amount, "add": min(maximum, before + amount), "remove": max(0, before - amount)}[op]
+            setattr(account, field, value)
+            if field == "level":
+                account.xp = 100 * value ** 2
+            gain(account, 0)
+            return f"{ctx.author.mention} · {user.mention} · {field} {before:,} → {value:,}"
+
+        result = await accounts(self.bot.db, guild_of(ctx).id, (user.id,), change)
+        await self.audit(ctx, result)
+        await card(ctx, "owo.admin", result)
+
+    @subcommand(admin, "add")
+    @is_bot_owner()
+    async def admins_add(self, ctx: commands.Context, user: discord.Member) -> None:
+        await self.manage_admins(ctx, "add", user)
+
+    @subcommand(admin, "remove")
+    @is_bot_owner()
+    async def admins_remove(self, ctx: commands.Context, user: discord.Member) -> None:
+        await self.manage_admins(ctx, "remove", user)
+
+    @subcommand(admin, "list")
+    @is_bot_owner()
+    async def admins_list(self, ctx: commands.Context) -> None:
+        await self.manage_admins(ctx, "list", None)
+
+    @subcommand(admin, "add-money")
+    @is_bot_admin()
+    async def add_money(self, ctx: commands.Context, user: discord.Member, amount: str, account: Literal["wallet", "bank"] = "wallet") -> None:
+        await self.edit_profile(ctx, user, ("balance" if account == "wallet" else "bank"), "add", amount)
+
+    @subcommand(admin, "set-money")
+    @is_bot_admin()
+    async def set_money(self, ctx: commands.Context, user: discord.Member, amount: str, account: Literal["wallet", "bank"] = "wallet") -> None:
+        await self.edit_profile(ctx, user, ("balance" if account == "wallet" else "bank"), "set", amount)
+
+    @subcommand(admin, "remove-money")
+    @is_bot_admin()
+    async def remove_money(self, ctx: commands.Context, user: discord.Member, amount: str, account: Literal["wallet", "bank"] = "wallet") -> None:
+        await self.edit_profile(ctx, user, ("balance" if account == "wallet" else "bank"), "remove", amount)
+
+    @subcommand(admin, "set-exp")
+    @is_bot_admin()
+    async def set_exp(self, ctx: commands.Context, user: discord.Member, action: Literal["set", "add", "remove"], amount: str) -> None:
+        await self.edit_profile(ctx, user, "xp", action, amount)
+
+    @subcommand(admin, "set-level")
+    @is_bot_admin()
+    async def set_level(self, ctx: commands.Context, user: discord.Member, level: str) -> None:
+        await self.edit_profile(ctx, user, "level", "set", level)
+
+    @subcommand(admin, "set-streak")
+    @is_bot_admin()
+    async def set_streak(self, ctx: commands.Context, user: discord.Member, days: str) -> None:
+        await self.edit_profile(ctx, user, "streak", "set", days)
+
+
     async def _apply_language(
         self,
         target: commands.Context[Any] | discord.Interaction,

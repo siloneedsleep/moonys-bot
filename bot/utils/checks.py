@@ -7,7 +7,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from bot.database.models import GuildConfig
+from bot.database.models import BotSettings, GuildConfig
 from bot.utils.discord_io import Problem, RankDenied, attempt, respond
 from bot.utils.embed_factory import Tone
 from bot.utils.i18n import guild_lang, t
@@ -15,7 +15,7 @@ from bot.utils.security_helpers import DEFAULT_BOT_OWNER_ID
 
 if TYPE_CHECKING:
     from bot.main import Moonys
-RankTier = Literal["OWNER_BOT", "OWNER_SERVER", "EVENT_MANAGER"]
+RankTier = Literal["BOT_ADMIN", "OWNER_BOT", "OWNER_SERVER", "EVENT_MANAGER"]
 T = TypeVar("T")
 
 
@@ -26,12 +26,7 @@ class Handled(commands.CheckFailure):
 async def check_bot_admin(bot: Moonys, user: discord.abc.User) -> bool:
     if await check_bot_owner(bot, user):
         return True
-    try:
-        config = await bot.db.config(0) if hasattr(bot.db, "config") else None
-    except Exception:
-        config = None
-    admin_ids = getattr(config, "bot_admin_ids", []) if config is not None else []
-    return user.id in (admin_ids or [])
+    return user.id in (await bot.db.get(BotSettings, 0)).bot_admin_ids
 
 
 async def check_bot_owner(bot: Moonys, user: discord.abc.User) -> bool:
@@ -93,6 +88,9 @@ def _rank_decorator(tier: RankTier) -> Callable[[T], T]:
         bot = cast("Moonys", ctx.bot)
         if tier == "OWNER_BOT":
             await require_bot_owner(bot, ctx.author)
+        elif tier == "BOT_ADMIN":
+            if not await check_bot_admin(bot, ctx.author):
+                raise RankDenied("Bot Admin")
         elif tier == "OWNER_SERVER":
             await require_guild_owner(bot, ctx.guild, ctx.author)
         else:
@@ -103,6 +101,9 @@ def _rank_decorator(tier: RankTier) -> Callable[[T], T]:
         bot = cast("Moonys", interaction.client)
         if tier == "OWNER_BOT":
             await require_bot_owner(bot, interaction.user)
+        elif tier == "BOT_ADMIN":
+            if not await check_bot_admin(bot, interaction.user):
+                raise RankDenied("Bot Admin")
         elif tier == "OWNER_SERVER":
             await require_guild_owner(bot, interaction.guild, interaction.user)
         else:
@@ -142,33 +143,8 @@ def _rank_decorator(tier: RankTier) -> Callable[[T], T]:
 
 
 def is_bot_admin() -> Callable[[T], T]:
-    """Allow bot owner or persisted bot admins."""
-    async def prefix_check(ctx: commands.Context[Any]) -> bool:
-        bot = cast("Moonys", ctx.bot)
-        if not await check_bot_admin(bot, ctx.author):
-            raise RankDenied("Bot Admin")
-        return True
-    async def app_check(interaction: discord.Interaction) -> bool:
-        bot = cast("Moonys", interaction.client)
-        if not await check_bot_admin(bot, interaction.user):
-            raise RankDenied("Bot Admin")
-        return True
-    def decorate(target: T) -> T:
-        if isinstance(target, commands.HybridGroup):
-            target.add_check(prefix_check)
-            return target
-        if isinstance(target, (commands.HybridCommand, commands.Command)):
-            target.add_check(prefix_check)
-            return target
-        if isinstance(target, app_commands.Command):
-            target.app_command.add_check(app_check) if hasattr(target, "app_command") else None
-            target.add_check(app_check)
-            return target
-        raw = cast(Any, target)
-        commands.check(prefix_check)(raw)
-        app_commands.check(app_check)(raw)
-        return target
-    return decorate
+    return _rank_decorator("BOT_ADMIN")
+
 
 def is_bot_owner() -> Callable[[T], T]:
     """Tier 1 check: allow OWNER_ID from .env or the Discord Application Owner."""

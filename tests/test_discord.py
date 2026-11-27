@@ -170,8 +170,8 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_command_inventory_and_setup_payloads(self) -> None:
-        self.assertEqual(len(self.bot.cogs), 18)
-        self.assertEqual(len(self.bot.tree.get_commands()), 65)
+        self.assertEqual(len(self.bot.cogs), 24)
+        self.assertEqual(len(self.bot.tree.get_commands()), 99)
         self.assertIsNone(self.bot.help_command)
         self.assertIn("bot.cogs.verify_start", self.bot.extensions)
         self.assertIn("bot.cogs.help", self.bot.extensions)
@@ -1017,6 +1017,9 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
                 "moderation",
                 "giveaway",
                 "economy",
+                "games",
+                "zoo",
+                "social",
                 "marriage",
                 "utility",
             ],
@@ -2863,7 +2866,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         # 1. Default target guild is 1363104385135153192 and commands live globally (no guild duplicates)
         self.assertEqual(DEFAULT_TARGET_GUILD_ID, 1363104385135153192)
         self.assertEqual(self.bot.settings.target_guild_id, 1363104385135153192)
-        self.assertEqual(len(self.bot.tree.get_commands()), 65)
+        self.assertEqual(len(self.bot.tree.get_commands()), 99)
         self.assertEqual(
             len(
                 self.bot.tree.get_commands(
@@ -2900,7 +2903,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         ):
             cleared_guilds, synced = await self.bot.sync_commands()
             self.assertEqual(cleared_guilds, [1363104385135153192, dev_guild_id])
-            self.assertEqual(len(synced), 65)
+            self.assertEqual(len(synced), 99)
             self.assertEqual(
                 mock_sync.await_args_list,
                 [
@@ -2923,7 +2926,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
                 0,
             )
             # In-memory global command tree MUST NOT be wiped
-            self.assertEqual(len(self.bot.tree.get_commands()), 65)
+            self.assertEqual(len(self.bot.tree.get_commands()), 99)
 
         # Resilience: guild clear failure does not prevent global sync
         self.bot.settings = Settings(
@@ -2944,7 +2947,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         ) as mock_resilient_sync:
             cleared_guilds, synced = await self.bot.sync_commands()
             self.assertEqual(cleared_guilds, [])
-            self.assertEqual(len(synced), 65)
+            self.assertEqual(len(synced), 99)
             self.assertEqual(
                 mock_resilient_sync.await_args_list,
                 [call(guild=discord.Object(id=1363104385135153192)), call()],
@@ -2984,9 +2987,9 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             mock_clear_global.assert_not_awaited()
             embed = ok_ctx.send.await_args.kwargs["embed"]
             self.assertIn("Đã đồng bộ lệnh Slash Global thành công", embed.title)
-            self.assertIn("65", embed.description)
+            self.assertIn("99", embed.description)
             self.assertIn("1363104385135153192", embed.description)
-            self.assertEqual(len(self.bot.tree.get_commands()), 65)
+            self.assertEqual(len(self.bot.tree.get_commands()), 99)
 
         # 5. /help displays sync under [Owner BOT] only for Owner BOT
         self.assertNotIn("sync", await help_cog._visible_commands(guild_owner))
@@ -3212,7 +3215,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             ("mlv", "love"),
             ("mcb deposit 10", "couple-bank"),
             ("mnha", "home"),
-            ("mlb", "leaderboard"),
+            ("mlb", "lootbox"),
             ("mnoi hi", "say"),
             ("<@500> si", "serverinfo"),
         ):

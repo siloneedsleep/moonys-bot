@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 import discord
 
 from bot.database.models import CoupleData, UserEconomy
+from bot.services.games import Round
 from bot.services.ledger import CATALOG, JOB_KEYS
+from bot.services.progression import refresh
 from bot.ui.v2_factory import (
     BaseV2LayoutView,
     ComponentV2Factory,
@@ -285,7 +288,14 @@ class BalanceV2View(BaseV2LayoutView):
         sections: list[str] = []
         if self.notice:
             sections.append(f"> ✅ {self.notice}")
-        sections.extend([wealth_block, progress_block, inventory_block])
+        refresh(self.wallet, time.time())
+        limit = self.wallet.level * 25_000
+        start = 100 * self.wallet.level ** 2 if self.wallet.level > 1 else 0
+        end = 100 * (self.wallet.level + 1) ** 2
+        profile = t(self.lang, "owo.profile", bank=self.wallet.bank, level=self.wallet.level, xp=self.wallet.xp, end=end,
+                    bar=render_progress_bar(self.wallet.xp - start, end - start), send=max(0, limit-self.wallet.daily_given_amount),
+                    receive=max(0, limit-self.wallet.daily_received_amount))
+        sections.extend([wealth_block, profile, progress_block, inventory_block])
 
         rows: list[discord.ui.ActionRow[Any]] = []
         if self.target.id == self.caller_id:
@@ -613,15 +623,24 @@ class CoinflipV2View(BaseV2LayoutView):
         bet: int,
         *,
         lang: str = DEFAULT_LANGUAGE,
-        timeout: float = 180.0,
+        game: Round,
+        timeout: float = 45.0,
     ) -> None:
         super().__init__(author_id=caller.id, lang=lang, timeout=timeout)
         self.bot = bot
         self.guild = guild
         self.caller = caller
+        self.game = game
         self.bet = bet
         self._lock = asyncio.Lock()
         self._build_prompt()
+
+    async def on_timeout(self) -> None:
+        async with self._lock:
+            if not self.done:
+                await self.bot.ledger.games.finish(self.game, 0)
+                await super().on_timeout()
+                self.done = True
 
     def _build_prompt(self) -> None:
         self.clear_items()
@@ -675,18 +694,14 @@ class CoinflipV2View(BaseV2LayoutView):
             if reason:
                 raise Problem(reason)
             current_lang = await guild_lang(self.bot, self.guild.id)
-            before = (
-                await self.bot.db.get(UserEconomy, self.guild.id, self.caller.id)
-            ).balance
-            body = await self.bot.ledger.flip(
-                self.guild.id, self.caller.id, self.bet, side
-            )
-            after = (
-                await self.bot.db.get(UserEconomy, self.guild.id, self.caller.id)
-            ).balance
+            landed = self.bot.ledger.random.choice(("heads", "tails"))
+            won = side == landed
+            credit = self.bet * 2 if won else 0
+            await self.bot.ledger.games.finish(self.game, credit)
             self.done = True
             self.stop()
-            won = after > before
+            await asyncio.sleep(0.8)
+            body = t(current_lang, "economy.coinflip_side." + landed) + " · " + t(current_lang, "owo.result", credit=credit)
             self.clear_items()
             self.add_item(
                 ComponentV2Factory.build_container(

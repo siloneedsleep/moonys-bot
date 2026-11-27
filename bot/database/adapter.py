@@ -4,10 +4,12 @@ import asyncio
 import json
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
+from contextlib import AsyncExitStack
 from copy import deepcopy
 from dataclasses import asdict
 from typing import Any, TypeVar
 from urllib.parse import parse_qs, urlsplit
+from weakref import WeakValueDictionary
 
 import aiosqlite
 import certifi
@@ -22,18 +24,26 @@ from bot.database.models import (
     AutoResponderStore,
     BirthdayConfig,
     BotPresenceConfig,
-    BotSettings,
     GiveawayTemplateConfig,
     GreeterConfig,
     GuildConfig,
     Record,
     UserBirthday,
+    UserEconomy,
 )
 from bot.utils.i18n import normalize_lang
 
 R = TypeVar("R", bound=Record)
 T = TypeVar("T")
 Document = dict[str, Any]
+
+
+def record_body(item: Record) -> Document:
+    if isinstance(item, UserEconomy):
+        item.balance = item.wallet = max(0, item.balance)
+        item.streak = item.daily_streak = max(0, item.streak)
+        item.__post_init__()
+    return asdict(item)
 
 
 class Transaction(ABC):
@@ -65,6 +75,9 @@ class Transaction(ABC):
             data = {
                 key: value for key, value in data.items() if key in _GUILD_CONFIG_FIELDS
             }
+        if data is not None and model is UserEconomy:
+            data["wallet"] = data.get("balance", data.get("wallet", 0))
+            data["daily_streak"] = data.get("streak", data.get("daily_streak", 0))
         return model(**data) if data is not None else None
 
     async def get(self, model: type[R], guild: int, key: int = 0) -> R:
@@ -73,10 +86,18 @@ class Transaction(ABC):
 
 class Repository(ABC):
     def __init__(self) -> None:
+        self._users: WeakValueDictionary[tuple[int, int], asyncio.Lock] = WeakValueDictionary()
         self._config: dict[int, GuildConfig] = {}
         self._config_writer = asyncio.Lock()
         self._presence_writer = asyncio.Lock()
         self._autoresponder_writer = asyncio.Lock()
+
+    async def mutate(self, guild: int, users: tuple[int, ...], operation: Callable[[Transaction], Awaitable[T]]) -> T:
+        async with AsyncExitStack() as stack:
+            for user in sorted(set(users)):
+                lock = self._users.setdefault((guild, user), asyncio.Lock())
+                await stack.enter_async_context(lock)
+            return await self.run(operation)
 
     async def config(self, guild: int) -> GuildConfig:
         if guild not in self._config:
@@ -99,7 +120,10 @@ class Repository(ABC):
         return await self.run(lambda tx: tx.find(model, guild, key))
 
     async def save(self, item: Record) -> None:
-        await self.run(lambda tx: tx.put(item))
+        if isinstance(item, UserEconomy):
+            await self.mutate(item.guild_id, (item.id,), lambda tx: tx.put(item))
+        else:
+            await self.run(lambda tx: tx.put(item))
         if isinstance(item, GuildConfig):
             self._config[item.guild_id] = deepcopy(item)
 
@@ -277,7 +301,7 @@ class SQLiteTransaction(Transaction):
         await self.connection.execute(
             "INSERT INTO records VALUES (?,?,?,?,?) ON CONFLICT(bucket,guild,id) "
             "DO UPDATE SET score=excluded.score, body=excluded.body",
-            (item.bucket, item.guild_id, item.id, item.rank, json.dumps(asdict(item))),
+            (item.bucket, item.guild_id, item.id, item.rank, json.dumps(record_body(item))),
         )
 
     async def delete(self, item: Record) -> None:
@@ -353,7 +377,7 @@ class MongoTransaction(Transaction):
                 "bucket": item.bucket,
                 "key": item.id,
                 "score": item.rank,
-                "body": asdict(item),
+                "body": record_body(item),
             },
             upsert=True,
             session=self.session,

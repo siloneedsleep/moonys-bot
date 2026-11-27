@@ -1,46 +1,26 @@
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import TYPE_CHECKING, Literal
-
-MIN_BET = 50
-MAX_BET = 250000
-
-
-def parse_bet_amount(raw: str, wallet: int, bank: int = 0, *, bank_bet: bool = False) -> int:
-    raw = str(raw).strip().lower()
-    if raw in ("all", "max"):
-        amount = wallet
-    elif raw == "half":
-        amount = wallet // 2
-    else:
-        m = re.fullmatch(r"(\d+(?:\.\d+)?)([km]?)", raw)
-        if not m:
-            raise ValueError("invalid bet amount")
-        num = float(m.group(1))
-        suffix = m.group(2)
-        if suffix == "k":
-            num *= 1000
-        elif suffix == "m":
-            num *= 1000000
-        amount = int(num)
-    if bank_bet:
-        raise ValueError("bank bet not allowed")
-    if amount < MIN_BET:
-        raise ValueError(f"min bet {MIN_BET}")
-    if amount > MAX_BET:
-        raise ValueError(f"max bet {MAX_BET}")
-    if amount > wallet:
-        raise ValueError("insufficient funds")
-    return amount
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
+from bot.cogs.animals import Animals
 from bot.database.adapter import Transaction
 from bot.database.models import CoupleData, UserEconomy
-from bot.services.ledger import MAX_ADMIN_AMOUNT, amount_ok
+from bot.services.accounts import accounts, card, is_give_limit_exempt
+from bot.services.ledger import MAX_ADMIN_AMOUNT
+from bot.services.progression import (
+    MAX_BET,
+    MIN_BET,
+    checked_amount,
+    parse_amount,
+    parse_bet_amount,
+    transfer,
+)
 from bot.ui.economy_v2 import (
     BalanceV2View,
     CoinflipV2View,
@@ -62,6 +42,8 @@ from bot.utils.checks import (
 from bot.utils.discord_io import Problem, acknowledge, api, respond
 from bot.utils.embed_factory import Tone
 from bot.utils.i18n import guild_lang, t
+
+__all__ = ["MAX_BET", "MIN_BET", "Economy", "parse_amount", "parse_bet_amount", "setup"]
 
 if TYPE_CHECKING:
     from bot.main import Moonys
@@ -117,7 +99,7 @@ class Economy(MoonCog):
     @hybrid("ECONOMY", aliases=["hu", "san"])
     async def hunt(self, ctx: commands.Context) -> None:
         """Săn tìm và bán chiến lợi phẩm mặt trăng."""
-        await self.reward(ctx, "hunt")
+        await self.bot.cog(Animals).hunt_animals(ctx)
 
     @hybrid("ECONOMY", aliases=["s", "cuahang"])
     async def shop(self, ctx: commands.Context) -> None:
@@ -195,7 +177,7 @@ class Economy(MoonCog):
                 account.color_role = role.id
                 await tx.put(account)
 
-            await self.bot.db.run(remember)
+            await self.bot.db.mutate(guild.id, (member.id,), remember)
         await api(
             "Gán role màu cá nhân", member.add_roles(role, reason="Cửa hàng Moonys")
         )
@@ -224,17 +206,35 @@ class Economy(MoonCog):
 
     @hybrid("ECONOMY", aliases=["cf", "tungxu"])
     @app_commands.describe(bet="Số MoonCoin muốn đặt cược")
-    async def coinflip(self, ctx: commands.Context, bet: int) -> None:
-        """Đặt cược MoonCoin và chọn mặt đồng xu."""
-        amount_ok(bet)
+    async def coinflip(self, ctx: commands.Context, bet: str, side: str = "") -> None:
+        """Tung đồng xu, chọn ngửa hoặc sấp."""
+        sides = {"heads": "heads", "h": "heads", "ngua": "heads", "tails": "tails", "t": "tails", "sap": "tails"}
+        side = side.lower()
+        if side and side not in sides:
+            raise Problem.from_key("owo.side")
         guild = guild_of(ctx)
         lang = await guild_lang(self.bot, guild.id)
-        view = CoinflipV2View(self.bot, guild, ctx.author, bet, lang=lang)
-        await ComponentV2Factory.send_v2(
-            ctx, view, action="Gửi trò chơi tung đồng xu"
-        )
+        games = self.bot.ledger.games
+        game = await games.begin(guild.id, ctx.author.id, bet)
+        try:
+            if side:
+                msg = await card(ctx, "economy.coinflip_title", "🪙 …")
+            else:
+                view = CoinflipV2View(self.bot, guild, ctx.author, game.wager, game=game, lang=lang)
+                await ComponentV2Factory.send_v2(ctx, view)
+                return
+        except BaseException:
+            await games.finish(game, game.wager, played=False)
+            raise
+        landed = self.bot.ledger.random.choice(("heads", "tails"))
+        credit = game.wager * 2 if sides[side] == landed else 0
+        await games.finish(game, credit)
+        await asyncio.sleep(0.8)
+        result = t(lang, "economy.coinflip_side." + landed) + " · " + t(lang, "owo.result", credit=credit)
+        if msg:
+            await msg.edit(view=ComponentV2Factory.build_card(title="🪙", sections=[result]))
 
-    @hybrid("ECONOMY", aliases=["lb", "top", "bxh"])
+    @hybrid("ECONOMY", aliases=["bxh"])
     async def leaderboard(self, ctx: commands.Context) -> None:
         """Xem bảng xếp hạng giàu nhất và cặp đôi nhiều điểm yêu nhất."""
         guild = guild_of(ctx)
@@ -275,8 +275,8 @@ class Economy(MoonCog):
         self,
         ctx: commands.Context,
         user: discord.Member,
-        action: Literal["set", "add", "remove"],
-        amount: app_commands.Range[int, 0, MAX_ADMIN_AMOUNT],
+        action: str,
+        amount: str,
     ) -> None:
         """Đặt, cộng hoặc trừ số dư MoonCoin của thành viên."""
         guild = guild_of(ctx)
@@ -287,12 +287,13 @@ class Economy(MoonCog):
         norm_action = str(action).strip().lower()
         if norm_action not in ("set", "add", "remove"):
             raise Problem.from_key("economy.err.setbal_action")
+        parsed = checked_amount(amount, MAX_ADMIN_AMOUNT, zero=True)
 
         previous, delta, new_balance = await self.bot.ledger.adjust_balance(
             guild.id,
             user.id,
             norm_action,  # type: ignore[arg-type]
-            amount,
+            parsed,
         )
         delta_text = f"+{delta:,}" if delta > 0 else f"{delta:,}"
         await respond(
@@ -311,6 +312,32 @@ class Economy(MoonCog):
             Tone.SUCCESS,
             lang=lang,
         )
+
+
+    @hybrid("ECONOMY", aliases=["pay", "chuyentien"])
+    async def give(self, ctx: commands.Context, member: discord.Member, amount: str) -> None:
+        """Chuyển MoonCoin cho một thành viên."""
+        guild = guild_of(ctx)
+        if member.bot:
+            raise Problem.from_key("economy.err.human_member")
+        exempt = await is_give_limit_exempt(self.bot, member_of(ctx)) or await is_give_limit_exempt(self.bot, member)
+        moved = await accounts(self.bot.db, guild.id, (ctx.author.id, member.id),
+                               lambda a, b: transfer(a, b, amount, exempt, self.bot.ledger.clock()))
+        await card(ctx, "owo.give", f"{ctx.author.mention} → {member.mention} · {moved:,} MC")
+
+    @hybrid("ECONOMY")
+    async def bank(self, ctx: commands.Context, action: Literal["deposit", "withdraw", "view"] = "view", amount: str = "all") -> None:
+        """Xem ngân hàng cá nhân, nạp hoặc rút MoonCoin."""
+        def change(user: UserEconomy) -> str:
+            if action != "view":
+                value = checked_amount(amount, user.balance if action == "deposit" else user.bank)
+                delta = value if action == "deposit" else -value
+                user.balance -= delta
+                user.bank += delta
+            return f"👛 {user.balance:,} MC · 🏦 {user.bank:,} MC"
+
+        result = await accounts(self.bot.db, guild_of(ctx).id, (ctx.author.id,), change)
+        await card(ctx, "owo.bank", result)
 
 
 async def setup(bot: Moonys) -> None:

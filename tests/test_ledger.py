@@ -141,9 +141,9 @@ class LedgerTests(unittest.IsolatedAsyncioTestCase):
         await self.ledger.buy(1, 11, "color")
         await self.ledger.buy(1, 11, "color")
         self.assertEqual((await self.repo.get(UserEconomy, 1, 11)).balance, 1000)
-        await self.ledger.flip(1, 11, 10, "heads")
+        await self.ledger.flip(1, 11, 50, "heads")
         with self.assertRaises(Problem):
-            await self.ledger.flip(1, 11, 10, "tails")
+            await self.ledger.flip(1, 11, 50, "tails")
         await self.ledger.earn(1, 11, "hunt")
         with self.assertRaises(Problem):
             await self.ledger.earn(1, 11, "hunt")

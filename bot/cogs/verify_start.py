@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, Literal, Self, cast
 import discord
 from discord.ext import commands
 
-from bot.database.models import GuildConfig
+from bot.database.models import GuildConfig, VerifyChannelSnapshot
 from bot.ui.v2_factory import ComponentV2Factory, V2Palette
 from bot.ui.verify_start_v2 import (
     SecurityWhitelistView,
@@ -81,6 +81,10 @@ def validate_verify_member_role(
     return role
 
 
+def _protected_channel_ids(cfg: GuildConfig, gate_id: int | None) -> set[int | None]:
+    return {cfg.logs, cfg.alerts, cfg.trap, cfg.room, gate_id}
+
+
 def classify_channel_lock_action(
     guild: discord.Guild,
     channel: discord.abc.GuildChannel,
@@ -124,14 +128,13 @@ def classify_channel_lock_action(
     if channel.id in exempt_ids:
         return "SKIP_EXEMPT"
 
-    everyone_role = getattr(guild, "default_role", None)
-    if everyone_role is not None:
-        try:
-            overwrites = channel.overwrites_for(everyone_role)
-            if overwrites.view_channel is False:
-                return "SKIP_ALREADY_PRIVATE"
-        except (AttributeError, KeyError):
-            pass
+    everyone_role = guild.default_role
+    if (
+        everyone_role is None
+        or channel.overwrites_for(everyone_role).view_channel is False
+        or not channel.permissions_for(everyone_role).view_channel
+    ):
+        return "SKIP_ALREADY_PRIVATE"
 
     return "LOCK_FOR_VERIFY"
 
@@ -362,6 +365,78 @@ def verify_gate_view(guild_id: int) -> discord.ui.View:
 
 
 class VerifyStart(MoonCog):
+    async def _sync_channel_access(
+        self,
+        guild: discord.Guild,
+        channel: discord.abc.GuildChannel,
+        cfg: GuildConfig,
+        member_role: discord.Role | None,
+        *,
+        restoring: bool = False,
+    ) -> Literal["locked", "restored", "skipped"]:
+        # Editing a category also edits its synced children, including private and
+        # exempt channels. Apply the gate to individual non-exempt channels.
+        if isinstance(channel, discord.CategoryChannel):
+            return "skipped"
+        if channel.id in _protected_channel_ids(cfg, cfg.verify_channel_id):
+            return "skipped"
+        everyone = guild.default_role
+        if everyone is None:
+            return "skipped"
+        async with self.bot.locks.for_key(("panic", guild.id)):
+            action = classify_channel_lock_action(guild, channel, cfg, cfg.verify_channel_id)
+            snapshot = await self.bot.db.find(VerifyChannelSnapshot, guild.id, channel.id)
+            restore = restoring or action == "SKIP_EXEMPT"
+            if restore and snapshot is None:
+                return "skipped"
+            if snapshot is not None:
+                role = guild.get_role(snapshot.role_id)
+                if not restore and (member_role is None or member_role.id != snapshot.role_id):
+                    return "skipped"
+            else:
+                role = member_role
+            if role is None and not restore:
+                return "skipped"
+            everyone_view = channel.overwrites_for(everyone).view_channel
+            member_view = channel.overwrites_for(role).view_channel if role else None
+            if snapshot is None:
+                if action != "LOCK_FOR_VERIFY" or role is None or member_view is False:
+                    return "skipped"
+                snapshot = VerifyChannelSnapshot(
+                    guild.id, channel.id, role.id, everyone_view, member_view
+                )
+                await self.bot.db.save(snapshot)
+
+            async def set_view(target: discord.Role, view: bool | None) -> bool:
+                overwrite = channel.overwrites_for(target)
+                if overwrite.view_channel is view:
+                    return False
+                overwrite.update(view_channel=view)
+                await channel.set_permissions(
+                    target, overwrite=None if overwrite.is_empty() else overwrite,
+                    reason="Moonys BOT • Đồng bộ quyền xem kênh xác minh",
+                )
+                return True
+
+            if restore:
+                # An administrator's explicit deny for this role takes precedence.
+                if role and member_view is False:
+                    return "skipped"
+                if everyone_view is False:
+                    await set_view(everyone, snapshot.everyone_view)
+                if role and member_view is True:
+                    await set_view(role, snapshot.member_view)
+                await self.bot.db.delete(snapshot)
+                return "restored"
+            # Grant on a still-public channel before closing it. After an interruption
+            # a retry can complete the deny without reopening a private channel.
+            assert role is not None
+            if action == "SKIP_ALREADY_PRIVATE" or member_view is False:
+                return "skipped"
+            await set_view(role, True)
+            await set_view(everyone, False)
+            return "locked"
+
     @commands.Cog.listener()
     async def on_guild_channel_create(self, channel: discord.abc.GuildChannel) -> None:
         guild = getattr(channel, "guild", None)
@@ -371,28 +446,9 @@ class VerifyStart(MoonCog):
         if not cfg.verify_initialized or not cfg.verify_lock_new_channels:
             return
 
-        action = classify_channel_lock_action(
-            guild, channel, cfg, cfg.verify_channel_id
-        )
-        if action != "LOCK_FOR_VERIFY":
-            return
-
         try:
-            everyone_role = guild.default_role
-            if everyone_role is not None:
-                await channel.set_permissions(
-                    everyone_role,
-                    view_channel=False,
-                    reason="Moonys BOT • Tự động khóa kênh mới cho hệ thống xác minh",
-                )
-            if cfg.verify_member_role_id:
-                member_role = guild.get_role(cfg.verify_member_role_id)
-                if member_role is not None:
-                    await channel.set_permissions(
-                        member_role,
-                        view_channel=True,
-                        reason="Moonys BOT • Cấp quyền xem kênh mới cho thành viên đã xác minh",
-                    )
+            role = guild.get_role(cfg.verify_member_role_id) if cfg.verify_member_role_id else None
+            await self._sync_channel_access(guild, channel, cfg, role)
         except (discord.Forbidden, discord.HTTPException) as exc:
             log.warning(
                 "Không thể tự động khóa kênh mới %s tại guild %s: %s",
@@ -518,34 +574,17 @@ class VerifyStart(MoonCog):
             alerts=cfg.alerts,
             trap=cfg.trap,
             room=cfg.room,
+            verify_channel_id=verify_channel.id,
             verify_exempt_channel_ids=exempt_ids,
         )
         locked_count = 0
         skipped_onboarding = 0
 
         for channel in getattr(guild, "channels", []):
-            action = classify_channel_lock_action(
-                guild, channel, temp_cfg, verify_channel.id
-            )
-            if action != "LOCK_FOR_VERIFY":
-                continue
-
             try:
-                everyone_role = guild.default_role
-                if everyone_role is not None:
-                    await channel.set_permissions(
-                        everyone_role,
-                        view_channel=False,
-                        reason="Moonys BOT • Khóa kênh cho hệ thống xác minh",
-                    )
-                if view.selected_role is not None:
-                    await channel.set_permissions(
-                        view.selected_role,
-                        view_channel=True,
-                        reason="Moonys BOT • Cấp quyền xem kênh cho role Member",
-                    )
-                locked_count += 1
-                await asyncio.sleep(0.25)
+                if await self._sync_channel_access(guild, channel, temp_cfg, view.selected_role) == "locked":
+                    locked_count += 1
+                    await asyncio.sleep(0.25)
             except discord.HTTPException as exc:
                 if getattr(exc, "code", None) == 350003:
                     skipped_onboarding += 1
@@ -561,20 +600,8 @@ class VerifyStart(MoonCog):
                         continue
                     await asyncio.sleep(retry_after)
                     try:
-                        everyone_role = guild.default_role
-                        if everyone_role is not None:
-                            await channel.set_permissions(
-                                everyone_role,
-                                view_channel=False,
-                                reason="Moonys BOT • Khóa kênh cho hệ thống xác minh (thử lại)",
-                            )
-                        if view.selected_role is not None:
-                            await channel.set_permissions(
-                                view.selected_role,
-                                view_channel=True,
-                                reason="Moonys BOT • Cấp quyền xem kênh cho role Member (thử lại)",
-                            )
-                        locked_count += 1
+                        if await self._sync_channel_access(guild, channel, temp_cfg, view.selected_role) == "locked":
+                            locked_count += 1
                     except (discord.Forbidden, discord.HTTPException) as retry_exc:
                         log.warning(
                             "Không thể khóa kênh %s khi thử lại: %s",
@@ -723,39 +750,14 @@ class VerifyStart(MoonCog):
         )
 
         for channel in getattr(guild, "channels", []):
-            action = classify_channel_lock_action(
-                guild, channel, cfg, cfg.verify_channel_id
-            )
-            if action == "LOCK_FOR_VERIFY":
-                try:
-                    if guild.default_role is not None:
-                        await channel.set_permissions(
-                            guild.default_role,
-                            view_channel=False,
-                            reason="Moonys BOT • Đồng bộ khóa kênh xác minh",
-                        )
-                    if member_role is not None:
-                        await channel.set_permissions(
-                            member_role,
-                            view_channel=True,
-                            reason="Moonys BOT • Đồng bộ cấp quyền role Member",
-                        )
-                    locked += 1
+            try:
+                change = await self._sync_channel_access(guild, channel, cfg, member_role)
+                locked += change == "locked"
+                opened += change == "restored"
+                if change != "skipped":
                     await asyncio.sleep(0.2)
-                except (discord.Forbidden, discord.HTTPException) as sync_exc:
-                    log.warning("Không thể khóa kênh %s khi đồng bộ: %s", channel.id, sync_exc)
-            elif action == "SKIP_EXEMPT":
-                try:
-                    if guild.default_role is not None:
-                        await channel.set_permissions(
-                            guild.default_role,
-                            view_channel=True,
-                            reason="Moonys BOT • Mở quyền kênh whitelist miễn trừ",
-                        )
-                    opened += 1
-                    await asyncio.sleep(0.2)
-                except (discord.Forbidden, discord.HTTPException) as open_exc:
-                    log.warning("Không thể mở kênh miễn trừ %s khi đồng bộ: %s", channel.id, open_exc)
+            except (discord.Forbidden, discord.HTTPException) as sync_exc:
+                log.warning("Không thể đồng bộ quyền xem kênh %s: %s", channel.id, sync_exc)
 
         await interaction.followup.send(
             f"✅ **Đồng bộ quyền kênh hoàn tất!**\n• Đã khóa: `{locked}` kênh\n• Đã mở (miễn trừ): `{opened}` kênh",
@@ -768,6 +770,11 @@ class VerifyStart(MoonCog):
         guild = interaction.guild
         if guild is None:
             return
+        cfg = await self.bot.db.config(guild.id)
+        for row in await self.bot.db.ranked(VerifyChannelSnapshot, guild.id, None):
+            channel = guild.get_channel(row["id"])
+            if channel is not None:
+                await self._sync_channel_access(guild, channel, cfg, None, restoring=True)
         await self.bot.db.configure(
             guild.id,
             verify_initialized=False,

@@ -80,6 +80,8 @@ class RankDenied(commands.CheckFailure, discord.app_commands.CheckFailure):
         self.rank = rank
         if rank == "Owner BOT":
             self.key = "errors.rank_bot"
+        elif rank == "Bot Admin":
+            self.key = "errors.rank_bot_admin"
         elif rank == "Event Manager":
             self.key = "errors.rank_event_manager"
         else:
