@@ -1339,5 +1339,16 @@
   "game.coinflip_pick": "🪙 Choose heads or tails · 45 seconds",
   "game.lottery": "🎟️ Your entries **{weight:,}** · Pool **{total:,} MC**\nChance **{chance}%** · Draw <t:{closes}:R>",
   "game.entry_saved": "✅ Entries saved for this round",
-  "game.mines_end": "💣 **{mines} mines** · 💎 **{safe} safe tiles**"
+  "game.mines_end": "💣 **{mines} mines** · 💎 **{safe} safe tiles**",
+  "ask.title": "Ask Moonys",
+  "ask.question": "**Question**\n{question}",
+  "ask.answer": "**Answer**\n{answer}",
+  "ask.missing": "GEMINI_API_KEY has not been configured.",
+  "ask.quota": "Gemini is rate limited or out of quota. Please try again later.",
+  "ask.timeout": "Gemini took too long to respond. Please try again.",
+  "ask.failed": "Could not get a response from Gemini. Please try again.",
+  "ask.empty": "Please enter a question.",
+  "ask.busy": "A request is in progress or you need to wait 10 seconds.",
+  "ask.private_prefix": "Private responses require the /ask slash command.",
+  "help.cmd.ask": "Ask Moonys using Gemini."
 }

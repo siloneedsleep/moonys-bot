@@ -1339,5 +1339,16 @@
   "game.coinflip_pick": "🪙 Chọn ngửa hoặc sấp · 45 giây",
   "game.lottery": "🎟️ Vé của bạn **{weight:,}** · Tổng quỹ **{total:,} MC**\nTỷ lệ **{chance}%** · Quay thưởng <t:{closes}:R>",
   "game.entry_saved": "✅ Đã ghi nhận vé cho kỳ này",
-  "game.mines_end": "💣 **{mines} mìn** · 💎 **{safe} ô an toàn**"
+  "game.mines_end": "💣 **{mines} mìn** · 💎 **{safe} ô an toàn**",
+  "ask.title": "Hỏi Moonys",
+  "ask.question": "**Câu hỏi**\n{question}",
+  "ask.answer": "**Trả lời**\n{answer}",
+  "ask.missing": "Bot chưa được cấu hình GEMINI_API_KEY.",
+  "ask.quota": "Gemini đang hết hạn mức hoặc quá nhiều yêu cầu. Hãy thử lại sau.",
+  "ask.timeout": "Gemini phản hồi quá lâu. Hãy thử lại sau.",
+  "ask.failed": "Không thể nhận câu trả lời từ Gemini. Hãy thử lại sau.",
+  "ask.empty": "Hãy nhập câu hỏi.",
+  "ask.busy": "Bạn đang có yêu cầu hoặc cần đợi 10 giây trước khi hỏi tiếp.",
+  "ask.private_prefix": "Chế độ riêng tư chỉ dùng được với lệnh slash /ask.",
+  "help.cmd.ask": "Hỏi Moonys bằng Gemini."
 }

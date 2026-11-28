@@ -224,7 +224,7 @@ async def restriction(
         return None
     config = await bot.db.config(member.guild.id)
     lang = config.language
-    if not getattr(config, category.lower()):
+    if not getattr(config, category.lower(), True):
         module_key = f"checks.module.{category.lower()}"
         module_label = t(lang, module_key)
         if module_label == module_key:

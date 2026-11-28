@@ -19,6 +19,8 @@ class Settings:
     sqlite_path: Path
     dev_guild: int | None
     owner_id: int | None = None
+    gemini_api_key: str | None = field(default=None, repr=False)
+    gemini_model: str = "gemini-2.5-flash"
 
     @property
     def dev_guild_id(self) -> int | None:
@@ -54,4 +56,6 @@ class Settings:
             Path(os.getenv("SQLITE_PATH") or "data/moonys.sqlite3"),
             int(dev_guild_raw) if dev_guild_raw else None,
             int(owner_id_raw) if owner_id_raw else None,
+            os.getenv("GEMINI_API_KEY", "").strip() or None,
+            os.getenv("GEMINI_MODEL", "").strip() or "gemini-2.5-flash",
         )
