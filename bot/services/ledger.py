@@ -9,7 +9,7 @@ from typing import Any, Literal
 from bot.database.adapter import Repository, Transaction
 from bot.database.models import CoupleData, UserEconomy
 from bot.services.games import Games
-from bot.services.progression import checked_amount, record_event
+from bot.services.progression import checked_amount, period, record_event
 from bot.utils.discord_io import Problem
 from bot.utils.i18n import DEFAULT_LANGUAGE, t
 
@@ -24,6 +24,7 @@ CATALOG = {
     "ring": Product(500, "economy.item.ring"),
     "charm": Product(350, "economy.item.charm"),
     "shield": Product(200, "economy.item.shield"),
+    "xp_booster": Product(300, "economy.item.xp_booster"),
     "color": Product(1500, "economy.item.color"),
 }
 MAX_AMOUNT = 1_000_000_000
@@ -92,17 +93,23 @@ class Ledger:
                 if wallet.couple
                 else None
             )
-            day = now // 86400
             if action == "daily":
-                last = wallet.timers.get(action, -172800) // 86400
+                day, next_reset = period(now)
+                last_time = wallet.timers.get(action)
+                last = period(last_time)[0] if last_time is not None else None
                 if last == day:
                     raise Problem.from_key(
-                        "economy.err.daily_cooldown", ready=(day + 1) * 86400
+                        "economy.err.daily_cooldown", ready=next_reset
                     )
-                wallet.streak = wallet.streak + 1 if last == day - 1 else 1
+                yesterday = period(now - 86400)[0]
+                wallet.streak = wallet.streak + 1 if last == yesterday else 1
                 wallet.timers[action] = now
                 payout = 100 + min(10, wallet.streak - 1) * 10
-                detail = t(lang, "economy.earn_daily_detail", streak=wallet.streak)
+                detail = t(lang, "economy.earn_daily_detail", streak=wallet.streak) + "\n" + t(lang, "economy.daily_next", ready=next_reset)
+                if wallet.streak in (7, 30, 100):
+                    milestone = {7: 250, 30: 1500, 100: 6000}[wallet.streak]
+                    payout += milestone
+                    detail += "\n" + t(lang, "economy.milestone", bonus=milestone)
             elif action == "work":
                 cooldown(wallet, action, now, 1800, lang)
                 tier = min(len(JOB_KEYS) - 1, wallet.jobs // 5)

@@ -4,6 +4,7 @@ import hashlib
 import re
 
 import discord
+from discord import app_commands
 from discord.ext import commands
 
 from bot.database.models import UserEconomy
@@ -68,12 +69,12 @@ class FunSocial(MoonCog):
         economy = self.bot.get_cog("Economy")
         await economy.bal.callback(economy, ctx, user)
 
-    @hybrid("ECONOMY")
+    @hybrid("ECONOMY", with_app_command=False)
     async def profile(self, ctx: commands.Context, user: discord.Member | None = None):
         """Xem hồ sơ, số dư và hạn mức trong ngày."""
         await self.show_profile(ctx, user)
 
-    @hybrid("ECONOMY")
+    @hybrid("ECONOMY", with_app_command=False)
     async def level(self, ctx: commands.Context, user: discord.Member | None = None):
         """Xem cấp và tiến độ EXP."""
         await self.show_profile(ctx, user)
@@ -85,7 +86,83 @@ class FunTools(commands.GroupCog, group_name="fun"):
     def __init__(self, bot):
         self.bot = bot
 
-    @hybrid()
+    async def invoke_profile(self, interaction: discord.Interaction, name: str, user: discord.Member | None) -> None:
+        ctx = await self.bot.get_context(interaction)
+        command = self.bot.get_command(name)
+        if command is not None:
+            ctx.command = command
+            if await command.can_run(ctx):
+                await ctx.invoke(command, user=user)
+
+    @app_commands.command(name="profile", description="Xem hồ sơ MoonCoin.", extras={"category": "ECONOMY"})
+    @app_commands.guild_only()
+    async def profile_slash(self, interaction: discord.Interaction, user: discord.Member | None = None) -> None:
+        await self.invoke_profile(interaction, "profile", user)
+
+    @app_commands.command(name="level", description="Xem cấp và tiến độ EXP.", extras={"category": "ECONOMY"})
+    @app_commands.guild_only()
+    async def level_slash(self, interaction: discord.Interaction, user: discord.Member | None = None) -> None:
+        await self.invoke_profile(interaction, "level", user)
+
+    @app_commands.command(name="leaderboard", description="Xem bảng xếp hạng MoonCoin và cặp đôi.", extras={"category": "ECONOMY"})
+    @app_commands.guild_only()
+    async def leaderboard_slash(self, interaction: discord.Interaction) -> None:
+        ctx = await self.bot.get_context(interaction)
+        command = self.bot.get_command("leaderboard")
+        if command is not None:
+            ctx.command = command
+            if await command.can_run(ctx):
+                await ctx.invoke(command)
+
+    async def invoke_fun(self, interaction: discord.Interaction, name: str, **kwargs) -> None:
+        ctx = await self.bot.get_context(interaction)
+        command = self.bot.get_command(name)
+        if command is not None:
+            ctx.command = command
+            if await command.can_run(ctx):
+                await ctx.invoke(command, **kwargs)
+
+    @app_commands.command(name="zoo", description="Xem bộ sưu tập thú.", extras={"category": "ECONOMY"})
+    @app_commands.guild_only()
+    async def zoo_slash(self, interaction: discord.Interaction, user: discord.Member | None = None) -> None:
+        await self.invoke_fun(interaction, "zoo", user=user)
+
+    @app_commands.command(name="moondex", description="Tra cứu các loài thú.", extras={"category": "ECONOMY"})
+    @app_commands.guild_only()
+    async def moondex_slash(self, interaction: discord.Interaction, animal: str = "all") -> None:
+        await self.invoke_fun(interaction, "moondex", animal=animal)
+
+    @app_commands.command(name="weapon", description="Xem danh sách vũ khí.", extras={"category": "ECONOMY"})
+    @app_commands.guild_only()
+    async def weapon_slash(self, interaction: discord.Interaction) -> None:
+        await self.invoke_fun(interaction, "weapon")
+
+    @app_commands.command(name="sacrifice", description="Đổi thú lấy tinh chất.", extras={"category": "ECONOMY"})
+    @app_commands.guild_only()
+    async def sacrifice_slash(self, interaction: discord.Interaction, animal_or_tier: str, amount: str = "all") -> None:
+        await self.invoke_fun(interaction, "sacrifice", animal_or_tier=animal_or_tier, amount=amount)
+
+    @app_commands.command(name="sell", description="Bán thú ngoài đội.", extras={"category": "ECONOMY"})
+    @app_commands.guild_only()
+    async def sell_slash(self, interaction: discord.Interaction, animal_or_tier: str, amount: str = "all") -> None:
+        await self.invoke_fun(interaction, "sell", animal_or_tier=animal_or_tier, amount=amount)
+
+    @app_commands.command(name="ship", description="Xem độ hợp nhau của hai thành viên.")
+    @app_commands.guild_only()
+    async def ship_slash(self, interaction: discord.Interaction, user1: discord.Member, user2: discord.Member | None = None) -> None:
+        await self.invoke_fun(interaction, "ship", user1=user1, user2=user2)
+
+    @app_commands.command(name="owoify", description="Đổi câu thành giọng OwO.")
+    @app_commands.guild_only()
+    async def owoify_slash(self, interaction: discord.Interaction, text: str) -> None:
+        await self.invoke_fun(interaction, "owoify", text=text)
+
+    @app_commands.command(name="8b", description="Hỏi quả cầu số tám.")
+    @app_commands.guild_only()
+    async def eight_ball_slash(self, interaction: discord.Interaction, question: str) -> None:
+        await self.invoke_fun(interaction, "8b", question=question)
+
+    @hybrid(with_app_command=False)
     async def ship(
         self,
         ctx: commands.Context,
@@ -98,7 +175,7 @@ class FunTools(commands.GroupCog, group_name="fun"):
         score = int.from_bytes(hashlib.sha256(str(pair).encode()).digest()[:4]) % 101
         await card(ctx, "owo.social", f"{user1.mention} 💗 {other.mention} · {score}%")
 
-    @hybrid()
+    @hybrid(with_app_command=False)
     async def owoify(self, ctx: commands.Context, *, text: str):
         """Đổi câu thành giọng OwO."""
         await card(ctx, "OwO", re.sub("[rl]", "w", text, flags=re.IGNORECASE) + " OwO")
@@ -109,7 +186,7 @@ class FunTools(commands.GroupCog, group_name="fun"):
         who = user or ctx.author
         await card(ctx, who.display_name, "", banner_url=who.display_avatar.url)
 
-    @hybrid(name="8b")
+    @hybrid(name="8b", with_app_command=False)
     async def eight_ball(self, ctx: commands.Context, *, question: str):
         """Hỏi quả cầu số tám."""
         lang = await guild_lang(self.bot, guild_of(ctx).id)

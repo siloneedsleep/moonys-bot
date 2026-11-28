@@ -11,6 +11,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from bot.database.models import LockdownSnapshot, UserAFKData
+from bot.ui.staff_info_v2 import staff_card
 from bot.ui.v2_factory import (
     ComponentV2Factory,
     V2Palette,
@@ -30,6 +31,7 @@ from bot.utils.discord_io import Problem, acknowledge, respond
 from bot.utils.embed_factory import EmbedFactory, Tone
 from bot.utils.guild_guard import is_allowed_guild
 from bot.utils.i18n import guild_lang, t
+from bot.utils.staff_directory import staff_directory
 
 if TYPE_CHECKING:
     from bot.main import Moonys
@@ -392,6 +394,19 @@ class Utility(MoonCog):
                 )
             except (discord.Forbidden, discord.HTTPException):
                 pass
+
+    @hybrid("UTILITY", name="staffinfo", aliases=["staff", "stafflist", "bqt"])
+    async def staffinfo(self, ctx: commands.Context[Any]) -> None:
+        """Xem danh sách ban quản trị máy chủ."""
+        guild = guild_of(ctx)
+        application = getattr(self.bot, "application", None)
+        application_owner = getattr(application, "owner", None)
+        owner_ids = {value for value in (self.bot.settings.owner_id, self.bot.owner_id,
+                    getattr(application_owner, "id", None)) if value is not None}
+        tiers = staff_directory(guild, owner_ids)
+        lang = await guild_lang(self.bot, guild.id)
+        view = staff_card(guild, ctx.author, tiers, lang, presence_available=self.bot.intents.presences)
+        await ComponentV2Factory.send_v2(ctx, view, allowed_mentions=discord.AllowedMentions.none())
 
     @hybrid(name="serverinfo", aliases=["si", "sv", "server", "svinfo"])
     async def serverinfo(self, ctx: commands.Context[Any]) -> None:

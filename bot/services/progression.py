@@ -12,9 +12,11 @@ from bot.utils.discord_io import Problem
 
 MIN_BET = 50
 MAX_BET = 250_000
+MIN_ENTRY = MIN_BET
+MAX_ENTRY = MAX_BET
 LOCAL = timezone(timedelta(hours=7))
 AMOUNT = re.compile(r"([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.([0-9]+))?([km]?)")
-QUESTS = {"hunt": 3, "work": 1, "game": 2, "cookie": 1, "luck": 1, "battle": 2}
+QUESTS = {"hunt": 3, "work": 1, "game": 2, "cookie": 1, "luck": 1, "battle": 2, "daily": 1}
 
 
 def parse_amount(raw: str, max_value: int | None = None) -> int:
@@ -74,7 +76,7 @@ def refresh(user: UserEconomy, now: float) -> None:
     if user.quest_date != day:
         user.quest_date = day
         seed = f"{user.guild_id}/{user.id}/{day}"
-        user.quests = random.Random(seed).sample(sorted(QUESTS), 3)
+        user.quests = random.Random(seed).sample(["cookie", "hunt", "luck", "work"], 3)
         user.activity = {}
         user.quest_claims = []
 
@@ -99,24 +101,29 @@ def record_event(user: UserEconomy, action: str, now: float, xp: int = 5) -> Non
 
 
 def transfer(
-    sender: UserEconomy, receiver: UserEconomy, raw: str, exempt: bool, now: float
+    sender: UserEconomy, receiver: UserEconomy, raw: str, exempt: bool, now: float,
+    receiver_exempt: bool | None = None,
 ) -> int:
     if sender.id == receiver.id:
         raise Problem.from_key("economy.err.choose_other")
     amount = checked_amount(raw, sender.balance)
     for account in (sender, receiver):
         refresh(account, now)
-    if not exempt:
-        for account, used in (
-            (sender, sender.daily_given_amount),
-            (receiver, receiver.daily_received_amount),
+    if receiver_exempt is None:
+        receiver_exempt = exempt
+    for account, used, is_exempt in (
+            (sender, sender.daily_given_amount, exempt),
+            (receiver, receiver.daily_received_amount, receiver_exempt),
         ):
+        if not is_exempt:
             remaining = max(0, account.level * 25_000 - used)
             if amount > remaining:
                 raise Problem.from_key(
                     "owo.quota", remaining=remaining, reset=period(now)[1]
                 )
+    if not exempt:
         sender.daily_given_amount += amount
+    if not receiver_exempt:
         receiver.daily_received_amount += amount
     sender.balance -= amount
     receiver.balance += amount

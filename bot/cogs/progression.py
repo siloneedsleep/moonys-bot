@@ -5,10 +5,10 @@ from typing import Literal
 import discord
 from discord.ext import commands
 
-from bot.database.models import UserEconomy, UserZooData
+from bot.database.models import CoupleData, UserEconomy, UserZooData
 from bot.services.accounts import card
 from bot.services.progression import QUESTS, period, refresh
-from bot.ui.v2_factory import ComponentV2Factory
+from bot.ui.v2_factory import ComponentV2Factory, render_progress_bar
 from bot.utils.checks import MoonCog, guild_of, hybrid
 from bot.utils.i18n import guild_lang, t
 
@@ -18,6 +18,7 @@ METRICS = {
     "zoo": "zoo_points",
     "streak": "streak",
     "cookie": "cookies",
+    "couples": "love_points",
 }
 
 
@@ -50,7 +51,7 @@ class Progression(MoonCog):
         """Xem ba nhiệm vụ hôm nay và tiến độ nhận thưởng."""
         user, reset, lang = await self.daily_state(ctx)
         lines = [
-            f"{'✅' if key in user.quest_claims else '⬜'} {t(lang, 'owo.task.' + key)} · {min(user.activity.get(key, 0), QUESTS[key])}/{QUESTS[key]}"
+            f"{'✅' if key in user.quest_claims else '⬜'} {t(lang, 'owo.task.' + key)} · {render_progress_bar(user.activity.get(key, 0), QUESTS[key], width=8)} {min(user.activity.get(key, 0), QUESTS[key])}/{QUESTS[key]}"
             for key in user.quests
         ]
         await card(
@@ -62,7 +63,7 @@ class Progression(MoonCog):
         """Xem các hoạt động còn lại trong ngày."""
         user, reset, lang = await self.daily_state(ctx)
         lines = []
-        for key in ("daily", "quest", "cookie", "luck", "hunt"):
+        for key in ("daily", "quest", "cookie", "luck", "work"):
             done = (
                 len(user.quest_claims) == 3
                 if key == "quest"
@@ -72,8 +73,8 @@ class Progression(MoonCog):
         await card(ctx, "owo.checklist", "\n".join([*lines, f"🕛 <t:{reset}:R>"]))
 
     async def ranks(self, guild, key):
-        model = UserZooData if key == "zoo" else UserEconomy
-        docs = await self.bot.db.ranked(model, guild)
+        model = UserZooData if key == "zoo" else CoupleData if key == "couples" else UserEconomy
+        docs = await self.bot.db.ranked(model, guild, None)
         field = METRICS[key]
         return sorted(
             (
@@ -89,10 +90,11 @@ class Progression(MoonCog):
 
     async def board(self, ctx, key, lang):
         rows = await self.ranks(guild_of(ctx).id, key)
-        lines = [
-            f"**{i}.** <@{uid}> · {value:,}"
-            for i, (uid, value) in enumerate(rows[:10], 1)
-        ]
+        if key == "couples":
+            couples = {row["id"]: row.get("partners", []) for row in await self.bot.db.ranked(CoupleData, guild_of(ctx).id, None)}
+            lines = [f"**{i}.** {' 💞 '.join(f'<@{uid}>' for uid in couples.get(pair, []))} · {value:,}" for i, (pair, value) in enumerate(rows[:10], 1)]
+        else:
+            lines = [f"**{i}.** <@{uid}> · {value:,}" for i, (uid, value) in enumerate(rows[:10], 1)]
         return ComponentV2Factory.build_card(
             title=t(lang, "owo.rank." + key),
             sections=lines or ["∅"],
@@ -106,11 +108,11 @@ class Progression(MoonCog):
     async def top(
         self,
         ctx: commands.Context,
-        category: Literal["mooncoin", "level", "zoo", "streak", "cookie"] = "mooncoin",
+        category: Literal["mooncoin", "level", "zoo", "streak", "cookie", "couples"] = "mooncoin",
     ):
         """Chọn bảng xếp hạng của máy chủ."""
         lang = await guild_lang(self.bot, guild_of(ctx).id)
-        await ComponentV2Factory.send_v2(ctx, await self.board(ctx, category, lang))
+        await ComponentV2Factory.send_v2(ctx, await self.board(ctx, category, lang), allowed_mentions=discord.AllowedMentions.none())
 
     @hybrid("ECONOMY")
     async def my(self, ctx: commands.Context):
@@ -120,12 +122,19 @@ class Progression(MoonCog):
         lines = []
         for key in METRICS:
             rows = await self.ranks(guild, key)
+            if key == "couples":
+                pairs = await self.bot.db.ranked(CoupleData, guild, None)
+                ids = {row["id"] for row in pairs if ctx.author.id in row.get("partners", [])}
+            else:
+                ids = {ctx.author.id}
             rank = next(
-                (str(i) for i, (uid, _) in enumerate(rows, 1) if uid == ctx.author.id),
+                (str(i) for i, (uid, _) in enumerate(rows, 1) if uid in ids),
                 "—",
             )
             lines.append(f"{t(lang, 'owo.rank.' + key)} · #{rank}")
-        await card(ctx, "owo.my", "\n".join(lines))
+        view = ComponentV2Factory.build_card(title=t(lang, "owo.my"), sections=["\n".join(lines)],
+            action_rows=[discord.ui.ActionRow(RankPicker(self, ctx, lang))], author_id=ctx.author.id, timeout=90, lang=lang)
+        await ComponentV2Factory.send_v2(ctx, view, allowed_mentions=discord.AllowedMentions.none())
 
 
 async def setup(bot):

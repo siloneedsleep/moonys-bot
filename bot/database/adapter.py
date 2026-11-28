@@ -24,12 +24,22 @@ from bot.database.models import (
     AutoResponderStore,
     BirthdayConfig,
     BotPresenceConfig,
+    ConfessionConfig,
+    ConfessionEntry,
+    ConfessionReply,
     GiveawayTemplateConfig,
     GreeterConfig,
     GuildConfig,
+    NoteReminder,
     Record,
+    TempVoiceConfig,
+    TempVoiceRoom,
+    TempVoiceUserPreset,
+    TicketConfig,
+    TicketRecord,
     UserBirthday,
     UserEconomy,
+    UserNotes,
 )
 from bot.utils.i18n import normalize_lang
 
@@ -137,6 +147,236 @@ class Repository(ABC):
 
     async def delete(self, item: Record) -> None:
         await self.run(lambda tx: tx.delete(item))
+
+    async def get_ticket_config(self, guild_id: int) -> TicketConfig:
+        return await self.get(TicketConfig, guild_id)
+
+    async def get_temp_voice_config(self, guild_id: int) -> TempVoiceConfig:
+        return await self.get(TempVoiceConfig, guild_id)
+
+    async def get_confession_config(self, guild_id: int) -> ConfessionConfig:
+        return await self.get(ConfessionConfig, guild_id)
+
+    async def upsert_confession_config(self, config: ConfessionConfig) -> None:
+        async def update(tx: Transaction) -> None:
+            current = await tx.find(ConfessionConfig, config.guild_id)
+            if current is not None:
+                config.counter = max(config.counter, current.counter)
+            await tx.put(config)
+        await self.run(update)
+
+    async def increment_confession_counter(self, guild_id: int) -> int:
+        async def increment(tx: Transaction) -> int:
+            config = await tx.get(ConfessionConfig, guild_id)
+            config.counter += 1
+            await tx.put(config)
+            return config.counter
+        return await self.run(increment)
+
+    async def create_confession_entry(self, entry: ConfessionEntry) -> None:
+        async def create(tx: Transaction) -> None:
+            if await tx.find(ConfessionEntry, entry.guild_id, entry.id):
+                raise ValueError("duplicate confession")
+            await tx.put(entry)
+        await self.run(create)
+
+    async def update_confession_entry(self, entry: ConfessionEntry) -> None:
+        async def update(tx: Transaction) -> None:
+            if await tx.find(ConfessionEntry, entry.guild_id, entry.id) is None:
+                raise ValueError("unknown confession")
+            await tx.put(entry)
+        await self.run(update)
+
+    async def get_confession_by_id(self, guild_id: int, confession_id: str) -> ConfessionEntry | None:
+        if len(confession_id) != 10 or any(c not in "0123456789abcdef" for c in confession_id):
+            return None
+        return await self.find(ConfessionEntry, guild_id, int(confession_id, 16))
+
+    async def get_confession_by_number(self, guild_id: int, number: int) -> ConfessionEntry | None:
+        return next((ConfessionEntry(**row) for row in await self.ranked(ConfessionEntry, guild_id, None) if row.get("number") == number), None)
+
+    async def create_confession_reply(self, reply: ConfessionReply) -> None:
+        async def create(tx: Transaction) -> None:
+            if await tx.find(ConfessionReply, reply.guild_id, reply.id):
+                raise ValueError("duplicate reply")
+            await tx.put(reply)
+        await self.run(create)
+
+    async def list_confession_replies(self, guild_id: int, confession_id: str) -> list[ConfessionReply]:
+        replies = [ConfessionReply(**row) for row in await self.ranked(ConfessionReply, guild_id, None) if row.get("confession_id") == confession_id]
+        return sorted(replies, key=lambda reply: reply.reply_number)
+
+    async def get_confession_stats(self, guild_id: int) -> Document:
+        rows = await self.ranked(ConfessionEntry, guild_id, None)
+        config = await self.get_confession_config(guild_id)
+        return {**{status: sum(row.get("status") == status for row in rows) for status in ("pending", "approved", "rejected", "deleted")},
+                "replies": sum(int(row.get("reply_count", 0)) for row in rows), "banned": len(config.banned_user_ids)}
+
+    async def upsert_temp_voice_config(self, config: TempVoiceConfig) -> None:
+        await self.save(config)
+
+    async def create_temp_voice_room(self, room: TempVoiceRoom) -> None:
+        async def create(tx: Transaction) -> None:
+            if await tx.find(TempVoiceRoom, room.guild_id, room.id):
+                raise ValueError("duplicate room")
+            await tx.put(room)
+        await self.run(create)
+
+    async def update_temp_voice_room(self, room: TempVoiceRoom) -> None:
+        async def update(tx: Transaction) -> None:
+            if await tx.find(TempVoiceRoom, room.guild_id, room.id) is None:
+                raise ValueError("unknown room")
+            await tx.put(room)
+        await self.run(update)
+
+    async def delete_temp_voice_room(self, channel_id: int) -> None:
+        room = await self.get_temp_voice_room(channel_id)
+        if room is not None:
+            await self.delete(room)
+
+    async def get_temp_voice_room(self, channel_id: int) -> TempVoiceRoom | None:
+        return next((room for room in await self.list_all_temp_voice_rooms() if room.id == channel_id), None)
+
+    async def get_temp_voice_room_by_owner(self, guild_id: int, owner_id: int) -> TempVoiceRoom | None:
+        return next((room for room in await self.list_temp_voice_rooms(guild_id) if room.owner_id == owner_id), None)
+
+    async def list_temp_voice_rooms(self, guild_id: int) -> list[TempVoiceRoom]:
+        return [TempVoiceRoom(**row) for row in await self.ranked(TempVoiceRoom, guild_id, None)]
+
+    async def list_all_temp_voice_rooms(self) -> list[TempVoiceRoom]:
+        return [TempVoiceRoom(**row) for row in await self.due(TempVoiceRoom, 1)]
+
+    async def get_temp_voice_preset(self, guild_id: int, user_id: int) -> TempVoiceUserPreset | None:
+        return await self.find(TempVoiceUserPreset, guild_id, user_id)
+
+    async def upsert_temp_voice_preset(self, preset: TempVoiceUserPreset) -> None:
+        await self.save(preset)
+
+    async def upsert_ticket_config(self, config: TicketConfig) -> None:
+        async def save_config(tx: Transaction) -> None:
+            current = await tx.find(TicketConfig, config.guild_id)
+            if current is not None:
+                config.ticket_counter = max(config.ticket_counter, current.ticket_counter)
+            await tx.put(config)
+        await self.run(save_config)
+
+    async def increment_ticket_counter(self, guild_id: int) -> int:
+        async def increment(tx: Transaction) -> int:
+            config = await tx.get(TicketConfig, guild_id)
+            config.ticket_counter += 1
+            await tx.put(config)
+            return config.ticket_counter
+        return await self.run(increment)
+
+    async def create_ticket_record(self, record: TicketRecord) -> None:
+        async def create(tx: Transaction) -> None:
+            if await tx.find(TicketRecord, record.guild_id, record.id) is not None:
+                raise ValueError("duplicate ticket id")
+            await tx.put(record)
+        await self.run(create)
+
+    async def update_ticket_record(self, record: TicketRecord) -> None:
+        async def update(tx: Transaction) -> None:
+            if await tx.find(TicketRecord, record.guild_id, record.id) is None:
+                raise ValueError("unknown ticket id")
+            await tx.put(record)
+        await self.run(update)
+
+    async def get_ticket_by_id(self, guild_id: int, ticket_id: str) -> TicketRecord | None:
+        try:
+            if len(ticket_id) != 10 or any(c not in "0123456789abcdef" for c in ticket_id):
+                return None
+            key = int(ticket_id, 16)
+        except ValueError:
+            return None
+        return await self.find(TicketRecord, guild_id, key)
+
+    async def get_ticket_by_channel(self, guild_id: int, channel_id: int) -> TicketRecord | None:
+        return next((TicketRecord(**row) for row in await self.ranked(TicketRecord, guild_id, None) if row.get("channel_id") == channel_id), None)
+
+    async def list_open_tickets(self, guild_id: int) -> list[TicketRecord]:
+        return [TicketRecord(**row) for row in await self.ranked(TicketRecord, guild_id, None) if row.get("status") == "open"]
+
+    async def list_open_tickets_for_user(self, guild_id: int, user_id: int) -> list[TicketRecord]:
+        return [record for record in await self.list_open_tickets(guild_id) if record.opener_id == user_id]
+
+    async def get_ticket_stats(self, guild_id: int) -> Document:
+        rows = await self.ranked(TicketRecord, guild_id, None)
+        scores = [row["rating"] for row in rows if isinstance(row.get("rating"), int) and 1 <= row["rating"] <= 5]
+        claimed: dict[int, int] = {}
+        resolved: dict[int, int] = {}
+        for row in rows:
+            staff = row.get("claimed_by_id")
+            if isinstance(staff, int):
+                claimed[staff] = claimed.get(staff, 0) + 1
+            closer = row.get("closed_by_id")
+            if isinstance(closer, int) and row.get("status") in ("closed", "deleted"):
+                resolved[closer] = resolved.get(closer, 0) + 1
+        return {"total": len(rows), "open": sum(row.get("status") == "open" for row in rows),
+                "closed": sum(row.get("status") in ("closed", "deleted") for row in rows),
+                "claimed": claimed, "resolved": resolved, "average_rating": sum(scores) / len(scores) if scores else None}
+
+    async def create_note(self, note: NoteReminder, *, limit: int = 15) -> bool:
+        async def update(tx: Transaction) -> bool:
+            store = await tx.get(UserNotes, note.user_id)
+            if sum(n["status"] in ("pending", "sending") for n in store.notes) >= limit:
+                return False
+            if any(n["note_id"] == note.note_id for n in store.notes):
+                raise ValueError("duplicate note id")
+            finished = [n for n in store.notes if n["status"] not in ("pending", "sending")]
+            store.notes = [*finished[-50:], *(n for n in store.notes if n["status"] in ("pending", "sending")), asdict(note)]
+            await tx.put(store)
+            return True
+        return await self.mutate(0, (note.user_id,), update)
+
+    async def pending_notes(self, user_id: int) -> list[NoteReminder]:
+        store = await self.get(UserNotes, user_id)
+        return sorted((NoteReminder(**n) for n in store.notes if n["status"] == "pending"), key=lambda n: n.trigger_at)
+
+    async def cancel_note(self, user_id: int, note_id: str) -> bool:
+        async def update(tx: Transaction) -> bool:
+            store = await tx.get(UserNotes, user_id)
+            for note in store.notes:
+                if note["note_id"] == note_id and note["status"] == "pending":
+                    note["status"] = "cancelled"
+                    await tx.put(store)
+                    return True
+            return False
+        return await self.mutate(0, (user_id,), update)
+
+    async def due_notes(self, now: float) -> list[NoteReminder]:
+        stores = await self.due(UserNotes, int(now))
+        return [NoteReminder(**note) for store in stores for note in store["notes"]
+                if (note["status"] == "pending" and note["trigger_at"] <= now)
+                or (note["status"] == "sending" and note.get("claim_until", 0) <= now)]
+
+    async def claim_note(self, user_id: int, note_id: str, token: str, now: float) -> NoteReminder | None:
+        async def update(tx: Transaction) -> NoteReminder | None:
+            store = await tx.get(UserNotes, user_id)
+            for note in store.notes:
+                if note["note_id"] != note_id:
+                    continue
+                if not ((note["status"] == "pending" and note["trigger_at"] <= now) or
+                        (note["status"] == "sending" and note.get("claim_until", 0) <= now)):
+                    return None
+                note.update(status="sending", claim_token=token, claim_until=now + 120)
+                await tx.put(store)
+                return NoteReminder(**note)
+            return None
+        return await self.mutate(0, (user_id,), update)
+
+    async def finish_note(self, user_id: int, note_id: str, token: str, status: str) -> bool:
+        if status not in ("sent", "failed_dm", "pending"):
+            raise ValueError("invalid note status")
+        async def update(tx: Transaction) -> bool:
+            store = await tx.get(UserNotes, user_id)
+            for note in store.notes:
+                if note["note_id"] == note_id and note["status"] == "sending" and note.get("claim_token") == token:
+                    note.update(status=status, claim_token="", claim_until=0)
+                    await tx.put(store)
+                    return True
+            return False
+        return await self.mutate(0, (user_id,), update)
 
     async def configure(self, guild: int, **changes: Any) -> GuildConfig:
         async def update(tx: Transaction) -> GuildConfig:

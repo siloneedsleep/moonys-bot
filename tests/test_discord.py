@@ -170,7 +170,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_command_inventory_and_setup_payloads(self) -> None:
-        self.assertEqual(len(self.bot.cogs), 25)
+        self.assertEqual(len(self.bot.cogs), 30)
         self.assertEqual(len(self.bot.tree.get_commands()), 100)
         self.assertIsNone(self.bot.help_command)
         self.assertIn("bot.cogs.verify_start", self.bot.extensions)
@@ -282,9 +282,8 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
                 else "ECONOMY"
             )
             self.assertEqual(self.bot.get_command(name).extras["category"], category)
-            self.assertEqual(
-                self.bot.tree.get_command(name).extras["category"], category
-            )
+            slash = self.bot.tree.get_command("fun").get_command("leaderboard") if name == "leaderboard" else self.bot.tree.get_command(name)
+            self.assertEqual(slash.extras["category"], category)
         for index in range(len(PAGES)):
             view = SetupView(self.bot, 1, GuildConfig(1), index)
             self.assertLessEqual(view.total_children_count, 40)
@@ -1087,7 +1086,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         daily_text = extract_v2_text(daily_view)
         self.assertIn("`/daily`", daily_text)
         self.assertIn("`!daily`", daily_text)
-        self.assertIn("Once per UTC day", daily_text)
+        self.assertIn("Once per Vietnam calendar day", daily_text)
         self.assertIn("WHITELIST", daily_text)
         self.assertIn("Blocked in this channel", daily_text)
 

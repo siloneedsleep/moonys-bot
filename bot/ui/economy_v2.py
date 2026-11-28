@@ -36,6 +36,7 @@ ITEM_EMOJIS: dict[str, str] = {
     "ring": "💍",
     "charm": "🍀",
     "shield": "🛡️",
+    "xp_booster": "✨",
     "color": "🎨",
 }
 ShopCategory = Literal["all", "rings", "items", "perks"]
@@ -94,9 +95,10 @@ class GiveConfirmationView(BaseV2LayoutView):
                     recipient = self.guild.get_member(self.recipient.id)
                     if sender is None or recipient is None or recipient.bot:
                         raise Problem.from_key("give.member_unavailable")
-                    exempt = await is_give_limit_exempt(self.bot, sender) or await is_give_limit_exempt(self.bot, recipient)
+                    exempt = await is_give_limit_exempt(self.bot, sender)
+                    receiver_exempt = await is_give_limit_exempt(self.bot, recipient)
                     await accounts(self.bot.db, self.guild.id, (sender.id, recipient.id),
-                                   lambda a, b: transfer(a, b, str(self.amount), exempt, self.bot.ledger.clock()))
+                                   lambda a, b: transfer(a, b, str(self.amount), exempt, self.bot.ledger.clock(), receiver_exempt))
                 except Problem as exc:
                     self.done = True
                     self.stop()
@@ -125,9 +127,9 @@ class GiveConfirmationView(BaseV2LayoutView):
 
 
 SHOP_CATEGORIES: dict[ShopCategory, tuple[str, ...]] = {
-    "all": ("ring", "charm", "shield", "color"),
+    "all": ("ring", "charm", "shield", "xp_booster", "color"),
     "rings": ("ring",),
-    "items": ("charm", "shield"),
+    "items": ("charm", "shield", "xp_booster"),
     "perks": ("color",),
 }
 CATEGORY_BUTTONS: tuple[tuple[ShopCategory, str, str], ...] = (
@@ -328,7 +330,7 @@ class BalanceV2View(BaseV2LayoutView):
     def _build(self) -> None:
         self.clear_items()
         bank = self.couple.bank if self.couple is not None else 0
-        net = self.wallet.balance + bank
+        net = self.wallet.balance + self.wallet.bank
         bank_text = (
             t(self.lang, "economy.bal.bank_value", bank=bank)
             if self.couple is not None
@@ -346,6 +348,8 @@ class BalanceV2View(BaseV2LayoutView):
                 ),
             ]
         )
+        if self.couple is not None:
+            wealth_block += "\n" + t(self.lang, "economy.bal.combined", total=net + bank)
 
         tier = min(len(JOB_KEYS) - 1, self.wallet.jobs // 5)
         job_title = t(self.lang, JOB_KEYS[tier])
@@ -730,9 +734,12 @@ class CoinflipV2View(BaseV2LayoutView):
                 self.stop()
                 self._build_result(None, 0)
                 if self.message:
-                    await self.message.edit(view=self)
+                    await attempt("Đóng tung xu hết giờ", self.message.edit(view=self))
                 elif self.interaction:
-                    await self.interaction.edit_original_response(view=self)
+                    await attempt(
+                        "Đóng tung xu hết giờ",
+                        self.interaction.edit_original_response(view=self),
+                    )
 
     def _build_prompt(self) -> None:
         self.clear_items()
@@ -789,10 +796,10 @@ class CoinflipV2View(BaseV2LayoutView):
             landed = self.bot.ledger.random.choice(("heads", "tails"))
             won = side == landed
             credit = self.bet * 2 if won else 0
+            await asyncio.sleep(0.8)
             await self.bot.ledger.games.finish(self.game, credit)
             self.done = True
             self.stop()
-            await asyncio.sleep(0.8)
             self._build_result(landed, credit)
             await ComponentV2Factory.edit_v2(interaction, self)
 

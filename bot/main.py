@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import pkgutil
-from typing import TypeVar, cast
+from typing import Any, TypeVar, cast
 
 import discord
 from discord import app_commands
@@ -16,6 +16,9 @@ from bot.database.adapter import Repository, open_repository
 from bot.services.accounts import accounts
 from bot.services.ledger import Ledger
 from bot.services.progression import gain
+from bot.ui.confession_v2 import ConfessionButton
+from bot.ui.pick_role_v2 import PickRoleButton, PickRoleSelect
+from bot.ui.temp_voice_v2 import TempVoiceButton
 from bot.ui.views import (
     GiveawayJoinButton,
     GiveawayListButton,
@@ -114,6 +117,10 @@ class Moonys(commands.Bot):
             GiveawayListButton,
             RulesAgreeButton,
             VerifyGateButton,
+            PickRoleButton,
+            PickRoleSelect,
+            TempVoiceButton,
+            ConfessionButton,
         )
         await self._try_sync_target_guild()
 
@@ -161,6 +168,14 @@ class Moonys(commands.Bot):
     async def on_command_error(
         self, ctx: commands.Context, error: commands.CommandError
     ) -> None:
+        command = getattr(ctx, "command", None)
+        if command and command.qualified_name.split()[0] in {"tempvoice", "confess"}:
+            cog = self.get_cog("TempVoice" if command.qualified_name.split()[0] == "tempvoice" else "Confession")
+            if cog is not None:
+                original = getattr(error, "original", error)
+                detail = str(original) if isinstance(original, Problem) else "Không thể hoàn tất thao tác. Hãy kiểm tra quyền và tham số."
+                await cast(Any, cog).reply(ctx, detail)
+                return
         if not isinstance(error, (Handled, commands.CommandNotFound)):
             await failure(ctx, error)
 

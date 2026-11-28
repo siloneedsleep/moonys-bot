@@ -83,7 +83,7 @@ class Animals(MoonCog):
 
         await card(ctx, "owo.task.hunt", await self.change(ctx, hunt))
 
-    @hybrid("ECONOMY")
+    @hybrid("ECONOMY", with_app_command=False)
     async def zoo(self, ctx: commands.Context, user: discord.Member | None = None):
         """Xem thú theo độ hiếm và giá trị bộ sưu tập."""
         data = await self.bot.db.get(
@@ -114,21 +114,21 @@ class Animals(MoonCog):
 
         await card(ctx, "Zoo", await self.change(ctx, change))
 
-    @hybrid("ECONOMY")
+    @hybrid("ECONOMY", with_app_command=False)
     async def sell(
         self, ctx: commands.Context, animal_or_tier: str, amount: str = "all"
     ):
         """Bán thú ngoài đội theo loài, độ hiếm hoặc all."""
         await self.trade(ctx, animal_or_tier, amount, False)
 
-    @hybrid("ECONOMY", aliases=["sac"])
+    @hybrid("ECONOMY", aliases=["sac"], with_app_command=False)
     async def sacrifice(
         self, ctx: commands.Context, animal_or_tier: str, amount: str = "all"
     ):
         """Đổi thú ngoài đội lấy tinh chất."""
         await self.trade(ctx, animal_or_tier, amount, True)
 
-    @hybrid("ECONOMY", aliases=["dex", "owodex"])
+    @hybrid("ECONOMY", aliases=["dex", "owodex"], with_app_command=False)
     async def moondex(self, ctx: commands.Context, animal: str = "all"):
         """Tra mã loài, chỉ số, giá bán và tinh chất."""
         lang = await guild_lang(self.bot, guild_of(ctx).id)
@@ -166,7 +166,7 @@ class Animals(MoonCog):
         """Mở thùng vũ khí."""
         await self.open_boxes(ctx, amount, True)
 
-    @hybrid("ECONOMY", aliases=["wp"])
+    @hybrid("ECONOMY", aliases=["wp"], with_app_command=False)
     async def weapon(self, ctx: commands.Context):
         """Xem mã và sức mạnh của vũ khí."""
         zoo = await self.bot.db.get(UserZooData, guild_of(ctx).id, ctx.author.id)

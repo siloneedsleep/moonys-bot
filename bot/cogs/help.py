@@ -157,7 +157,7 @@ CORE_CATEGORIES: tuple[CategorySpec, ...] = (
         key="utility",
         label_key="help.cat.utility.label",
         desc_key="help.cat.utility.desc",
-        cogs=("Utility", "Birthday", "EmojiStealer", "Ask"),
+        cogs=("Utility", "Birthday", "EmojiStealer", "Ask", "Notes", "TempVoice", "Confession"),
         tone=Tone.BRAND,
     ),
     CategorySpec(
@@ -171,6 +171,8 @@ CORE_CATEGORIES: tuple[CategorySpec, ...] = (
             "Greeter",
             "VoiceStay",
             "AutoResponder",
+            "PickRole",
+            "StatusUpdate",
         ),
         tone=Tone.WARN,
         admin_only=True,
@@ -183,6 +185,11 @@ LEDGER_COOLDOWN_KEYS: dict[str, str] = {
     "hunt": "help.cooldown.hunt",
     "rob": "help.cooldown.rob",
     "coinflip": "help.cooldown.coinflip",
+    "slots": "help.cooldown.coinflip",
+    "blackjack": "help.cooldown.coinflip",
+    "mines": "help.cooldown.coinflip",
+    "highlow": "help.cooldown.coinflip",
+    "snailgarden": "help.cooldown.coinflip",
     "love": "help.cooldown.love",
 }
 
@@ -362,7 +369,7 @@ def discover_commands(bot: Moonys) -> dict[str, CommandInfo]:
             for sub in cmd.commands:
                 if isinstance(sub, app_commands.Command):
                     candidate = prefix_map.get(sub.name)
-                    if candidate is not None and getattr(candidate, "app_command", None) is sub:
+                    if candidate is not None and (getattr(candidate, "app_command", None) is sub or (sub.name in {"leaderboard", "profile", "level", "ship", "owoify", "8b", "zoo", "moondex", "weapon", "sacrifice", "sell"} and getattr(candidate, "app_command", None) is None)):
                         app_map[sub.name] = sub
                     else:
                         app_map[sub.qualified_name] = sub
@@ -551,7 +558,7 @@ class Help(MoonCog):
 
     @staticmethod
     def _category_accent(spec: CategorySpec) -> int:
-        if spec.key == "economy":
+        if spec.key in ("economy", "games"):
             return int(V2Palette.GOLD)
         if spec.key == "marriage":
             return int(V2Palette.LOVE)

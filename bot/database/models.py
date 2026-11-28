@@ -229,6 +229,258 @@ class Record:
 
 
 @dataclass(slots=True)
+class NoteReminder:
+    note_id: str
+    user_id: int
+    guild_id: int | None
+    content: str
+    trigger_at: float
+    created_at: float
+    status: str = "pending"
+    claim_token: str = ""
+    claim_until: float = 0
+
+
+@dataclass(slots=True)
+class UserNotes(Record):
+    """Reminders are indexed per user; rank is the next due time globally."""
+
+    bucket: ClassVar[str] = "user_notes"
+    notes: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def rank(self) -> int:
+        due = [
+            float(note.get("claim_until", 0)) if note.get("status") == "sending"
+            else float(note.get("trigger_at", 0))
+            for note in self.notes if note.get("status") in ("pending", "sending")
+        ]
+        return max(1, int(min(due))) if due else 0
+
+
+@dataclass(slots=True)
+class PickRoleEntry:
+    role_id: int
+    label: str = ""
+    emoji: str = ""
+
+
+@dataclass(slots=True)
+class PickRolePanel(Record):
+    bucket: ClassVar[str] = "pick_role_panel"
+    channel_id: int = 0
+    message_id: int = 0
+    title: str = "Chọn vai trò"
+    description: str = "Chọn vai trò bạn muốn nhận."
+    accent_color: int = 0xC8B6FF
+    thumbnail_url: str = ""
+    banner_url: str = ""
+    ui_style: str = "buttons"
+    selection_mode: str = "multiple"
+    required_role_id: int = 0
+    entries: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class TicketCategoryItem:
+    key: str
+    label: str
+    description: str = ""
+    emoji: str | None = None
+    button_style: str = "secondary"
+    channel_prefix: str = "ticket"
+    ping_role_ids: list[int] = field(default_factory=list)
+    welcome_message: str = ""
+    modal_question_1: str = "Tiêu đề / Tóm tắt vấn đề của bạn"
+    modal_question_2: str = "Mô tả chi tiết (kèm ID, thời gian hoặc bằng chứng nếu có)"
+
+
+def default_ticket_categories() -> list[TicketCategoryItem]:
+    return [
+        TicketCategoryItem("support", "Hỗ trợ chung", "Liên hệ đội ngũ hỗ trợ", "🛠️", channel_prefix="hotro"),
+        TicketCategoryItem("report", "Báo cáo vi phạm / Scam", "Báo cáo vấn đề cần xử lý", "🚨", channel_prefix="baocao"),
+        TicketCategoryItem("giveaway", "Nhận giải Giveaway / Sự kiện", "Hỗ trợ nhận giải", "🎉", channel_prefix="nhangiai"),
+        TicketCategoryItem("partner", "Hợp tác / Khiếu nại", "Liên hệ hợp tác hoặc khiếu nại", "🤝", channel_prefix="hoptac"),
+    ]
+
+
+@dataclass(slots=True)
+class TicketConfig(Record):
+    bucket: ClassVar[str] = "ticket_config"
+    enabled: bool = True
+    category_id: int | None = None
+    closed_category_id: int | None = None
+    log_channel_id: int | None = None
+    staff_role_ids: list[int] = field(default_factory=list)
+    panel_channel_id: int | None = None
+    panel_message_id: int | None = None
+    panel_title: str = "🎫 TRUNG TÂM HỖ TRỢ MOONYS"
+    panel_description: str = "Chọn đúng danh mục bên dưới để mở kênh hỗ trợ riêng tư với đội ngũ Staff. Vui lòng mô tả rõ vấn đề để được xử lý nhanh nhất!"
+    panel_accent_color: int = 0xC8B6FF
+    panel_thumbnail_url: str | None = "server"
+    panel_banner_url: str | None = None
+    panel_ui_style: str = "select"
+    ticket_counter: int = 0
+    max_open_per_user: int = 2
+    auto_close_inactive_hours: int = 0
+    blacklisted_user_ids: list[int] = field(default_factory=list)
+    categories: list[TicketCategoryItem] = field(default_factory=default_ticket_categories)
+
+    def __post_init__(self) -> None:
+        self.categories = [TicketCategoryItem(**entry) if isinstance(entry, dict) else entry for entry in self.categories] or default_ticket_categories()
+
+
+@dataclass(slots=True)
+class TicketRecord(Record):
+    bucket: ClassVar[str] = "ticket_record"
+    ticket_number: int = 0
+    channel_id: int = 0
+    control_message_id: int | None = None
+    opener_id: int = 0
+    claimed_by_id: int | None = None
+    category_key: str = ""
+    subject: str = ""
+    details: str = ""
+    status: str = "open"
+    added_user_ids: list[int] = field(default_factory=list)
+    created_at: float = 0
+    claimed_at: float | None = None
+    closed_at: float | None = None
+    closed_by_id: int | None = None
+    close_reason: str | None = None
+    rating: int | None = None
+    rating_comment: str | None = None
+    transcript_saved: bool = False
+
+    @property
+    def ticket_id(self) -> str:
+        return f"{self.id:010x}"
+
+
+@dataclass(slots=True)
+class TempVoiceConfig(Record):
+    bucket: ClassVar[str] = "temp_voice_config"
+    enabled: bool = True
+    hub_channel_id: int | None = None
+    category_id: int | None = None
+    default_name_template: str = "🔊 Phòng của {user}"
+    default_user_limit: int = 0
+    default_bitrate: int = 64000
+    default_locked: bool = False
+    default_hidden: bool = False
+    max_rooms_per_guild: int = 25
+    blacklisted_user_ids: list[int] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class TempVoiceRoom(Record):
+    bucket: ClassVar[str] = "temp_voice_room"
+    owner_id: int = 0
+    control_message_id: int | None = None
+    name: str = ""
+    user_limit: int = 0
+    bitrate: int = 64000
+    locked: bool = False
+    hidden: bool = False
+    permitted_user_ids: list[int] = field(default_factory=list)
+    blocked_user_ids: list[int] = field(default_factory=list)
+    created_at: float = 0
+    owner_left_at: float | None = None
+
+    @property
+    def channel_id(self) -> int:
+        return self.id
+
+    @property
+    def rank(self) -> int:
+        return 1
+
+
+@dataclass(slots=True)
+class TempVoiceUserPreset(Record):
+    bucket: ClassVar[str] = "temp_voice_preset"
+    room_name: str | None = None
+    user_limit: int = 0
+    bitrate: int = 64000
+    locked: bool = False
+    hidden: bool = False
+    trusted_user_ids: list[int] = field(default_factory=list)
+    blocked_user_ids: list[int] = field(default_factory=list)
+
+    @property
+    def user_id(self) -> int:
+        return self.id
+
+
+@dataclass(slots=True)
+class ConfessionConfig(Record):
+    bucket: ClassVar[str] = "confession_config"
+    enabled: bool = True
+    public_channel_id: int | None = None
+    review_channel_id: int | None = None
+    staff_role_ids: list[int] = field(default_factory=list)
+    panel_channel_id: int | None = None
+    panel_message_id: int | None = None
+    panel_title: str = "💌 HÒM THƯ CONFESSION ẨN DANH"
+    panel_description: str = "Danh tính không hiển thị công khai; bot lưu ID để kiểm duyệt. Vui lòng tuân thủ nội quy và tránh chia sẻ thông tin riêng tư."
+    panel_accent_color: int = 0xC8B6FF
+    panel_thumbnail_url: str | None = "server"
+    panel_banner_url: str | None = None
+    counter: int = 0
+    require_approval: bool = True
+    allow_replies: bool = True
+    allow_images: bool = True
+    cooldown_seconds: int = 120
+    min_account_days: int = 3
+    banned_user_ids: list[int] = field(default_factory=list)
+    blocked_words: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class ConfessionEntry(Record):
+    bucket: ClassVar[str] = "confession_entry"
+    number: int | None = None
+    author_id: int = 0
+    author_hash: str = ""
+    content: str = ""
+    image_url: str | None = None
+    status: str = "pending"
+    public_message_id: int | None = None
+    public_channel_id: int | None = None
+    thread_id: int | None = None
+    review_message_id: int | None = None
+    review_channel_id: int | None = None
+    reviewer_id: int | None = None
+    reject_reason: str | None = None
+    reply_count: int = 0
+    reply_sequence: int = 0
+    created_at: float = 0
+    reviewed_at: float | None = None
+    publishing: bool = False
+
+    @property
+    def confession_id(self) -> str:
+        return f"{self.id:010x}"
+
+
+@dataclass(slots=True)
+class ConfessionReply(Record):
+    bucket: ClassVar[str] = "confession_reply"
+    confession_id: str = ""
+    reply_number: int = 0
+    author_id: int = 0
+    author_hash: str = ""
+    is_op: bool = False
+    content: str = ""
+    message_id: int | None = None
+    created_at: float = 0
+
+    @property
+    def reply_id(self) -> str:
+        return f"{self.id:010x}"
+
+
+@dataclass(slots=True)
 class GuildConfig(Record):
     bucket: ClassVar[str] = "config"
     trap: int = 0
@@ -417,6 +669,7 @@ class UserEconomy(Record):
     daily_received_amount: int = 0
     daily_limit_date: str = ""
     inventory: dict[str, int] = field(default_factory=dict)
+    pending_drops: dict[str, dict[str, int]] = field(default_factory=dict)
     timers: dict[str, int] = field(default_factory=dict)
     streak: int = 0
     jobs: int = 0
@@ -723,6 +976,20 @@ class LotteryPool(Record):
     closes: int = 0
     last_winner: int = 0
     last_prize: int = 0
+
+    def __post_init__(self) -> None:
+        self.closes = max(0, int(self.closes or 0))
+        self.last_winner = max(0, int(self.last_winner or 0))
+        self.last_prize = max(0, int(self.last_prize or 0))
+        cleaned: dict[str, int] = {}
+        for uid, amount in (self.entries or {}).items():
+            try:
+                val = int(amount)
+            except (TypeError, ValueError):
+                continue
+            if val > 0:
+                cleaned[str(uid)] = val
+        self.entries = cleaned
 
     @property
     def rank(self) -> int:

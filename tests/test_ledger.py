@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import os
 import unittest
+from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -68,6 +69,22 @@ class LedgerTests(unittest.IsolatedAsyncioTestCase):
         wallet = await self.repo.get(UserEconomy, 1, 11)
         self.assertEqual((wallet.balance, wallet.streak), (310, 1))
         self.assertEqual((await self.repo.get(UserEconomy, 2, 11)).balance, 0)
+
+    async def test_daily_resets_at_vietnam_midnight_and_preserves_old_timers(self) -> None:
+        self.now = int(datetime(2026, 1, 1, 16, 59, 59, tzinfo=UTC).timestamp())
+        await self.repo.save(UserEconomy(1, 41, streak=4, timers={"daily": self.now - 86400}))
+        await self.ledger.earn(1, 41, "daily")
+        self.assertEqual((await self.repo.get(UserEconomy, 1, 41)).streak, 5)
+        with self.assertRaises(Problem) as exc:
+            await self.ledger.earn(1, 41, "daily")
+        self.assertEqual(exc.exception.params["ready"], self.now + 1)
+        self.now += 1
+        result = await self.ledger.earn(1, 41, "daily")
+        self.assertEqual((await self.repo.get(UserEconomy, 1, 41)).streak, 6)
+        self.assertIn(f"<t:{self.now + 86400}:R>", result)
+        self.now += 2 * 86400
+        await self.ledger.earn(1, 41, "daily")
+        self.assertEqual((await self.repo.get(UserEconomy, 1, 41)).streak, 1)
 
     async def test_simultaneous_proposals_bank_and_divorce(self) -> None:
         await self.seed(11, 2000)
