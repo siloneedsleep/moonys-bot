@@ -1350,5 +1350,10 @@
   "ask.empty": "Please enter a question.",
   "ask.busy": "A request is in progress or you need to wait 10 seconds.",
   "ask.private_prefix": "Private responses require the /ask slash command.",
-  "help.cmd.ask": "Ask Moonys using Gemini."
+  "help.cmd.ask": "Ask Moonys using Gemini.",
+  "ask.credentials": "The Gemini key is invalid or the project lacks access. Ask an administrator to check the API configuration.",
+  "ask.bad_request": "Gemini rejected the request. Ask an administrator to check the model and API configuration.",
+  "ask.model_unavailable": "The Gemini model is unavailable for this project. Ask an administrator to check GEMINI_MODEL.",
+  "ask.blocked": "Gemini could not answer this question. Please try rephrasing it.",
+  "ask.empty_response": "Gemini did not produce an answer. Please try asking again."
 }

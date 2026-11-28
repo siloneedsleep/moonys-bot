@@ -1350,5 +1350,10 @@
   "ask.empty": "Hãy nhập câu hỏi.",
   "ask.busy": "Bạn đang có yêu cầu hoặc cần đợi 10 giây trước khi hỏi tiếp.",
   "ask.private_prefix": "Chế độ riêng tư chỉ dùng được với lệnh slash /ask.",
-  "help.cmd.ask": "Hỏi Moonys bằng Gemini."
+  "help.cmd.ask": "Hỏi Moonys bằng Gemini.",
+  "ask.credentials": "Khóa Gemini không hợp lệ hoặc dự án chưa được cấp quyền. Hãy báo quản trị viên kiểm tra cấu hình API.",
+  "ask.bad_request": "Gemini từ chối yêu cầu. Hãy báo quản trị viên kiểm tra model và cấu hình API.",
+  "ask.model_unavailable": "Model Gemini không tồn tại hoặc không khả dụng với dự án. Hãy báo quản trị viên kiểm tra GEMINI_MODEL.",
+  "ask.blocked": "Gemini không thể trả lời câu hỏi này. Bạn thử diễn đạt lại nhé.",
+  "ask.empty_response": "Gemini chưa tạo được câu trả lời. Bạn thử hỏi lại nhé."
 }

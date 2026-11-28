@@ -5,6 +5,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 DEFAULT_PREFIX = "m!"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 ALLOWED_GUILD_ID = 1363104385135153192
 DEFAULT_TARGET_GUILD_ID = ALLOWED_GUILD_ID
 ALLOWED_GUILD_IDS: frozenset[int] = frozenset({ALLOWED_GUILD_ID})
@@ -20,7 +21,7 @@ class Settings:
     dev_guild: int | None
     owner_id: int | None = None
     gemini_api_key: str | None = field(default=None, repr=False)
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = DEFAULT_GEMINI_MODEL
 
     @property
     def dev_guild_id(self) -> int | None:
@@ -57,5 +58,5 @@ class Settings:
             int(dev_guild_raw) if dev_guild_raw else None,
             int(owner_id_raw) if owner_id_raw else None,
             os.getenv("GEMINI_API_KEY", "").strip() or None,
-            os.getenv("GEMINI_MODEL", "").strip() or "gemini-2.5-flash",
+            os.getenv("GEMINI_MODEL", "").strip() or DEFAULT_GEMINI_MODEL,
         )

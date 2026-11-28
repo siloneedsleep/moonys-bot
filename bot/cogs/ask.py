@@ -58,7 +58,8 @@ class Ask(MoonCog):
             except GeminiError as exc:
                 await ComponentV2Factory.send_v2(ctx, ComponentV2Factory.build_card(title=t(lang, "ask.title"), sections=[t(lang, exc.key)]), private=private)
                 return
-            view = ComponentV2Factory.build_card(title=t(lang, "ask.title"), subtitle=self.bot.settings.gemini_model[:100], sections=[t(lang, "ask.question", question=clamp(question, 900)), t(lang, "ask.answer", answer=answer)])
+            model = getattr(answer, "model", self.bot.settings.gemini_model)
+            view = ComponentV2Factory.build_card(title=t(lang, "ask.title"), subtitle=model[:100], sections=[t(lang, "ask.question", question=clamp(question, 900)), t(lang, "ask.answer", answer=answer)])
             sent = await ComponentV2Factory.send_v2(ctx, view, private=private, allowed_mentions=discord.AllowedMentions.none())
             if sent is not None and not private:
                 self.history[sent.id] = (guild.id, ctx.channel.id, ctx.author.id, (turns + [(question, answer)])[-3:])
