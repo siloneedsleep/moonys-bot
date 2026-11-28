@@ -126,6 +126,70 @@ class RulesTests(unittest.TestCase):
 
 
 class CommandTests(unittest.IsolatedAsyncioTestCase):
+    def give_interaction(self, user):
+        inter = MagicMock(spec=discord.Interaction)
+        inter.user = user
+        inter.channel = MagicMock()
+        inter.message = None
+        inter.response.is_done.return_value = True
+        inter.edit_original_response = AsyncMock()
+        inter.followup.send = AsyncMock()
+        return inter
+
+    async def test_give_confirmation_single_use_and_locked_amount(self):
+        await self.bot.db.save(UserEconomy(99, 101, balance=1000))
+        self.guild.get_member.side_effect = lambda uid: {101: self.member, 102: self.target}.get(uid)
+        self.ctx.send = AsyncMock(return_value=MagicMock(spec=discord.Message))
+        cog = self.bot.get_cog("Economy")
+        await cog.give.callback(cog, self.ctx, self.target, "half")
+        view = self.ctx.send.await_args.kwargs["view"]
+        self.assertIn("500 MC", extract_v2_text(view))
+        self.assertEqual((await self.bot.db.get(UserEconomy, 99, 101)).balance, 1000)
+        unauthorized = self.give_interaction(self.target)
+        await view.decide(unauthorized, True)
+        unauthorized.followup.send.assert_awaited_once()
+        self.assertFalse(view.done)
+        first = self.give_interaction(self.member)
+        second = self.give_interaction(self.member)
+        with patch("bot.ui.economy_v2.restriction", AsyncMock(return_value=None)):
+            results = await asyncio.gather(view.decide(first, True), view.decide(second, True), return_exceptions=True)
+        self.assertEqual(sum(isinstance(result, Problem) for result in results), 1)
+        self.assertEqual((await self.bot.db.get(UserEconomy, 99, 101)).balance, 500)
+        self.assertEqual((await self.bot.db.get(UserEconomy, 99, 102)).balance, 500)
+        self.assertIn("Đã chuyển", extract_v2_text(view))
+        await view.on_timeout()
+        self.assertEqual((await self.bot.db.get(UserEconomy, 99, 102)).balance, 500)
+
+    async def test_give_cancel_timeout_and_revalidation(self):
+        await self.bot.db.save(UserEconomy(99, 101, balance=1000))
+        self.guild.get_member.side_effect = lambda uid: {101: self.member, 102: self.target}.get(uid)
+        cog = self.bot.get_cog("Economy")
+        for action in ("cancel", "timeout", "insufficient", "quota"):
+            await self.bot.db.save(UserEconomy(99, 101, balance=1000))
+            await self.bot.db.save(UserEconomy(99, 102, balance=0))
+            self.ctx.send = AsyncMock(return_value=MagicMock(spec=discord.Message))
+            await cog.give.callback(cog, self.ctx, self.target, "all")
+            view = self.ctx.send.await_args.kwargs["view"]
+            if action == "timeout":
+                view.message = None
+                await view.on_timeout()
+                self.assertIn("hết hạn", extract_v2_text(view))
+            else:
+                if action == "insufficient":
+                    await self.bot.db.save(UserEconomy(99, 101, balance=50))
+                elif action == "quota":
+                    receiver = UserEconomy(99, 102, balance=0, daily_received_amount=25000)
+                    from bot.services.progression import period
+                    receiver.daily_limit_date = period(self.now)[0]
+                    await self.bot.db.save(receiver)
+                inter = self.give_interaction(self.member)
+                with patch("bot.ui.economy_v2.restriction", AsyncMock(return_value=None)):
+                    await view.decide(inter, action != "cancel")
+                self.assertIn("Đã hủy" if action == "cancel" else "Không thể chuyển", extract_v2_text(view))
+            self.assertTrue(view.done)
+            self.assertEqual((await self.bot.db.get(UserEconomy, 99, 102)).balance, 0)
+            self.assertEqual((await self.bot.db.get(UserEconomy, 99, 101)).balance, 50 if action == "insufficient" else 1000)
+
     async def test_blackjack_card_images_double_and_hidden_dealer(self):
         self.member.display_name = "Silo"
         account = UserEconomy(99, 101, balance=1000)

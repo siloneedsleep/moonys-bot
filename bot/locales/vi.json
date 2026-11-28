@@ -1355,5 +1355,13 @@
   "ask.bad_request": "Gemini từ chối yêu cầu. Hãy báo quản trị viên kiểm tra model và cấu hình API.",
   "ask.model_unavailable": "Model Gemini không tồn tại hoặc không khả dụng với dự án. Hãy báo quản trị viên kiểm tra GEMINI_MODEL.",
   "ask.blocked": "Gemini không thể trả lời câu hỏi này. Bạn thử diễn đạt lại nhé.",
-  "ask.empty_response": "Gemini chưa tạo được câu trả lời. Bạn thử hỏi lại nhé."
+  "ask.empty_response": "Gemini chưa tạo được câu trả lời. Bạn thử hỏi lại nhé.",
+  "give.confirm": "Xác nhận chuyển",
+  "give.cancel": "Hủy",
+  "give.prompt": "{sender} → {recipient}\nSố tiền **{amount:,} MC**\nChỉ người gửi được xác nhận. Yêu cầu hết hạn sau 60 giây.",
+  "give.success": "Đã chuyển **{amount:,} MC** từ {sender} đến {recipient}.",
+  "give.cancelled": "Đã hủy chuyển **{amount:,} MC** từ {sender} đến {recipient}.",
+  "give.expired": "Yêu cầu chuyển **{amount:,} MC** từ {sender} đến {recipient} đã hết hạn.",
+  "give.failed": "Không thể chuyển **{amount:,} MC** từ {sender} đến {recipient}.\n{error}",
+  "give.member_unavailable": "Người gửi hoặc người nhận không còn trong server."
 }

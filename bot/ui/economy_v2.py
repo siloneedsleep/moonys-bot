@@ -9,9 +9,10 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 import discord
 
 from bot.database.models import CoupleData, UserEconomy
+from bot.services.accounts import accounts, is_give_limit_exempt
 from bot.services.games import Round
 from bot.services.ledger import CATALOG, JOB_KEYS
-from bot.services.progression import refresh
+from bot.services.progression import refresh, transfer
 from bot.ui.games_v2 import game_container, result_status
 from bot.ui.v2_factory import (
     BaseV2LayoutView,
@@ -23,7 +24,7 @@ from bot.ui.v2_factory import (
 )
 from bot.ui.views import MoonModal
 from bot.utils.checks import restriction
-from bot.utils.discord_io import Problem, acknowledge
+from bot.utils.discord_io import Problem, acknowledge, attempt
 from bot.utils.i18n import DEFAULT_LANGUAGE, guild_lang, t
 
 if TYPE_CHECKING:
@@ -38,6 +39,91 @@ ITEM_EMOJIS: dict[str, str] = {
     "color": "🎨",
 }
 ShopCategory = Literal["all", "rings", "items", "perks"]
+
+
+class GiveButton(discord.ui.Button["GiveConfirmationView"]):
+    def __init__(self, confirm: bool, lang: str) -> None:
+        super().__init__(
+            label=t(lang, "give.confirm" if confirm else "give.cancel"),
+            style=discord.ButtonStyle.success if confirm else discord.ButtonStyle.secondary,
+            emoji="✅" if confirm else "✖️",
+        )
+        self.confirm = confirm
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        assert self.view is not None
+        await self.view.decide(interaction, self.confirm)
+
+
+class GiveConfirmationView(BaseV2LayoutView):
+    def __init__(self, bot: Moonys, guild: discord.Guild, sender: discord.Member,
+                 recipient: discord.Member, amount: int, *, lang: str = DEFAULT_LANGUAGE) -> None:
+        super().__init__(author_id=sender.id, lang=lang, timeout=60.0)
+        self.bot, self.guild, self.sender, self.recipient = bot, guild, sender, recipient
+        self.amount = amount
+        self._lock = asyncio.Lock()
+        self._build("give.prompt", V2Palette.WARNING, controls=True)
+
+    def _build(self, key: str, color: V2Palette, *, controls: bool = False, error: str = "") -> None:
+        self.clear_items()
+        detail = t(self.lang, key, sender=self.sender.mention, recipient=self.recipient.mention,
+                   amount=self.amount, error=error)
+        rows = [discord.ui.ActionRow(GiveButton(True, self.lang), GiveButton(False, self.lang))] if controls else []
+        self.add_item(ComponentV2Factory.build_container(
+            title=t(self.lang, "owo.give"), emoji="💸", sections=[detail],
+            action_rows=rows, accent_color=color, thumbnail_url=user_avatar_url(self.sender),
+        ))
+
+    async def decide(self, interaction: discord.Interaction, confirm: bool) -> None:
+        if not await self.interaction_check(interaction):
+            return
+        if interaction.message is not None:
+            self.message = interaction.message
+        if not interaction.response.is_done():
+            await interaction.response.defer()
+        async with self._lock:
+            if self.done:
+                raise Problem.from_key("buttons.choice_recorded")
+            self.lang = await guild_lang(self.bot, self.guild.id)
+            if confirm:
+                try:
+                    reason = await restriction(self.bot, interaction.user, interaction.channel, "ECONOMY")
+                    if reason:
+                        raise Problem(reason)
+                    sender = self.guild.get_member(self.sender.id)
+                    recipient = self.guild.get_member(self.recipient.id)
+                    if sender is None or recipient is None or recipient.bot:
+                        raise Problem.from_key("give.member_unavailable")
+                    exempt = await is_give_limit_exempt(self.bot, sender) or await is_give_limit_exempt(self.bot, recipient)
+                    await accounts(self.bot.db, self.guild.id, (sender.id, recipient.id),
+                                   lambda a, b: transfer(a, b, str(self.amount), exempt, self.bot.ledger.clock()))
+                except Problem as exc:
+                    self.done = True
+                    self.stop()
+                    self._build("give.failed", V2Palette.DANGER, error=exc.render(self.lang))
+                else:
+                    self.done = True
+                    self.stop()
+                    self._build("give.success", V2Palette.SUCCESS)
+            else:
+                self.done = True
+                self.stop()
+                self._build("give.cancelled", V2Palette.SLATE)
+            await ComponentV2Factory.edit_v2(interaction, self, allowed_mentions=discord.AllowedMentions.none())
+
+    async def on_timeout(self) -> None:
+        async with self._lock:
+            if self.done:
+                return
+            self.done = True
+            self.stop()
+            self._build("give.expired", V2Palette.SLATE)
+            if self.message is not None:
+                await attempt("Đóng xác nhận chuyển tiền", self.message.edit(view=self, allowed_mentions=discord.AllowedMentions.none()))
+            elif self.interaction is not None:
+                await attempt("Đóng xác nhận chuyển tiền", self.interaction.edit_original_response(view=self, allowed_mentions=discord.AllowedMentions.none()))
+
+
 SHOP_CATEGORIES: dict[ShopCategory, tuple[str, ...]] = {
     "all": ("ring", "charm", "shield", "color"),
     "rings": ("ring",),

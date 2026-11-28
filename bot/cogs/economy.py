@@ -11,7 +11,7 @@ from discord.ext import commands
 from bot.cogs.animals import Animals
 from bot.database.adapter import Transaction
 from bot.database.models import CoupleData, UserEconomy
-from bot.services.accounts import accounts, card, is_give_limit_exempt
+from bot.services.accounts import accounts, card
 from bot.services.ledger import MAX_ADMIN_AMOUNT
 from bot.services.progression import (
     MAX_BET,
@@ -19,11 +19,11 @@ from bot.services.progression import (
     checked_amount,
     parse_amount,
     parse_bet_amount,
-    transfer,
 )
 from bot.ui.economy_v2 import (
     BalanceV2View,
     CoinflipV2View,
+    GiveConfirmationView,
     LeaderboardV2View,
     ShopV2View,
     build_buy_receipt_v2_card,
@@ -323,10 +323,14 @@ class Economy(MoonCog):
         guild = guild_of(ctx)
         if member.bot:
             raise Problem.from_key("economy.err.human_member")
-        exempt = await is_give_limit_exempt(self.bot, member_of(ctx)) or await is_give_limit_exempt(self.bot, member)
-        moved = await accounts(self.bot.db, guild.id, (ctx.author.id, member.id),
-                               lambda a, b: transfer(a, b, amount, exempt, self.bot.ledger.clock()))
-        await card(ctx, "owo.give", f"{ctx.author.mention} → {member.mention} · {moved:,} MC")
+        if member.id == ctx.author.id:
+            raise Problem.from_key("economy.err.choose_other")
+        wallet = await self.bot.db.get(UserEconomy, guild.id, ctx.author.id)
+        value = checked_amount(amount, wallet.balance)
+        lang = await guild_lang(self.bot, guild.id)
+        view = GiveConfirmationView(self.bot, guild, member_of(ctx), member, value, lang=lang)
+        view.interaction = ctx.interaction
+        await ComponentV2Factory.send_v2(ctx, view, allowed_mentions=discord.AllowedMentions.none())
 
     @hybrid("ECONOMY")
     async def bank(self, ctx: commands.Context, action: Literal["deposit", "withdraw", "view"] = "view", amount: str = "all") -> None:

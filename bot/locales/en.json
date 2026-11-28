@@ -1355,5 +1355,13 @@
   "ask.bad_request": "Gemini rejected the request. Ask an administrator to check the model and API configuration.",
   "ask.model_unavailable": "The Gemini model is unavailable for this project. Ask an administrator to check GEMINI_MODEL.",
   "ask.blocked": "Gemini could not answer this question. Please try rephrasing it.",
-  "ask.empty_response": "Gemini did not produce an answer. Please try asking again."
+  "ask.empty_response": "Gemini did not produce an answer. Please try asking again.",
+  "give.confirm": "Confirm transfer",
+  "give.cancel": "Cancel",
+  "give.prompt": "{sender} → {recipient}\nAmount **{amount:,} MC**\nOnly the sender can confirm. This request expires in 60 seconds.",
+  "give.success": "Transferred **{amount:,} MC** from {sender} to {recipient}.",
+  "give.cancelled": "Cancelled transfer of **{amount:,} MC** from {sender} to {recipient}.",
+  "give.expired": "Transfer of **{amount:,} MC** from {sender} to {recipient} has expired.",
+  "give.failed": "Could not transfer **{amount:,} MC** from {sender} to {recipient}.\n{error}",
+  "give.member_unavailable": "The sender or recipient is no longer in the server."
 }
