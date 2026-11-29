@@ -776,8 +776,16 @@ class HelpView(BaseV2LayoutView):
         pages: list[list[str]] = [[]]
         used = 0
         for section in page.sections:
-            for start in range(0, len(section), 2600):
-                block = section[start:start + 2600]
+            remaining = section
+            while remaining:
+                end = min(len(remaining), 2600)
+                if end < len(remaining):
+                    boundary = remaining.rfind("\n", 0, end)
+                    if boundary < 0:
+                        boundary = remaining.rfind(" ", 0, end)
+                    if boundary > 0:
+                        end = boundary + 1
+                block, remaining = remaining[:end], remaining[end:]
                 if used + len(block) + 2 > 2600 and pages[-1]:
                     pages.append([])
                     used = 0

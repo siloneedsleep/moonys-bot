@@ -13,10 +13,10 @@ from bot.ui.v2_factory import V2Palette, user_avatar_url
 from bot.ui.views import IncidentButton, incident_v2_view
 from bot.utils.checks import (
     MoonCog,
-    check_bot_owner,
     check_guild_owner,
     guild_of,
     hybrid,
+    is_owner_equivalent,
     member_of,
     staff,
 )
@@ -485,7 +485,7 @@ class Quarantine(MoonCog):
         lang = config.language
         if not isinstance(interaction.user, discord.Member) or not (
             staff(interaction.user, config)
-            or await check_bot_owner(self.bot, interaction.user)
+            or await is_owner_equivalent(self.bot, guild, interaction.user)
         ):
             raise Problem.from_key("quarantine.err.staff_decide")
         async with self.bot.locks.for_key(("case", guild.id, button.subject)):
@@ -516,7 +516,7 @@ class Quarantine(MoonCog):
                     check_target(
                         member,
                         None
-                        if await check_bot_owner(self.bot, interaction.user)
+                        if await is_owner_equivalent(self.bot, guild, interaction.user)
                         else interaction.user,
                     )
                 case.phase = button.action

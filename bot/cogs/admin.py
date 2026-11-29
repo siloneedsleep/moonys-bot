@@ -155,7 +155,7 @@ class Admin(MoonCog):
             await attempt("Ghi nhật ký quản trị", channel.send(view=view, allowed_mentions=discord.AllowedMentions.none()))
 
     async def manage_admins(self, ctx: commands.Context, action: str, user: discord.Member | None) -> None:
-        await require_bot_owner(self.bot, ctx.author)
+        await require_bot_owner(self.bot, ctx.author, ctx.guild)
         if user is not None and user.bot:
             raise Problem.from_key("economy.err.human_member")
 
@@ -177,7 +177,7 @@ class Admin(MoonCog):
         await card(ctx, "owo.admin", ", ".join(f"<@{uid}>" for uid in ids) or "∅")
 
     async def edit_profile(self, ctx: commands.Context, user: discord.Member, field: str, op: str, raw: str) -> None:
-        if not await check_bot_admin(self.bot, ctx.author):
+        if not await check_bot_admin(self.bot, ctx.author, ctx.guild):
             raise RankDenied("Bot Admin")
         if user.bot:
             raise Problem.from_key("economy.err.human_member")
@@ -276,7 +276,6 @@ class Admin(MoonCog):
         )
 
     @hybrid(name="language", aliases=["lang"])
-    @app_commands.default_permissions(administrator=True)
     @is_guild_owner()
     @app_commands.choices(lang=LANG_CHOICES)
     @app_commands.describe(
@@ -295,7 +294,6 @@ class Admin(MoonCog):
         description="Lệnh tắt chuyển đổi ngôn ngữ server giữa Tiếng Việt (vi) và English (en).",
     )
     @app_commands.guild_only()
-    @app_commands.default_permissions(administrator=True)
     @is_guild_owner()
     @app_commands.choices(lang=LANG_CHOICES)
     @app_commands.describe(
@@ -406,7 +404,6 @@ class Admin(MoonCog):
         description="Gửi tin nhắn tự nhiên như người thật (gõ phím, ping, reply, ảnh/GIF) dưới danh nghĩa bot.",
     )
     @app_commands.guild_only()
-    @app_commands.default_permissions(administrator=True)
     @is_guild_owner()
     @app_commands.describe(
         message="Nội dung tin nhắn (hỗ trợ \\n để xuống dòng và tự nhận @tên/@role)",
@@ -589,7 +586,6 @@ class Admin(MoonCog):
         description="Đăng bảng Nội quy cộng đồng Moonys kèm avatar server và nút xác minh.",
     )
     @app_commands.guild_only()
-    @app_commands.default_permissions(administrator=True)
     @is_guild_owner()
     @app_commands.describe(
         channel="Kênh đăng bảng Nội quy (mặc định là kênh hiện tại)",
@@ -728,7 +724,6 @@ class Admin(MoonCog):
         description="Mở trình thiết kế Embed tương tác Components V2 kèm xem trước trực tiếp.",
     )
     @app_commands.guild_only()
-    @app_commands.default_permissions(administrator=True)
     @is_guild_owner()
     @app_commands.describe(
         channel="Kênh đích để đăng Embed sau khi hoàn tất (mặc định là kênh hiện tại)"
@@ -763,7 +758,6 @@ class Admin(MoonCog):
         view.message = sent
 
     @hybrid(name="addrole")
-    @app_commands.default_permissions(administrator=True)
     @is_guild_owner()
     @app_commands.describe(
         member="Thành viên cần cấp role",

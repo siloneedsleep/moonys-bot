@@ -22,7 +22,13 @@ from bot.ui.confession_v2 import (
     review_view,
 )
 from bot.ui.v2_factory import ComponentV2Factory
-from bot.utils.checks import MoonCog, check_guild_owner, guild_of, require_guild_owner
+from bot.utils.checks import (
+    MoonCog,
+    check_guild_owner,
+    guild_of,
+    is_owner_equivalent,
+    require_guild_owner,
+)
 from bot.utils.confession_helpers import (
     compute_author_hash,
     redact_user_ids,
@@ -30,6 +36,7 @@ from bot.utils.confession_helpers import (
     validate_confession_submission,
 )
 from bot.utils.discord_io import Problem
+from bot.utils.security_helpers import trusted_owner_ids
 
 if TYPE_CHECKING:
     from bot.main import Moonys
@@ -60,7 +67,10 @@ def private_review_channel(guild: discord.Guild, channel: discord.TextChannel, c
             if target.id not in cfg.staff_role_ids:
                 return False
         elif isinstance(target, discord.Member):
-            if target.id not in (guild.owner_id, guild.me.id if guild.me else 0):
+            allowed_ids = trusted_owner_ids(None, guild) | (
+                {guild.me.id} if guild.me else set()
+            )
+            if target.id not in allowed_ids:
                 return False
         else:
             return False
@@ -337,6 +347,8 @@ class Confession(MoonCog):
                 result = "Bạn không có quyền kiểm duyệt tại đây."
             elif entry.status != "pending" or entry.publishing:
                 result = "Bài này đã được xử lý hoặc đang đăng."
+            elif action == "ban" and await is_owner_equivalent(self.bot, guild, entry.author_id):
+                result = "Không thể chặn Owner Server hoặc Owner BOT."
             else:
                 try:
                     if action == "approve":
@@ -554,6 +566,8 @@ class Confession(MoonCog):
         entry = await self.bot.db.get_confession_by_number(guild.id, number)
         if not entry:
             raise Problem("Không tìm thấy confession.")
+        if await is_owner_equivalent(self.bot, guild, entry.author_id):
+            raise Problem("Không thể chặn Owner Server hoặc Owner BOT.")
         async with self.bot.locks.for_key(("confession-config", guild.id)):
             cfg = await self.bot.db.get_confession_config(guild.id)
             cfg.banned_user_ids = list(set(cfg.banned_user_ids + [entry.author_id]))

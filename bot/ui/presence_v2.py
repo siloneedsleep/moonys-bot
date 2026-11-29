@@ -378,7 +378,7 @@ class PresenceControlView(discord.ui.LayoutView):
         self.add_item(box)
 
     async def authorize(self, interaction: discord.Interaction) -> None:
-        await require_bot_owner(self.cog.bot, interaction.user)
+        await require_bot_owner(self.cog.bot, interaction.user, interaction.guild)
         if interaction.user.id != self.owner_id:
             raise Problem.from_key("presence.err.owner_only")
 

@@ -20,10 +20,22 @@ from bot.ui.v2_factory import (
     render_progress_bar,
     safe_emoji,
 )
+from bot.ui.views import HelpPage, HelpView
 from bot.utils.embed_factory import Tone
 
 
 class V2FactoryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_help_long_section_breaks_at_line_boundary(self) -> None:
+        first = "A" * 1400
+        second = "B" * 1400
+        page = HelpPage(title="Help", subtitle="", sections=[first + "\n" + second])
+        view = HelpView(1, [("all", "All", "")], AsyncMock(return_value=page), initial_page=page)
+        self.assertIn(first, extract_v2_text(view))
+        self.assertNotIn("B" * 100, extract_v2_text(view))
+        view.page_index = 1
+        view.apply_page(page)
+        self.assertIn(second, extract_v2_text(view))
+
     def test_palette_and_tone_mapping(self) -> None:
         self.assertEqual(V2Palette.BRAND, 0xC8B6FF)
         self.assertEqual(V2Palette.GOLD, 0xF5B041)

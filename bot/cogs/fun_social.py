@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from typing import Literal
 
 import discord
 from discord import app_commands
@@ -80,6 +81,7 @@ class FunSocial(MoonCog):
         await self.show_profile(ctx, user)
 
 
+@app_commands.guild_only()
 class FunTools(commands.GroupCog, group_name="fun"):
     """Trò vui và tiện ích."""
 
@@ -161,6 +163,31 @@ class FunTools(commands.GroupCog, group_name="fun"):
     @app_commands.guild_only()
     async def eight_ball_slash(self, interaction: discord.Interaction, question: str) -> None:
         await self.invoke_fun(interaction, "8b", question=question)
+
+    @app_commands.command(name="rename", description="Đặt tên cho thú trong đội.", extras={"category": "ECONOMY"})
+    @app_commands.guild_only()
+    async def rename_slash(self, interaction: discord.Interaction, slot: app_commands.Range[int, 1, 3], new_name: str) -> None:
+        await self.invoke_fun(interaction, "rename", slot=slot, new_name=new_name)
+
+    @app_commands.command(name="equip", description="Trang bị vũ khí cho đội.", extras={"category": "ECONOMY"})
+    async def equip_slash(self, interaction: discord.Interaction, weapon_id: str, slot: app_commands.Range[int, 1, 3]) -> None:
+        await self.invoke_fun(interaction, "equip", weapon_id=weapon_id, slot=slot)
+
+    @app_commands.command(name="dismantle", description="Tháo vũ khí lấy tinh chất.", extras={"category": "ECONOMY"})
+    async def dismantle_slash(self, interaction: discord.Interaction, weapon_id: str) -> None:
+        await self.invoke_fun(interaction, "dismantle", weapon_id=weapon_id)
+
+    @app_commands.command(name="team", description="Thiết lập đội thú.", extras={"category": "ECONOMY"})
+    async def team_slash(self, interaction: discord.Interaction, action: Literal["view", "add", "remove"] = "view", animal: str = "") -> None:
+        await self.invoke_fun(interaction, "team", action=action, animal=animal)
+
+    @app_commands.command(name="autohunt", description="Thuê đội săn thú.", extras={"category": "ECONOMY"})
+    async def autohunt_slash(self, interaction: discord.Interaction, minutes: app_commands.Range[int, 1, 120] | None = None) -> None:
+        await self.invoke_fun(interaction, "autohunt", minutes=minutes)
+
+    @app_commands.command(name="boss", description="Xem trận đấu boss.", extras={"category": "ECONOMY"})
+    async def boss_slash(self, interaction: discord.Interaction) -> None:
+        await self.invoke_fun(interaction, "boss")
 
     @hybrid(with_app_command=False)
     async def ship(

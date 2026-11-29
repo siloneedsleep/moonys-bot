@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 import logging
-import re
 from collections.abc import Callable
 from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 import discord
-from discord import app_commands
+import regex
 from discord.ext import commands
 
 from bot.cogs.giveaway import parse_hex_color
@@ -30,11 +29,6 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 COMPACT_PREFIX = "m"
-AUTORESPONDER_ALLOWED_MENTIONS = discord.AllowedMentions(
-    users=True, roles=False, everyone=False, replied_user=False
-)
-
-
 def render_autoresponder_text(
     template: str,
     message: discord.Message,
@@ -101,7 +95,7 @@ class AutoResponder(MoonCog):
         super().__init__(bot)
         self.clock = clock
         self._rules_cache: dict[int, list[AutoResponderRule]] = {}
-        self._regex_cache: dict[tuple[int, str, str], re.Pattern[str] | None] = {}
+        self._regex_cache: dict[tuple[int, str, str], regex.Pattern[str] | None] = {}
         self._cooldowns: dict[tuple[int, int, str], float] = {}
 
     def _compile_guild_regexes(
@@ -115,8 +109,8 @@ class AutoResponder(MoonCog):
                 continue
             cache_key = (guild_id, rule.rule_id, rule.trigger)
             try:
-                self._regex_cache[cache_key] = re.compile(rule.trigger, re.IGNORECASE)
-            except re.error:
+                self._regex_cache[cache_key] = regex.compile(rule.trigger, regex.IGNORECASE)
+            except regex.error:
                 self._regex_cache[cache_key] = None
 
     async def get_rules(self, guild_id: int) -> list[AutoResponderRule]:
@@ -195,11 +189,17 @@ class AutoResponder(MoonCog):
             pattern = self._regex_cache.get(cache_key)
             if pattern is None and cache_key not in self._regex_cache:
                 try:
-                    pattern = re.compile(rule.trigger, re.IGNORECASE)
-                except re.error:
+                    pattern = regex.compile(rule.trigger, regex.IGNORECASE)
+                except regex.error:
                     pattern = None
                 self._regex_cache[cache_key] = pattern
-            return pattern is not None and pattern.search(content) is not None
+            if pattern is None:
+                return False
+            try:
+                return pattern.search(content, timeout=0.02) is not None
+            except TimeoutError:
+                log.warning("Autoresponder regex timed out for rule %s", rule.rule_id)
+                return False
         return False
 
     def _prune_cooldowns(self, now: float) -> None:
@@ -209,6 +209,10 @@ class AutoResponder(MoonCog):
         stale = [k for k, ts in self._cooldowns.items() if ts < cutoff]
         for key in stale:
             self._cooldowns.pop(key, None)
+        overflow = len(self._cooldowns) - 4096
+        if overflow > 0:
+            for key in sorted(self._cooldowns, key=self._cooldowns.__getitem__)[:overflow]:
+                self._cooldowns.pop(key, None)
 
     @commands.Cog.listener()
     async def on_ready(self) -> None:
@@ -277,7 +281,9 @@ class AutoResponder(MoonCog):
 
         lang = cached_cfg.language if cached_cfg is not None else DEFAULT_LANGUAGE
         send_kwargs: dict[str, Any] = {
-            "allowed_mentions": AUTORESPONDER_ALLOWED_MENTIONS
+            "allowed_mentions": discord.AllowedMentions(
+                users=[message.author], roles=False, everyone=False, replied_user=False
+            )
         }
         if matched.use_embed:
             send_kwargs["embed"] = build_autoresponder_embed(
@@ -309,7 +315,6 @@ class AutoResponder(MoonCog):
             )
 
     @hybrid(name="autores", aliases=["ar", "autoresponder", "autoreply"])
-    @app_commands.default_permissions(administrator=True)
     @is_guild_owner()
     async def autores_panel(self, ctx: commands.Context[Any]) -> None:
         """Mở bảng điều khiển Autoresponder (Components V2) cho Owner Server."""

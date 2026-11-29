@@ -228,6 +228,7 @@ class Economy(MoonCog):
             app_commands.Choice(name="🍀 Bùa may mắn (charm)", value="charm"),
             app_commands.Choice(name="🛡️ Khiên bảo vệ (shield)", value="shield"),
             app_commands.Choice(name="✨ Bình EXP (xp_booster)", value="xp_booster"),
+            app_commands.Choice(name="🎁 Hộp bí ẩn (mystery_box)", value="mystery_box"),
             app_commands.Choice(name="🎨 Role màu cá nhân (color)", value="color"),
         ]
     )
@@ -303,17 +304,67 @@ class Economy(MoonCog):
         await card(ctx, "economy.bal.inventory_header", "\n".join(lines) or t(lang, "economy.inventory_empty"))
 
     @hybrid("ECONOMY")
+    @app_commands.choices(
+        item=[
+            app_commands.Choice(name="✨ Bình EXP (xp_booster)", value="xp_booster"),
+            app_commands.Choice(name="🎁 Hộp bí ẩn (mystery_box)", value="mystery_box"),
+        ]
+    )
+    @app_commands.describe(item="Vật phẩm muốn sử dụng trong túi đồ (xp_booster / mystery_box)")
     async def use(self, ctx: commands.Context, item: str) -> None:
-        """Dùng bình EXP trong túi."""
-        if item.strip().lower() != "xp_booster":
+        """Sử dụng bình EXP hoặc hộp bí ẩn trong túi đồ."""
+        norm = item.strip().lower()
+        if norm not in {"xp_booster", "mystery_box"}:
             raise Problem.from_key("economy.err.choose_item")
         guild = guild_of(ctx)
-        def update(wallet: UserEconomy) -> None:
-            consume(wallet, "xp_booster")
-            gain(wallet, 100)
-        await accounts(self.bot.db, guild.id, (ctx.author.id,), update)
         lang = await guild_lang(self.bot, guild.id)
-        await card(ctx, "economy.item_name.xp_booster", t(lang, "economy.boost_used"))
+        if norm == "xp_booster":
+            def update(wallet: UserEconomy) -> None:
+                consume(wallet, "xp_booster")
+                gain(wallet, 100)
+            await accounts(self.bot.db, guild.id, (ctx.author.id,), update)
+            await card(ctx, "economy.item_name.xp_booster", t(lang, "economy.boost_used"))
+            return
+
+        rng = self.bot.ledger.random
+
+        def open_box(wallet: UserEconomy) -> tuple[int, int, str, int]:
+            consume(wallet, "mystery_box")
+            jackpot = rng.randrange(100) < 20
+            coins = rng.randint(900, 1500) if jackpot else rng.randint(250, 750)
+            xp_gain = 60 if jackpot else 35
+            bonus_item = ""
+            if jackpot:
+                bonus_item = "charm" if not wallet.inventory.get("charm") else "shield"
+                wallet.inventory[bonus_item] = wallet.inventory.get(bonus_item, 0) + 1
+            wallet.balance += coins
+            gain(wallet, xp_gain)
+            return coins, xp_gain, bonus_item, wallet.balance
+
+        coins, xp_gain, bonus_item, new_balance = await accounts(
+            self.bot.db, guild.id, (ctx.author.id,), open_box
+        )
+        bonus_line = (
+            t(
+                lang,
+                "economy.mystery_box_bonus",
+                item=t(lang, f"economy.item_name.{bonus_item}"),
+            )
+            if bonus_item
+            else ""
+        )
+        await card(
+            ctx,
+            "economy.item_name.mystery_box",
+            t(
+                lang,
+                "economy.mystery_box_used",
+                coins=coins,
+                xp=xp_gain,
+                bonus=bonus_line,
+                balance=new_balance,
+            ),
+        )
 
     @hybrid("ECONOMY", aliases=["cuop"])
     @app_commands.describe(member="Thành viên bạn muốn thử trộm MoonCoin")
@@ -431,7 +482,6 @@ class Economy(MoonCog):
         )
 
     @hybrid(name="setbal")
-    @app_commands.default_permissions(administrator=True)
     @is_guild_owner()
     @app_commands.choices(
         action=[

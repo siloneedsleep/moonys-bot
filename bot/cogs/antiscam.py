@@ -35,6 +35,7 @@ from bot.utils.security_helpers import (
     is_trusted_system_actor,
     resolve_member,
     system_bot_ids,
+    trusted_owner_ids,
 )
 
 if TYPE_CHECKING:
@@ -926,11 +927,12 @@ class Antiscam(MoonCog):
         if not candidate_names:
             return False
 
+        owner_ids = trusted_owner_ids(self.bot, guild)
         matched_vip: discord.Member | None = None
         for vip in guild.members:
             if vip.bot or vip.id == member.id:
                 continue
-            if vip.id != guild.owner_id and not vip.guild_permissions.administrator:
+            if vip.id not in owner_ids and not vip.guild_permissions.administrator:
                 continue
             vip_names = {
                 canonical_name(n)
@@ -962,7 +964,7 @@ class Antiscam(MoonCog):
         role_label = t(
             lang,
             "antiscam.role_owner"
-            if matched_vip.id == guild.owner_id
+            if matched_vip.id in owner_ids
             else "antiscam.role_admin",
         )
         reason = t(

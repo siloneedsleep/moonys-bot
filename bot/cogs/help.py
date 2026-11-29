@@ -20,11 +20,11 @@ from bot.utils.checks import (
     MoonCog,
     accessible,
     check_bot_admin,
-    check_bot_owner,
     check_event_manager,
     check_guild_owner,
     guild_of,
     hybrid,
+    is_owner_equivalent,
     member_of,
 )
 from bot.utils.discord_io import api, respond
@@ -157,7 +157,7 @@ CORE_CATEGORIES: tuple[CategorySpec, ...] = (
         key="utility",
         label_key="help.cat.utility.label",
         desc_key="help.cat.utility.desc",
-        cogs=("Utility", "Birthday", "EmojiStealer", "Ask", "Notes", "TempVoice", "Confession"),
+        cogs=("Utility", "Birthday", "EmojiStealer", "Ask", "Notes", "TempVoice", "Confession", "Ticket", "Leveling"),
         tone=Tone.BRAND,
     ),
     CategorySpec(
@@ -173,6 +173,7 @@ CORE_CATEGORIES: tuple[CategorySpec, ...] = (
             "AutoResponder",
             "PickRole",
             "StatusUpdate",
+            "AuditLogs",
         ),
         tone=Tone.WARN,
         admin_only=True,
@@ -369,7 +370,7 @@ def discover_commands(bot: Moonys) -> dict[str, CommandInfo]:
             for sub in cmd.commands:
                 if isinstance(sub, app_commands.Command):
                     candidate = prefix_map.get(sub.name)
-                    if candidate is not None and (getattr(candidate, "app_command", None) is sub or (sub.name in {"leaderboard", "profile", "level", "ship", "owoify", "8b", "zoo", "moondex", "weapon", "sacrifice", "sell"} and getattr(candidate, "app_command", None) is None)):
+                    if candidate is not None and (getattr(candidate, "app_command", None) is sub or (sub.name in {"leaderboard", "profile", "level", "ship", "owoify", "8b", "rename", "zoo", "moondex", "weapon", "sacrifice", "sell", "equip", "dismantle", "team", "autohunt", "boss"} and getattr(candidate, "app_command", None) is None)):
                         app_map[sub.name] = sub
                     else:
                         app_map[sub.qualified_name] = sub
@@ -432,15 +433,13 @@ async def can_view_command(
     bot: Moonys, info: CommandInfo, member: discord.Member
 ) -> bool:
     if info.rank == "BOT_ADMIN":
-        return await check_bot_admin(bot, member)
-    if info.rank == "OWNER_BOT":
-        return await check_bot_owner(bot, member)
-    if info.rank == "OWNER_SERVER":
-        return await check_guild_owner(bot, member.guild, member)
+        return await check_bot_admin(bot, member, member.guild)
+    if info.rank in ("OWNER_BOT", "OWNER_SERVER"):
+        return await is_owner_equivalent(bot, member.guild, member)
     if info.rank == "EVENT_MANAGER":
         return await check_event_manager(bot, member.guild, member)
     if info.rank == "ADMIN":
-        if await check_guild_owner(bot, member.guild, member):
+        if await is_owner_equivalent(bot, member.guild, member):
             return True
         if member.guild_permissions.administrator:
             return True
@@ -519,7 +518,7 @@ async def _channel_restriction_status(
     module_name = t(lang, module_key)
     if module_name == module_key:
         module_name = info.category_filter.title()
-    if await check_bot_owner(bot, member):
+    if await is_owner_equivalent(bot, member.guild, member):
         return t(lang, "help.restriction_bot_owner", module=module_name)
     enabled = bool(getattr(config, info.category_filter.lower(), True))
     if not enabled:
@@ -617,7 +616,7 @@ class Help(MoonCog):
         prefix = self.bot.settings.prefix
         cmds = sorted(
             (info for info in visible.values() if info.cog_name in spec.cogs),
-            key=lambda item: item.name,
+            key=lambda item: (item.name not in {"setup", "say"}, item.name) if spec.key == "admin" else (False, item.name),
         )
         lines: list[str] = []
         if cmds:

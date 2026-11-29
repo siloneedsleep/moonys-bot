@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 import aiohttp
 import discord
+from discord import app_commands
 from discord.ext import commands
 
 from bot.database.adapter import Transaction
@@ -56,6 +57,7 @@ def action_command(name: str):
     )(command)
 
 
+@app_commands.guild_only()
 class Actions(commands.GroupCog, group_name="action"):
     """Biểu cảm và phản hồi."""
 

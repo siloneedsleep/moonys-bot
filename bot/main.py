@@ -19,6 +19,7 @@ from bot.services.progression import gain
 from bot.ui.confession_v2 import ConfessionButton
 from bot.ui.pick_role_v2 import PickRoleButton, PickRoleSelect
 from bot.ui.temp_voice_v2 import TempVoiceButton
+from bot.ui.ticket_v2 import TicketButton, TicketOpenSelect, TicketRateButton
 from bot.ui.views import (
     GiveawayJoinButton,
     GiveawayListButton,
@@ -121,6 +122,9 @@ class Moonys(commands.Bot):
             PickRoleSelect,
             TempVoiceButton,
             ConfessionButton,
+            TicketOpenSelect,
+            TicketButton,
+            TicketRateButton,
         )
         await self._try_sync_target_guild()
 
@@ -169,9 +173,17 @@ class Moonys(commands.Bot):
         self, ctx: commands.Context, error: commands.CommandError
     ) -> None:
         command = getattr(ctx, "command", None)
-        if command and command.qualified_name.split()[0] in {"tempvoice", "confess"}:
-            cog = self.get_cog("TempVoice" if command.qualified_name.split()[0] == "tempvoice" else "Confession")
-            if cog is not None:
+        if command and command.qualified_name.split()[0] in {"tempvoice", "confess", "ticket"}:
+            root_cmd = command.qualified_name.split()[0]
+            cog_name = (
+                "TempVoice"
+                if root_cmd == "tempvoice"
+                else "Confession"
+                if root_cmd == "confess"
+                else "Ticket"
+            )
+            cog = self.get_cog(cog_name)
+            if cog is not None and not isinstance(error, commands.CheckFailure):
                 original = getattr(error, "original", error)
                 detail = str(original) if isinstance(original, Problem) else "Không thể hoàn tất thao tác. Hãy kiểm tra quyền và tham số."
                 await cast(Any, cog).reply(ctx, detail)

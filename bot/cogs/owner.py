@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from time import monotonic
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import discord
 from discord import app_commands
@@ -25,7 +25,7 @@ from bot.ui.presence_v2 import (
     render_presence_preview,
     validate_stream_url,
 )
-from bot.utils.checks import MoonCog, hybrid, is_bot_owner, require_bot_owner
+from bot.utils.checks import MoonCog, guild_of, hybrid, is_bot_owner, require_bot_owner
 from bot.utils.discord_io import acknowledge, api, lang_of, respond
 from bot.utils.embed_factory import Tone
 from bot.utils.i18n import t
@@ -150,10 +150,9 @@ class Owner(MoonCog):
         description="Mở bảng điều khiển Trạng thái, Bong bóng Note & Stream của Moonys BOT.",
     )
     @app_commands.guild_only()
-    @app_commands.default_permissions(administrator=True)
     @is_bot_owner()
     async def presence(self, interaction: discord.Interaction) -> None:
-        await require_bot_owner(self.bot, interaction.user)
+        await require_bot_owner(self.bot, interaction.user, interaction.guild)
         lang = await lang_of(interaction)
         await api(
             "Mở bảng điều khiển trạng thái bot",
@@ -173,12 +172,82 @@ class Owner(MoonCog):
         view.message = sent
 
     @hybrid(name="sync")
-    @app_commands.default_permissions(administrator=True)
     @is_bot_owner()
-    async def sync(self, ctx: commands.Context[Any]) -> None:
-        """Đồng bộ toàn bộ lệnh Slash lên Global và dọn lệnh cục bộ cũ."""
-        await require_bot_owner(self.bot, ctx.author)
+    @app_commands.choices(
+        mode=[
+            app_commands.Choice(name="check — Kiểm tra trạng thái cây lệnh Slash", value="check"),
+            app_commands.Choice(name="guild — Đồng bộ nhanh về máy chủ hiện tại", value="guild"),
+            app_commands.Choice(name="global — Đồng bộ toàn cục & dọn lệnh cục bộ cũ", value="global"),
+        ]
+    )
+    @app_commands.describe(
+        mode="Chế độ đồng bộ: check (kiểm tra), guild (máy chủ hiện tại), hoặc global (toàn cục)"
+    )
+    async def sync(
+        self,
+        ctx: commands.Context[Any],
+        mode: Literal["check", "guild", "global"] = "global",
+    ) -> None:
+        """Kiểm tra hoặc đồng bộ toàn bộ lệnh Slash (check / guild / global)."""
+        await require_bot_owner(self.bot, ctx.author, ctx.guild)
         lang = await lang_of(ctx)
+        normalized = str(mode or "global").strip().lower()
+        if normalized == "check":
+            global_cmds = self.bot.tree.get_commands()
+            guild_cmds = (
+                self.bot.tree.get_commands(guild=discord.Object(id=ctx.guild.id))
+                if ctx.guild is not None
+                else []
+            )
+            non_guild_only = [
+                f"`/{cmd.name}`"
+                for cmd in global_cmds
+                if not getattr(cmd, "guild_only", False)
+            ]
+            note = (
+                ", ".join(non_guild_only[:10])
+                if non_guild_only
+                else t(lang, "sync.check_all_guild_only")
+            )
+            await respond(
+                ctx,
+                t(lang, "sync.check_title"),
+                t(
+                    lang,
+                    "sync.check_body",
+                    count=len(global_cmds),
+                    guild_count=len(guild_cmds),
+                    note=note,
+                ),
+                Tone.BRAND,
+                private=True,
+                lang=lang,
+            )
+            return
+        if normalized == "guild":
+            guild = guild_of(ctx)
+            await acknowledge(ctx, private=True)
+            target = discord.Object(id=guild.id)
+            self.bot.tree.copy_global_to(guild=target)
+            synced = await api(
+                "Đồng bộ lệnh Slash máy chủ",
+                self.bot.tree.sync(guild=target),
+            )
+            await respond(
+                ctx,
+                t(lang, "sync.guild_done_title"),
+                t(
+                    lang,
+                    "sync.guild_done_body",
+                    count=len(synced),
+                    guild=guild.name,
+                    guild_id=guild.id,
+                ),
+                Tone.SUCCESS,
+                private=True,
+                lang=lang,
+            )
+            return
         await acknowledge(ctx, private=True)
         cleared_guilds, synced = await api(
             "Đồng bộ lệnh Slash Global", self.bot.sync_commands()

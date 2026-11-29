@@ -6,6 +6,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 import discord
+import regex
 
 from bot.cogs.giveaway import parse_hex_color, validate_hex_color, validate_image_url
 from bot.database.models import AutoResponderMatchMode, AutoResponderRule
@@ -74,8 +75,8 @@ def validate_trigger(trigger: str, match_mode: AutoResponderMatchMode) -> str:
         raise Problem.from_key("autores.err.trigger_length")
     if match_mode == "regex":
         try:
-            re.compile(cleaned, re.IGNORECASE)
-        except re.error as exc:
+            regex.compile(cleaned, regex.IGNORECASE)
+        except regex.error as exc:
             raise Problem.from_key(
                 "autores.err.invalid_regex", detail=str(exc)
             ) from exc

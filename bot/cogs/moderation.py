@@ -15,16 +15,16 @@ from bot.database.adapter import Transaction
 from bot.database.models import UserWarning, UserWarningsRecord
 from bot.utils.checks import (
     MoonCog,
-    check_bot_owner,
     check_guild_owner,
     guild_of,
     hybrid,
+    is_owner_equivalent,
     member_of,
 )
 from bot.utils.discord_io import Problem, acknowledge, api, log_event, respond
 from bot.utils.embed_factory import EmbedFactory, Tone
 from bot.utils.i18n import guild_lang, t
-from bot.utils.security_helpers import DEFAULT_BOT_OWNER_ID, system_bot_ids
+from bot.utils.security_helpers import system_bot_ids
 from bot.utils.time_parser import (
     MAX_TIMEOUT_SECONDS,
     format_duration,
@@ -113,7 +113,7 @@ class Moderation(MoonCog):
             raise Problem.from_key("mod.err.bot_target")
         if target.id == guild.owner_id:
             raise Problem.from_key("mod.err.owner_target")
-        if await check_bot_owner(self.bot, target):
+        if await is_owner_equivalent(self.bot, guild, target):
             raise Problem.from_key("mod.err.bot_owner_target")
         if not isinstance(target, discord.Member):
             return
@@ -674,14 +674,9 @@ class Moderation(MoonCog):
     ) -> bool:
         if target.id == author.id:
             return False
-        is_target_bot_owner = (
-            target.id == DEFAULT_BOT_OWNER_ID or await check_bot_owner(self.bot, target)
-        )
-        if is_target_bot_owner and not await check_bot_owner(self.bot, author):
-            return True
-        return target.id == guild.owner_id and not await check_guild_owner(
-            self.bot, guild, author
-        )
+        if await is_owner_equivalent(self.bot, guild, target):
+            return not await is_owner_equivalent(self.bot, guild, author)
+        return False
 
     @staticmethod
     def _require_in_voice(member: discord.Member, *, is_self: bool) -> VoiceTarget:

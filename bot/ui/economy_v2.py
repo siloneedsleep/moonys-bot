@@ -37,6 +37,7 @@ ITEM_EMOJIS: dict[str, str] = {
     "charm": "🍀",
     "shield": "🛡️",
     "xp_booster": "✨",
+    "mystery_box": "🎁",
     "color": "🎨",
 }
 ShopCategory = Literal["all", "rings", "items", "perks"]
@@ -127,9 +128,9 @@ class GiveConfirmationView(BaseV2LayoutView):
 
 
 SHOP_CATEGORIES: dict[ShopCategory, tuple[str, ...]] = {
-    "all": ("ring", "charm", "shield", "xp_booster", "color"),
+    "all": ("ring", "charm", "shield", "xp_booster", "mystery_box", "color"),
     "rings": ("ring",),
-    "items": ("charm", "shield", "xp_booster"),
+    "items": ("charm", "shield", "xp_booster", "mystery_box"),
     "perks": ("color",),
 }
 CATEGORY_BUTTONS: tuple[tuple[ShopCategory, str, str], ...] = (

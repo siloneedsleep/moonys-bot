@@ -30,6 +30,7 @@ from bot.database.models import (
     GiveawayTemplateConfig,
     GreeterConfig,
     GuildConfig,
+    LevelingConfig,
     NoteReminder,
     Record,
     TempVoiceConfig,
@@ -53,7 +54,11 @@ def record_body(item: Record) -> Document:
         item.balance = item.wallet = max(0, item.balance)
         item.streak = item.daily_streak = max(0, item.streak)
         item.__post_init__()
-    return asdict(item)
+    body = asdict(item)
+    if isinstance(item, LevelingConfig):
+        body["role_rewards"] = {str(key): value for key, value in item.role_rewards.items()}
+        body["xp_multiplier_roles"] = {str(key): value for key, value in item.xp_multiplier_roles.items()}
+    return body
 
 
 class Transaction(ABC):

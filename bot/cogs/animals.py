@@ -177,7 +177,7 @@ class Animals(MoonCog):
             or "∅",
         )
 
-    @hybrid("ECONOMY")
+    @hybrid("ECONOMY", with_app_command=False)
     async def equip(
         self, ctx: commands.Context, weapon_id: str, slot: commands.Range[int, 1, 3]
     ):
@@ -194,7 +194,7 @@ class Animals(MoonCog):
 
         await card(ctx, "Zoo", await self.change(ctx, change))
 
-    @hybrid("ECONOMY", aliases=["dis"])
+    @hybrid("ECONOMY", aliases=["dis"], with_app_command=False)
     async def dismantle(self, ctx: commands.Context, weapon_id: str):
         """Tháo vũ khí chưa trang bị để lấy tinh chất."""
 
@@ -207,7 +207,7 @@ class Animals(MoonCog):
 
         await card(ctx, "Zoo", await self.change(ctx, change))
 
-    @hybrid("ECONOMY")
+    @hybrid("ECONOMY", with_app_command=False)
     async def team(
         self,
         ctx: commands.Context,
@@ -237,7 +237,7 @@ class Animals(MoonCog):
 
         await card(ctx, "Zoo", await self.change(ctx, change))
 
-    @hybrid("ECONOMY")
+    @hybrid("ECONOMY", with_app_command=False)
     async def rename(
         self, ctx: commands.Context, slot: commands.Range[int, 1, 3], *, new_name: str
     ):
@@ -291,7 +291,7 @@ class Animals(MoonCog):
             await self.bot.db.mutate(guild, (uid, user.id if user else uid), duel),
         )
 
-    @hybrid("ECONOMY", aliases=["ah"])
+    @hybrid("ECONOMY", aliases=["ah"], with_app_command=False)
     async def autohunt(
         self, ctx: commands.Context, minutes: commands.Range[int, 1, 120] | None = None
     ):
@@ -369,7 +369,7 @@ class Animals(MoonCog):
             if result is not None:
                 return result
 
-    @hybrid("ECONOMY")
+    @hybrid("ECONOMY", with_app_command=False)
     async def boss(self, ctx: commands.Context):
         """Cùng đánh boss và chia thưởng theo sát thương."""
         guild = guild_of(ctx).id

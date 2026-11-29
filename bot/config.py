@@ -15,7 +15,7 @@ ALLOWED_GUILD_IDS: frozenset[int] = frozenset({ALLOWED_GUILD_ID})
 class Settings:
     token: str = field(repr=False)
     prefix: str
-    mongo_uri: str
+    mongo_uri: str = field(repr=False)
     database: str
     sqlite_path: Path
     dev_guild: int | None

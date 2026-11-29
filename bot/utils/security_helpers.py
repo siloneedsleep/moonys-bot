@@ -41,12 +41,32 @@ def system_bot_ids(bot: Any, guild: discord.Guild | None = None) -> set[int]:
 
 def trusted_owner_ids(bot: Any, guild: discord.Guild | None = None) -> set[int]:
     ids: set[int] = {DEFAULT_BOT_OWNER_ID}
-    if guild is not None and guild.owner_id is not None:
-        ids.add(guild.owner_id)
+    if guild is not None:
+        guild_owner_id = getattr(guild, "owner_id", None)
+        if isinstance(guild_owner_id, int) and guild_owner_id > 0:
+            ids.add(guild_owner_id)
+    if bot is None:
+        return ids
     settings = getattr(bot, "settings", None)
-    owner_id = getattr(settings, "owner_id", None)
-    if isinstance(owner_id, int) and owner_id > 0:
-        ids.add(owner_id)
+    settings_owner_id = getattr(settings, "owner_id", None)
+    if isinstance(settings_owner_id, int) and settings_owner_id > 0:
+        ids.add(settings_owner_id)
+    bot_owner_id = getattr(bot, "owner_id", None)
+    if isinstance(bot_owner_id, int) and bot_owner_id > 0:
+        ids.add(bot_owner_id)
+    for extra_id in getattr(bot, "owner_ids", None) or ():
+        if isinstance(extra_id, int) and extra_id > 0:
+            ids.add(extra_id)
+    application = getattr(bot, "application", None)
+    if application is not None:
+        app_owner_id = getattr(getattr(application, "owner", None), "id", None)
+        if isinstance(app_owner_id, int) and app_owner_id > 0:
+            ids.add(app_owner_id)
+        team = getattr(application, "team", None)
+        for member in getattr(team, "members", None) or ():
+            member_id = getattr(member, "id", None)
+            if isinstance(member_id, int) and member_id > 0:
+                ids.add(member_id)
     return ids
 
 

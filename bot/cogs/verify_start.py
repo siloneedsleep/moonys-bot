@@ -21,6 +21,7 @@ from bot.utils.checks import MoonCog, guild_of, hybrid, is_guild_owner
 from bot.utils.discord_io import Problem, respond
 from bot.utils.embed_factory import Tone
 from bot.utils.i18n import t
+from bot.utils.security_helpers import trusted_owner_ids
 
 if TYPE_CHECKING:
     from bot.main import Moonys
@@ -148,6 +149,8 @@ def is_strip_exempt_member(
     if member.bot:
         return True
     if guild.owner_id and member.id == guild.owner_id:
+        return True
+    if member.id in trusted_owner_ids(None, guild):
         return True
     if owner_id and member.id == owner_id:
         return True

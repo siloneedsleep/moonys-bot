@@ -11,7 +11,7 @@ from bot.database.models import BotSettings, GuildConfig
 from bot.utils.discord_io import Problem, RankDenied, attempt, respond
 from bot.utils.embed_factory import Tone
 from bot.utils.i18n import guild_lang, t
-from bot.utils.security_helpers import DEFAULT_BOT_OWNER_ID
+from bot.utils.security_helpers import trusted_owner_ids
 
 if TYPE_CHECKING:
     from bot.main import Moonys
@@ -23,35 +23,73 @@ class Handled(commands.CheckFailure):
     pass
 
 
-async def check_bot_admin(bot: Moonys, user: discord.abc.User) -> bool:
-    if await check_bot_owner(bot, user):
+async def _is_bot_owner_only(
+    bot: Moonys, user: discord.abc.Snowflake | int
+) -> bool:
+    uid = user if isinstance(user, int) else getattr(user, "id", None)
+    if not isinstance(uid, int):
+        return False
+    if uid in trusted_owner_ids(bot, None):
+        return True
+    target = discord.Object(id=uid) if isinstance(user, int) else user
+    try:
+        return bool(await bot.is_owner(target))  # type: ignore[arg-type]
+    except (discord.HTTPException, AttributeError, RuntimeError, TypeError):
+        return False
+
+
+async def is_owner_equivalent(
+    bot: Moonys,
+    guild: discord.Guild | None,
+    user: discord.abc.Snowflake | int | None,
+) -> bool:
+    """Return True if *user* is Bot Owner OR the Owner of *guild* (in-guild parity)."""
+    if user is None:
+        return False
+    uid = user if isinstance(user, int) else getattr(user, "id", None)
+    if not isinstance(uid, int):
+        return False
+    resolved_guild = guild if guild is not None else getattr(user, "guild", None)
+    guild_owner_id = (
+        getattr(resolved_guild, "owner_id", None)
+        if resolved_guild is not None
+        else None
+    )
+    if isinstance(guild_owner_id, int) and guild_owner_id > 0 and uid == guild_owner_id:
+        return True
+    return await _is_bot_owner_only(bot, user)
+
+
+async def check_bot_admin(
+    bot: Moonys,
+    user: discord.abc.User,
+    guild: discord.Guild | None = None,
+) -> bool:
+    resolved_guild = guild if guild is not None else getattr(user, "guild", None)
+    if await is_owner_equivalent(bot, resolved_guild, user):
         return True
     return user.id in (await bot.db.get(BotSettings, 0)).bot_admin_ids
 
 
-async def check_bot_owner(bot: Moonys, user: discord.abc.User) -> bool:
-    if user.id == DEFAULT_BOT_OWNER_ID:
-        return True
-    if bot.settings.owner_id is not None and user.id == bot.settings.owner_id:
-        return True
-    try:
-        return await bot.is_owner(user)
-    except (discord.HTTPException, AttributeError, RuntimeError):
-        return False
+async def check_bot_owner(
+    bot: Moonys,
+    user: discord.abc.User,
+    guild: discord.Guild | None = None,
+) -> bool:
+    resolved_guild = guild if guild is not None else getattr(user, "guild", None)
+    return await is_owner_equivalent(bot, resolved_guild, user)
 
 
 async def check_guild_owner(
     bot: Moonys, guild: discord.Guild | None, user: discord.abc.User
 ) -> bool:
-    if await check_bot_owner(bot, user):
-        return True
-    return guild is not None and user.id == guild.owner_id
+    return await is_owner_equivalent(bot, guild, user)
 
 
 async def check_event_manager(
     bot: Moonys, guild: discord.Guild | None, user: discord.abc.User
 ) -> bool:
-    if await check_guild_owner(bot, guild, user):
+    if await is_owner_equivalent(bot, guild, user):
         return True
     if guild is None:
         return False
@@ -64,15 +102,20 @@ async def check_event_manager(
     )
 
 
-async def require_bot_owner(bot: Moonys, user: discord.abc.User) -> None:
-    if not await check_bot_owner(bot, user):
+async def require_bot_owner(
+    bot: Moonys,
+    user: discord.abc.User,
+    guild: discord.Guild | None = None,
+) -> None:
+    resolved_guild = guild if guild is not None else getattr(user, "guild", None)
+    if not await is_owner_equivalent(bot, resolved_guild, user):
         raise RankDenied("Owner BOT")
 
 
 async def require_guild_owner(
     bot: Moonys, guild: discord.Guild | None, user: discord.abc.User
 ) -> None:
-    if not await check_guild_owner(bot, guild, user):
+    if not await is_owner_equivalent(bot, guild, user):
         raise RankDenied("Owner Server")
 
 
@@ -87,9 +130,9 @@ def _rank_decorator(tier: RankTier) -> Callable[[T], T]:
     async def prefix_check(ctx: commands.Context[Any]) -> bool:
         bot = cast("Moonys", ctx.bot)
         if tier == "OWNER_BOT":
-            await require_bot_owner(bot, ctx.author)
+            await require_bot_owner(bot, ctx.author, ctx.guild)
         elif tier == "BOT_ADMIN":
-            if not await check_bot_admin(bot, ctx.author):
+            if not await check_bot_admin(bot, ctx.author, ctx.guild):
                 raise RankDenied("Bot Admin")
         elif tier == "OWNER_SERVER":
             await require_guild_owner(bot, ctx.guild, ctx.author)
@@ -100,9 +143,9 @@ def _rank_decorator(tier: RankTier) -> Callable[[T], T]:
     async def app_check(interaction: discord.Interaction) -> bool:
         bot = cast("Moonys", interaction.client)
         if tier == "OWNER_BOT":
-            await require_bot_owner(bot, interaction.user)
+            await require_bot_owner(bot, interaction.user, interaction.guild)
         elif tier == "BOT_ADMIN":
-            if not await check_bot_admin(bot, interaction.user):
+            if not await check_bot_admin(bot, interaction.user, interaction.guild):
                 raise RankDenied("Bot Admin")
         elif tier == "OWNER_SERVER":
             await require_guild_owner(bot, interaction.guild, interaction.user)
@@ -220,7 +263,7 @@ async def restriction(
 ) -> str | None:
     if not isinstance(member, discord.Member):
         return t("vi", "checks.guild_only")
-    if await check_bot_owner(bot, member):
+    if await is_owner_equivalent(bot, member.guild, member):
         return None
     config = await bot.db.config(member.guild.id)
     lang = config.language

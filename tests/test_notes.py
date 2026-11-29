@@ -141,6 +141,25 @@ class NoteTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await db.finish_note(41, "abcdef12", won.claim_token, "sent"))
         self.assertTrue(await db.finish_note(41, "abcdef12", "new", "sent"))
 
+    async def test_missing_user_does_not_retry_or_stop_other_reminders(self):
+        db = self.bot.db
+        await db.create_note(self.note("missing", 41, self.now))
+        await db.create_note(self.note("valid", 42, self.now))
+        target = MagicMock(spec=discord.abc.User)
+        target.send = AsyncMock()
+        error = discord.NotFound(MagicMock(status=404, reason="Not Found"), "unknown user")
+        with (
+            patch.object(self.bot, "get_user", side_effect=lambda uid: None if uid == 41 else target),
+            patch.object(self.bot, "fetch_user", AsyncMock(side_effect=error)) as fetch,
+            patch.object(self.bot, "get_guild", return_value=None),
+        ):
+            await self.cog.deliver_due()
+            await self.cog.deliver_due()
+        self.assertEqual((await db.get(UserNotes, 41)).notes[0]["status"], "failed_dm")
+        self.assertEqual((await db.get(UserNotes, 42)).notes[0]["status"], "sent")
+        self.assertEqual(fetch.await_count, 1)
+        target.send.assert_awaited_once()
+
     async def test_prefix_slash_and_grouped_leaderboard(self):
         self.assertEqual(len(self.bot.tree.get_commands()), 100)
         group = self.bot.tree.get_command("note")

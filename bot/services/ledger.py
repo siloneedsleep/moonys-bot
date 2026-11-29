@@ -25,6 +25,7 @@ CATALOG = {
     "charm": Product(350, "economy.item.charm"),
     "shield": Product(200, "economy.item.shield"),
     "xp_booster": Product(300, "economy.item.xp_booster"),
+    "mystery_box": Product(400, "economy.item.mystery_box"),
     "color": Product(1500, "economy.item.color"),
 }
 MAX_AMOUNT = 1_000_000_000

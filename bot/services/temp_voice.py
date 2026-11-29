@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 import discord
 
 from bot.database.models import TempVoiceConfig, TempVoiceRoom, TempVoiceUserPreset
+from bot.utils.security_helpers import trusted_owner_ids
 
 if TYPE_CHECKING:
     from bot.main import Moonys
@@ -24,7 +25,11 @@ def clamp_bitrate(value: int, maximum: int) -> int:
 
 
 def protected_target(member: discord.Member, owner_id: int) -> bool:
-    return member.id in (owner_id, member.guild.owner_id) or member.bot or member.guild_permissions.administrator
+    return (
+        member.id in ({owner_id} | trusted_owner_ids(None, member.guild))
+        or member.bot
+        or member.guild_permissions.administrator
+    )
 
 
 def room_overwrites(guild: discord.Guild, owner: discord.Member, preset: TempVoiceUserPreset | None,

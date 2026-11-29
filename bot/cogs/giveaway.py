@@ -1617,7 +1617,6 @@ class Giveaway(MoonCog):
         description="Cấp quyền Event Manager (quản lý Giveaway) cho Role hoặc thành viên.",
     )
     @app_commands.guild_only()
-    @app_commands.default_permissions(administrator=True)
     @is_guild_owner()
     @app_commands.describe(
         role="Role được cấp quyền Event Manager (tùy chọn)",
@@ -1693,7 +1692,6 @@ class Giveaway(MoonCog):
         description="Gỡ quyền Event Manager (quản lý Giveaway) khỏi Role hoặc thành viên.",
     )
     @app_commands.guild_only()
-    @app_commands.default_permissions(administrator=True)
     @is_guild_owner()
     @app_commands.describe(
         role="Role cần gỡ quyền Event Manager (tùy chọn)",
@@ -1770,7 +1768,6 @@ class Giveaway(MoonCog):
         description="Xem danh sách Role và thành viên được cấp quyền Event Manager.",
     )
     @app_commands.guild_only()
-    @app_commands.default_permissions(administrator=True)
     @is_guild_owner()
     async def event_managers(self, interaction: discord.Interaction) -> None:
         guild = guild_of(interaction)

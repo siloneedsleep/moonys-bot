@@ -774,6 +774,35 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.bot.db.get(UserEconomy, 99, 101)).balance, 900)
         self.assertFalse(self.bot.ledger.games.active_game_users)
 
+    async def test_mystery_box_shop_atomic_open_and_owner_admin_parity(self):
+        await self.bot.db.save(UserEconomy(99, 101, balance=1000))
+        econ = self.bot.get_cog("Economy")
+        self.ctx.send = AsyncMock(return_value=MagicMock(spec=discord.Message))
+
+        await econ.shop.callback(econ, self.ctx)
+        shop_text = extract_v2_text(self.ctx.send.await_args.kwargs["view"])
+        self.assertIn("mystery_box", shop_text)
+
+        await econ.buy.callback(econ, self.ctx, "mystery_box")
+        await econ.inv.callback(econ, self.ctx)
+        self.assertIn("mystery_box", extract_v2_text(self.ctx.send.await_args.kwargs["view"]))
+
+        with patch.object(self.bot.ledger.random, "randrange", return_value=50), patch.object(
+            self.bot.ledger.random, "randint", return_value=400
+        ):
+            results = await asyncio.gather(
+                *(econ.use.callback(econ, self.ctx, "mystery_box") for _ in range(2)),
+                return_exceptions=True,
+            )
+        self.assertEqual(sum(isinstance(r, Problem) for r in results), 1)
+        wallet = await self.bot.db.get(UserEconomy, 99, 101)
+        self.assertEqual((wallet.balance, wallet.xp, wallet.inventory.get("mystery_box", 0)), (1000, 40, 0))
+
+        admin = self.bot.get_cog("Admin")
+        self.ctx.author = self.user(909)
+        await admin.manage_admins(self.ctx, "add", self.user(103))
+        self.assertIn(103, (await self.bot.db.get(BotSettings, 0)).bot_admin_ids)
+
     async def test_coinflip_sides_invalid_and_timeout(self):
         await self.bot.db.save(UserEconomy(99, 101, balance=1000))
         economy = self.bot.get_cog("Economy")

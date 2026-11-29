@@ -229,6 +229,57 @@ class Record:
 
 
 @dataclass(slots=True)
+class LevelingConfig(Record):
+    bucket: ClassVar[str] = "leveling_config"
+    enabled: bool = True
+    xp_per_message_min: int = 15
+    xp_per_message_max: int = 25
+    message_cooldown_seconds: int = 60
+    voice_xp_per_minute: int = 10
+    level_up_channel_id: int | None = None
+    announce_level_up: bool = True
+    ignored_channel_ids: list[int] = field(default_factory=list)
+    ignored_role_ids: list[int] = field(default_factory=list)
+    role_rewards: dict[int, int] = field(default_factory=dict)
+    stack_role_rewards: bool = True
+    xp_multiplier_roles: dict[int, float] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self.role_rewards = {int(level): int(role) for level, role in self.role_rewards.items()}
+        self.xp_multiplier_roles = {int(role): float(multiplier) for role, multiplier in self.xp_multiplier_roles.items()}
+
+
+@dataclass(slots=True)
+class UserLevelData(Record):
+    bucket: ClassVar[str] = "user_level_data"
+    xp: int = 0
+    level: int = 0
+    total_messages: int = 0
+    voice_minutes: int = 0
+    card_accent_hex: str = "#C8B6FF"
+    card_bg_url: str | None = None
+    last_message_at: float = 0
+    last_voice_bucket: int = -1
+
+    @property
+    def rank(self) -> int:
+        return max(0, self.xp)
+
+
+@dataclass(slots=True)
+class AuditLogConfig(Record):
+    bucket: ClassVar[str] = "audit_log_config"
+    enabled: bool = False
+    master_log_channel_id: int | None = None
+    message_log_channel_id: int | None = None
+    member_log_channel_id: int | None = None
+    voice_log_channel_id: int | None = None
+    server_log_channel_id: int | None = None
+    ignored_channel_ids: list[int] = field(default_factory=list)
+    ignore_bots: bool = True
+
+
+@dataclass(slots=True)
 class NoteReminder:
     note_id: str
     user_id: int

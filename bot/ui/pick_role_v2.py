@@ -13,7 +13,7 @@ from bot.ui.v2_factory import (
     V2Palette,
     sanitize_url,
 )
-from bot.utils.checks import check_bot_owner, check_guild_owner
+from bot.utils.checks import is_owner_equivalent
 from bot.utils.i18n import guild_lang, t
 
 if TYPE_CHECKING:
@@ -30,7 +30,7 @@ def safe_role(role: discord.Role, guild: discord.Guild) -> bool:
 
 
 async def admin_allowed(bot: Moonys, guild: discord.Guild, user: discord.abc.User) -> bool:
-    if await check_guild_owner(bot, guild, user):
+    if await is_owner_equivalent(bot, guild, user):
         return True
     member = user if isinstance(user, discord.Member) else guild.get_member(user.id)
     return bool(member and member.guild_permissions.manage_roles)
@@ -182,7 +182,7 @@ class BuilderRoleSelect(discord.ui.RoleSelect["PickRoleBuilder"]):
                 await feedback(interaction, t(builder.lang, "pick.unsafe"))
                 return
             if (not self.required and isinstance(interaction.user, discord.Member)
-                and interaction.user.id != builder.guild.owner_id and not await check_bot_owner(builder.bot, interaction.user)
+                and not await is_owner_equivalent(builder.bot, builder.guild, interaction.user)
                 and any(role >= interaction.user.top_role for role in roles if role is not None)):
                 await feedback(interaction, t(builder.lang, "pick.unsafe"))
                 return
@@ -313,8 +313,8 @@ class PickRoleBuilder(BaseV2LayoutView):
             if not isinstance(channel, discord.TextChannel) or not roles or any(role is None or not safe_role(role, self.guild) for role in roles):
                 await feedback(interaction, t(self.lang, "pick.unsafe"))
                 return
-            if (isinstance(interaction.user, discord.Member) and interaction.user.id != self.guild.owner_id
-                and not await check_bot_owner(self.bot, interaction.user)
+            if (isinstance(interaction.user, discord.Member)
+                and not await is_owner_equivalent(self.bot, self.guild, interaction.user)
                 and any(role >= interaction.user.top_role for role in roles if role is not None)):
                 await feedback(interaction, t(self.lang, "pick.unsafe"))
                 return

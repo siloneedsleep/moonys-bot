@@ -9,7 +9,7 @@ from discord.ext import commands
 from bot.database.adapter import Repository, Transaction
 from bot.database.models import UserEconomy
 from bot.ui.v2_factory import ComponentV2Factory
-from bot.utils.checks import check_bot_admin, guild_of
+from bot.utils.checks import check_bot_admin, guild_of, is_owner_equivalent
 from bot.utils.i18n import guild_lang, t
 
 T = TypeVar("T")
@@ -32,9 +32,9 @@ async def accounts(
 
 async def is_give_limit_exempt(bot, member: discord.Member) -> bool:
     return (
-        member.id == member.guild.owner_id
+        await is_owner_equivalent(bot, member.guild, member)
         or member.guild_permissions.administrator
-        or await check_bot_admin(bot, member)
+        or await check_bot_admin(bot, member, member.guild)
     )
 
 

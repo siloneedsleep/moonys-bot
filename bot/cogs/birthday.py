@@ -503,7 +503,6 @@ class Birthday(MoonCog):
         )
 
     @hybrid(name="birthday-config", aliases=["bdconfig", "cfgbirthday"])
-    @app_commands.default_permissions(administrator=True)
     @is_guild_owner()
     async def birthday_config(self, ctx: commands.Context[Any]) -> None:
         """Mở bảng cấu hình Hệ thống Sinh nhật (Components V2) cho Owner Server."""

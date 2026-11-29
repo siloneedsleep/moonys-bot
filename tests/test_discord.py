@@ -170,9 +170,12 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_command_inventory_and_setup_payloads(self) -> None:
-        self.assertEqual(len(self.bot.cogs), 30)
+        self.assertEqual(len(self.bot.cogs), 33)
         self.assertEqual(len(self.bot.tree.get_commands()), 100)
         self.assertIsNone(self.bot.help_command)
+        self.assertIn("bot.cogs.ticket", self.bot.extensions)
+        self.assertIn("bot.cogs.leveling", self.bot.extensions)
+        self.assertIn("bot.cogs.audit_logs", self.bot.extensions)
         self.assertIn("bot.cogs.verify_start", self.bot.extensions)
         self.assertIn("bot.cogs.help", self.bot.extensions)
         self.assertIn("bot.cogs.admin", self.bot.extensions)
@@ -1147,13 +1150,15 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         bot_owner.guild = guild
         bot_owner.guild_permissions = discord.Permissions.none()
 
-        # Tier 1 checks: OWNER_ID and dynamic bot.is_owner
+        # Tier 1 / Tier 2 parity inside a guild: Owner BOT & Guild Owner have identical owner privileges
         self.assertTrue(await check_bot_owner(self.bot, bot_owner))
-        self.assertFalse(await check_bot_owner(self.bot, guild_owner))
+        self.assertTrue(await check_bot_owner(self.bot, guild_owner))
+        self.assertFalse(await check_bot_owner(self.bot, non_owner_admin))
+        self.assertFalse(await check_bot_owner(self.bot, regular))
         with patch.object(self.bot, "is_owner", AsyncMock(return_value=True)):
             self.assertTrue(await check_bot_owner(self.bot, regular))
 
-        # Tier 2 checks: guild owner & Owner BOT pass; non-owner admin & regular fail
+        # Both guild owner & Owner BOT pass; non-owner admin & regular fail
         self.assertTrue(await check_guild_owner(self.bot, guild, guild_owner))
         self.assertTrue(await check_guild_owner(self.bot, guild, bot_owner))
         self.assertFalse(await check_guild_owner(self.bot, guild, non_owner_admin))
@@ -1197,32 +1202,50 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             botsecret = self.bot.get_command("botsecret")
             serveronly = self.bot.get_command("serveronly")
 
-            # Prefix check denial raises RankDenied with clear tier label
+            # Prefix check denial raises RankDenied on non-owner admin & regular; allows Guild Owner & Owner BOT
             ctx_go = MagicMock(spec=commands.Context)
             ctx_go.bot, ctx_go.guild, ctx_go.author = self.bot, guild, guild_owner
             ctx_go.interaction = None
             ctx_go.command = None
+            self.assertTrue(await botsecret.can_run(ctx_go))
+
+            ctx_adm_bot = MagicMock(spec=commands.Context)
+            ctx_adm_bot.bot, ctx_adm_bot.guild, ctx_adm_bot.author = (
+                self.bot,
+                guild,
+                non_owner_admin,
+            )
+            ctx_adm_bot.interaction = None
+            ctx_adm_bot.command = None
             with self.assertRaises(RankDenied) as bot_exc:
-                await botsecret.can_run(ctx_go)
+                await botsecret.can_run(ctx_adm_bot)
             self.assertEqual(bot_exc.exception.rank, "Owner BOT")
 
             # failure() renders Danger Embed naming the required rank
-            ctx_go.send = AsyncMock()
-            await failure(ctx_go, bot_exc.exception)
-            denied_embed = ctx_go.send.await_args.kwargs["embed"]
+            ctx_adm_bot.send = AsyncMock()
+            await failure(ctx_adm_bot, bot_exc.exception)
+            denied_embed = ctx_adm_bot.send.await_args.kwargs["embed"]
             self.assertEqual(denied_embed.color.value, 0xD64550)  # Tone.DANGER
             self.assertIn("Owner BOT", denied_embed.title)
             self.assertIn("Owner BOT", denied_embed.description)
 
-            # Slash check on HybridCommand app_command denies non-owner, allows Owner BOT
+            # Slash check on HybridCommand app_command denies non-owner admin, allows Guild Owner & Owner BOT
+            inter_adm = MagicMock(spec=discord.Interaction)
+            inter_adm.client, inter_adm.guild, inter_adm.user = (
+                self.bot,
+                guild,
+                non_owner_admin,
+            )
+            with self.assertRaises(RankDenied):
+                await botsecret.app_command.checks[0](inter_adm)
+
             inter_go = MagicMock(spec=discord.Interaction)
             inter_go.client, inter_go.guild, inter_go.user = (
                 self.bot,
                 guild,
                 guild_owner,
             )
-            with self.assertRaises(RankDenied):
-                await botsecret.app_command.checks[0](inter_go)
+            self.assertTrue(await botsecret.app_command.checks[0](inter_go))
 
             inter_bo = MagicMock(spec=discord.Interaction)
             inter_bo.client, inter_bo.guild, inter_bo.user = self.bot, guild, bot_owner
@@ -1242,7 +1265,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(srv_exc.exception.rank, "Owner Server")
             self.assertTrue(await serveronly.can_run(ctx_go))
 
-            # Help visibility & [Owner BOT] / [Owner Server] / [Event Manager] badges
+            # Help visibility parity: Server Owner and Bot Owner see the exact same command set
             help_cog = self.bot.get_cog("Help")
             vis_admin = await help_cog._visible_commands(non_owner_admin)
             self.assertNotIn("botsecret", vis_admin)
@@ -1253,14 +1276,16 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("quarantine", vis_admin)
 
             vis_owner = await help_cog._visible_commands(guild_owner)
-            self.assertNotIn("botsecret", vis_owner)
+            self.assertIn("botsecret", vis_owner)
             self.assertIn("setup", vis_owner)
             self.assertIn("say", vis_owner)
+            self.assertEqual(vis_owner["botsecret"].badge, "[Owner BOT]")
             self.assertEqual(vis_owner["setup"].badge, "[Owner Server]")
             self.assertEqual(vis_owner["say"].badge, "[Owner Server]")
             self.assertEqual(vis_owner["gend"].badge, "[Event Manager]")
 
             vis_bot_owner = await help_cog._visible_commands(bot_owner)
+            self.assertEqual(set(vis_owner), set(vis_bot_owner))
             self.assertIn("botsecret", vis_bot_owner)
             self.assertEqual(vis_bot_owner["botsecret"].badge, "[Owner BOT]")
             self.assertIn("setup", vis_bot_owner)
@@ -1665,6 +1690,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         owner_cog = self.bot.get_cog("Owner")
         help_cog = self.bot.get_cog("Help")
         guild_owner = guild.get_member(99)
+        member_regular = guild.get_member(41)
 
         self.bot.settings = Settings(
             "offline", "!", "", "test", Path(":memory:"), None, owner_id=777
@@ -1716,10 +1742,18 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             inter.edit_original_response = AsyncMock(return_value=inter.message)
             return inter
 
-        # 3. Guild Owner (Tier 2) is rejected on Tier 1 Owner BOT /presence
+        # 3. Non-owner regular member is rejected on /presence; Guild Owner & Owner BOT both allowed
         with self.assertRaises(RankDenied) as exc_info:
-            await owner_cog.presence.callback(owner_cog, make_inter(guild_owner))
+            await owner_cog.presence.callback(owner_cog, make_inter(member_regular))
         self.assertEqual(exc_info.exception.rank, "Owner BOT")
+
+        go_open = make_inter(guild_owner)
+        with patch.object(self.bot, "change_presence", AsyncMock()):
+            await owner_cog.presence.callback(owner_cog, go_open)
+            self.assertIsInstance(
+                go_open.edit_original_response.await_args.kwargs["view"],
+                PresenceControlView,
+            )
 
         # 4. Owner BOT opens Components V2 /presence control panel
         with (
@@ -1755,8 +1789,10 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
                 ],
             )
 
-            # Non-bot-owner clicking Status dropdown is rejected
+            # Stranger clicking Status dropdown is rejected (regular -> RankDenied; non-opener owner -> Problem)
             with self.assertRaises(RankDenied):
+                await panel.status_select.callback(make_inter(member_regular))
+            with self.assertRaises(Problem):
                 await panel.status_select.callback(make_inter(guild_owner))
 
             # Select 1: Change online status -> idle updates DB, applies presence & stops old view
@@ -1854,9 +1890,10 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(closed_view.edit_button.disabled)
             self.assertTrue(closed_view.close_button.disabled)
 
-        # 5. /help displays [Owner BOT] badge for Owner BOT and hides from Guild Owner
+        # 5. /help displays [Owner BOT] badge for BOTH Guild Owner & Owner BOT
         vis_guild_owner = await help_cog._visible_commands(guild_owner)
-        self.assertNotIn("presence", vis_guild_owner)
+        self.assertIn("presence", vis_guild_owner)
+        self.assertEqual(vis_guild_owner["presence"].badge, "[Owner BOT]")
         vis_bot_owner = await help_cog._visible_commands(bot_owner)
         self.assertEqual(vis_bot_owner["presence"].badge, "[Owner BOT]")
 
@@ -2954,7 +2991,12 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
                 [call(guild=discord.Object(id=1363104385135153192)), call()],
             )
 
-        # 3. /sync & !sync reject regular members and Guild Owners (Owner BOT only)
+        # 3. /sync & !sync reject regular members & non-owner admins; allow Guild Owner & Owner BOT (check/guild/global)
+        non_owner_admin = MagicMock(spec=discord.Member)
+        non_owner_admin.id = 88
+        non_owner_admin.guild = guild
+        non_owner_admin.guild_permissions = discord.Permissions(administrator=True)
+
         def _make_ctx(author: discord.Member) -> MagicMock:
             ctx = MagicMock(spec=commands.Context)
             ctx.bot = self.bot
@@ -2964,12 +3006,17 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             ctx.send = AsyncMock()
             return ctx
 
-        for denied in (member_regular, guild_owner):
+        for denied in (member_regular, non_owner_admin):
             with self.assertRaises(RankDenied) as err:
                 await owner_cog.sync.callback(owner_cog, _make_ctx(denied))
             self.assertEqual(err.exception.rank, "Owner BOT")
 
-        # 4. Owner BOT syncs globally and receives a Vietnamese embed.
+        # Server Owner can run msync check & msync global cleanly
+        chk_ctx = _make_ctx(guild_owner)
+        await owner_cog.sync.callback(owner_cog, chk_ctx, "check")
+        self.assertIn("100/100", chk_ctx.send.await_args.kwargs["embed"].description)
+
+        # 4. Owner BOT & Guild Owner sync globally and receive a Vietnamese embed.
         with (
             patch.object(Moonys, "application_id", property(lambda _: 999888777)),
             patch.object(
@@ -2992,8 +3039,11 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("1363104385135153192", embed.description)
             self.assertEqual(len(self.bot.tree.get_commands()), 100)
 
-        # 5. /help displays sync under [Owner BOT] only for Owner BOT
-        self.assertNotIn("sync", await help_cog._visible_commands(guild_owner))
+        # 5. /help displays sync under [Owner BOT] for BOTH Guild Owner & Owner BOT
+        self.assertEqual(
+            (await help_cog._visible_commands(guild_owner))["sync"].badge,
+            "[Owner BOT]",
+        )
         self.assertEqual(
             (await help_cog._visible_commands(bot_owner))["sync"].badge,
             "[Owner BOT]",
@@ -4599,6 +4649,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             r_kwargs = msg1.reply.await_args.kwargs
             self.assertFalse(r_kwargs["mention_author"])
             self.assertTrue(r_kwargs["allowed_mentions"].users)
+            self.assertEqual(r_kwargs["allowed_mentions"].users, [member_regular])
             self.assertFalse(r_kwargs["allowed_mentions"].roles)
             self.assertFalse(r_kwargs["allowed_mentions"].everyone)
             self.assertIn(f"<@{member_regular.id}>", r_kwargs["content"])

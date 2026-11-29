@@ -191,7 +191,6 @@ class VoiceStay(MoonCog):
         )
 
     @hybrid(name="treoroom", aliases=["treo", "join247", "247"])
-    @app_commands.default_permissions(administrator=True)
     @is_guild_owner()
     @app_commands.describe(
         channel="Phòng thoại muốn treo bot 24/7 (bỏ trống sẽ vào phòng bạn đang đứng)",
@@ -259,7 +258,6 @@ class VoiceStay(MoonCog):
         )
 
     @hybrid(name="roiroom", aliases=["roi", "leave247"])
-    @app_commands.default_permissions(administrator=True)
     @is_guild_owner()
     async def roiroom(self, ctx: commands.Context[Any]) -> None:
         """Tắt chế độ treo phòng 24/7 và ngắt kết nối Moonys BOT khỏi phòng thoại."""

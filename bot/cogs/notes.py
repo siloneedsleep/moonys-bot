@@ -158,7 +158,7 @@ class Notes(MoonCog):
                 await user.send(
                     view=view, allowed_mentions=discord.AllowedMentions.none()
                 )
-            except discord.Forbidden:
+            except (discord.Forbidden, discord.NotFound):
                 await self.bot.db.finish_note(
                     note.user_id, note.note_id, token, "failed_dm"
                 )
