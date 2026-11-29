@@ -62,3 +62,21 @@ Each command in the table also accepts the configured prefix (default `m!` or co
 ```
 
 The suite uses temporary SQLite databases and simulated Discord API responses. Set `MOONYS_TEST_MONGO_URI` to a test replica set to run the ledger suite against MongoDB. Each test creates and drops its own uniquely named database.
+
+
+## Thông báo cập nhật và bình chọn
+
+- Owner BOT dùng `/update start` hoặc `mupdate start` để soạn thông báo với Gemini, xem trước rồi đăng tiến trình. `/update finish <tracker_id>` và `/update cancel <tracker_id>` kết thúc hoặc hủy sớm. Thanh tiến trình là ước tính theo thời gian; bot không tự sao lưu hay triển khai phần mềm.
+- Chủ server hoặc Owner BOT dùng `/vote create`, `/vote list`, `/vote end <poll_id>` và `/vote delete <poll_id>`. Thành viên có thể bỏ hoặc rút phiếu bằng nút; danh sách phiếu ẩn danh không hiển thị cho bất kỳ ai qua bot.
+- `GEMINI_UPDATE_MODEL` tùy chọn ưu tiên hơn `GEMINI_STATUS_MODEL`; mặc định dùng `gemini-3.1-pro-preview`. Cần `GEMINI_API_KEY` hợp lệ.
+- Với bình chọn ẩn danh, đặt `VOTE_ANONYMOUS_SECRET` là chuỗi ngẫu nhiên dài và giữ ổn định qua các lần chạy. Nếu để trống, bot dùng `DISCORD_TOKEN` để tạo mã HMAC; đổi token trong lúc bình chọn đang mở sẽ khiến bot không thể liên kết phiếu cũ với người bỏ phiếu.
+- Các lệnh `/fun quest`, `/fun checklist`, `/fun my`, `/fun pray` và `/fun curse` nằm trong nhóm `/fun` để dành chỗ trong giới hạn slash; các prefix cũ vẫn hoạt động.
+
+
+## Booster và cấp độ thành viên
+
+- Chủ server hoặc Owner BOT dùng `/booster setup` để chọn kênh, bật thông báo, chỉnh giao diện và quà boost. Nút gửi thử không cộng thưởng. `/boosters` hiển thị danh sách người đang boost và tiến độ của server.
+- `/rank [member]`, `/rankcard <màu #RRGGBB>` và `/levels [page]` cho phép xem và tùy chỉnh thẻ hạng. Lệnh prefix tương ứng vẫn hoạt động, gồm `mrank`, `mlvl`, `mrankcard` và `mlevels`.
+- Cấp thành viên trong `/rank` dùng XP chat/voice riêng. Cấp kinh tế hiện trong ví và tính hạn mức chuyển MoonCoin vẫn giữ nguyên theo dữ liệu hiện có.
+- Chủ server hoặc Owner BOT dùng `/levelconfig` để thiết lập XP chat/voice, hệ số booster và vai trò thưởng; `/leveladmin add|set|reset <member> [amount]` quản lý XP. Role thưởng phải nằm dưới bot và không có quyền quản trị.
+- Bật Server Members Intent trong Discord Developer Portal. Khử sự kiện boost trùng dựa trên bộ nhớ của tiến trình trong 10 giây; phần quà và XP được ghi trong một giao dịch SQLite hoặc MongoDB.

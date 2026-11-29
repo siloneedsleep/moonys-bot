@@ -23,6 +23,7 @@ from bot.database.models import (
     AutoResponderRule,
     AutoResponderStore,
     BirthdayConfig,
+    BoosterConfig,
     BotPresenceConfig,
     ConfessionConfig,
     ConfessionEntry,
@@ -38,9 +39,11 @@ from bot.database.models import (
     TempVoiceUserPreset,
     TicketConfig,
     TicketRecord,
+    UpdateProgressRecord,
     UserBirthday,
     UserEconomy,
     UserNotes,
+    VotePollRecord,
 )
 from bot.utils.i18n import normalize_lang
 
@@ -152,6 +155,70 @@ class Repository(ABC):
 
     async def delete(self, item: Record) -> None:
         await self.run(lambda tx: tx.delete(item))
+
+    @staticmethod
+    def _short_record_key(value: str) -> int | None:
+        if len(value) != 10 or any(ch not in "0123456789abcdef" for ch in value):
+            return None
+        return int(value, 16)
+
+    async def create_update_progress(self, item: UpdateProgressRecord) -> None:
+        async def create(tx: Transaction) -> None:
+            if await tx.find(UpdateProgressRecord, item.guild_id, item.id) is not None:
+                raise ValueError("duplicate tracker")
+            await tx.put(item)
+        await self.run(create)
+
+    async def get_update_progress(self, guild: int, tracker_id: str) -> UpdateProgressRecord | None:
+        key = self._short_record_key(tracker_id)
+        return await self.find(UpdateProgressRecord, guild, key) if key is not None else None
+
+    async def list_update_progress(self, guild: int) -> list[UpdateProgressRecord]:
+        return [UpdateProgressRecord(**row) for row in await self.ranked(UpdateProgressRecord, guild, None)]
+
+    async def update_update_progress(self, item: UpdateProgressRecord) -> None:
+        async def update(tx: Transaction) -> None:
+            if await tx.find(UpdateProgressRecord, item.guild_id, item.id) is None:
+                raise ValueError("unknown tracker")
+            await tx.put(item)
+        await self.run(update)
+
+    async def delete_update_progress(self, item: UpdateProgressRecord) -> None:
+        await self.delete(item)
+
+    async def create_vote_poll(self, item: VotePollRecord) -> None:
+        async def create(tx: Transaction) -> None:
+            if await tx.find(VotePollRecord, item.guild_id, item.id) is not None:
+                raise ValueError("duplicate poll")
+            await tx.put(item)
+        await self.run(create)
+
+    async def get_vote_poll(self, guild: int, poll_id: str) -> VotePollRecord | None:
+        key = self._short_record_key(poll_id)
+        return await self.find(VotePollRecord, guild, key) if key is not None else None
+
+    async def list_vote_polls(self, guild: int) -> list[VotePollRecord]:
+        polls = [VotePollRecord(**row) for row in await self.ranked(VotePollRecord, guild, None)]
+        return sorted(polls, key=lambda item: item.created_at, reverse=True)
+
+    async def update_vote_poll(self, item: VotePollRecord) -> None:
+        async def update(tx: Transaction) -> None:
+            if await tx.find(VotePollRecord, item.guild_id, item.id) is None:
+                raise ValueError("unknown poll")
+            await tx.put(item)
+        await self.run(update)
+
+    async def delete_vote_poll(self, item: VotePollRecord) -> None:
+        await self.delete(item)
+
+    async def due_vote_polls(self, cutoff: float) -> list[VotePollRecord]:
+        return [VotePollRecord(**row) for row in await self.due(VotePollRecord, int(cutoff))]
+
+    async def get_booster_config(self, guild_id: int) -> BoosterConfig:
+        return await self.get(BoosterConfig, guild_id)
+
+    async def upsert_booster_config(self, config: BoosterConfig) -> None:
+        await self.mutate(config.guild_id, (0,), lambda tx: tx.put(config))
 
     async def get_ticket_config(self, guild_id: int) -> TicketConfig:
         return await self.get(TicketConfig, guild_id)

@@ -7,6 +7,11 @@ from discord import app_commands
 from discord.ext import commands
 
 from bot.config import ALLOWED_GUILD_ID
+from bot.ui.command_errors_v2 import (
+    MEMBER_V2_COMMANDS,
+    announcement_command_error,
+    member_command_error,
+)
 from bot.utils.discord_io import Problem, failure
 
 log = logging.getLogger(__name__)
@@ -22,6 +27,14 @@ class MoonysTree(app_commands.CommandTree):
     async def on_error(
         self, interaction: discord.Interaction, error: app_commands.AppCommandError
     ) -> None:
+        command = interaction.command
+        root = command.qualified_name.split()[0] if command else ""
+        if root in MEMBER_V2_COMMANDS:
+            await member_command_error(interaction, error)
+            return
+        if root in {"update", "vote"}:
+            await announcement_command_error(interaction, error, root)
+            return
         await failure(interaction, error)
 
 

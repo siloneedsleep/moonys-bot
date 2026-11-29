@@ -8,7 +8,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from bot.database.models import BotSettings, GuildConfig
-from bot.utils.discord_io import Problem, RankDenied, attempt, respond
+from bot.utils.discord_io import Problem, RankDenied, api, attempt, respond
 from bot.utils.embed_factory import Tone
 from bot.utils.i18n import guild_lang, t
 from bot.utils.security_helpers import trusted_owner_ids
@@ -307,15 +307,27 @@ async def command_guard(ctx: commands.Context) -> bool:
         if ctx.interaction is None:
             await attempt("Xóa tin nhắn lệnh bị giới hạn", ctx.message.delete())
             options["delete_after"] = 5
-        await respond(
-            ctx,
-            t(lang, "checks.command_restricted_title"),
-            reason,
-            Tone.WARN,
-            private=True,
-            lang=lang,
-            **options,
-        )
+        from bot.ui.command_errors_v2 import MEMBER_V2_COMMANDS
+        from bot.ui.v2_factory import ComponentV2Factory, V2Palette
+
+        root = ctx.command.qualified_name.split()[0] if ctx.command else ""
+        if root in MEMBER_V2_COMMANDS:
+            view = ComponentV2Factory.build_card(title=t(lang, "checks.command_restricted_title"),
+                                                sections=[reason], accent_color=V2Palette.WARNING)
+            if ctx.interaction is not None:
+                options["ephemeral"] = True
+            options["allowed_mentions"] = discord.AllowedMentions.none()
+            await api("Thông báo giới hạn lệnh", ctx.send(view=view, **options))
+        else:
+            await respond(
+                ctx,
+                t(lang, "checks.command_restricted_title"),
+                reason,
+                Tone.WARN,
+                private=True,
+                lang=lang,
+                **options,
+            )
         raise Handled()
     return True
 

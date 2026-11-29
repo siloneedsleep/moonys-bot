@@ -56,12 +56,12 @@ class FunSocial(MoonCog):
         """Tặng một chiếc bánh mỗi ngày."""
         await self.social_reward(ctx, user, "cookie")
 
-    @hybrid("ECONOMY")
+    @hybrid("ECONOMY", with_app_command=False)
     async def pray(self, ctx: commands.Context, user: discord.Member | None = None):
         """Cầu may cho một thành viên."""
         await self.social_reward(ctx, user or ctx.author, "pray")
 
-    @hybrid("ECONOMY")
+    @hybrid("ECONOMY", with_app_command=False)
     async def curse(self, ctx: commands.Context, user: discord.Member):
         """Giảm một điểm may mắn của người chơi."""
         await self.social_reward(ctx, user, "curse")
@@ -73,11 +73,6 @@ class FunSocial(MoonCog):
     @hybrid("ECONOMY", with_app_command=False)
     async def profile(self, ctx: commands.Context, user: discord.Member | None = None):
         """Xem hồ sơ, số dư và hạn mức trong ngày."""
-        await self.show_profile(ctx, user)
-
-    @hybrid("ECONOMY", with_app_command=False)
-    async def level(self, ctx: commands.Context, user: discord.Member | None = None):
-        """Xem cấp và tiến độ EXP."""
         await self.show_profile(ctx, user)
 
 
@@ -104,7 +99,7 @@ class FunTools(commands.GroupCog, group_name="fun"):
     @app_commands.command(name="level", description="Xem cấp và tiến độ EXP.", extras={"category": "ECONOMY"})
     @app_commands.guild_only()
     async def level_slash(self, interaction: discord.Interaction, user: discord.Member | None = None) -> None:
-        await self.invoke_profile(interaction, "level", user)
+        await self.invoke_fun(interaction, "rank", member=user)
 
     @app_commands.command(name="leaderboard", description="Xem bảng xếp hạng MoonCoin và cặp đôi.", extras={"category": "ECONOMY"})
     @app_commands.guild_only()
@@ -115,6 +110,26 @@ class FunTools(commands.GroupCog, group_name="fun"):
             ctx.command = command
             if await command.can_run(ctx):
                 await ctx.invoke(command)
+
+    @app_commands.command(name="quest", description="Xem nhiệm vụ trong ngày.", extras={"category": "ECONOMY"})
+    async def quest_slash(self, interaction: discord.Interaction) -> None:
+        await self.invoke_fun(interaction, "quest")
+
+    @app_commands.command(name="checklist", description="Xem các hoạt động trong ngày.", extras={"category": "ECONOMY"})
+    async def checklist_slash(self, interaction: discord.Interaction) -> None:
+        await self.invoke_fun(interaction, "checklist")
+
+    @app_commands.command(name="my", description="Xem thứ hạng cá nhân.", extras={"category": "ECONOMY"})
+    async def my_slash(self, interaction: discord.Interaction) -> None:
+        await self.invoke_fun(interaction, "my")
+
+    @app_commands.command(name="pray", description="Cầu may cho một thành viên.", extras={"category": "ECONOMY"})
+    async def pray_slash(self, interaction: discord.Interaction, user: discord.Member | None = None) -> None:
+        await self.invoke_fun(interaction, "pray", user=user)
+
+    @app_commands.command(name="curse", description="Giảm một điểm may mắn của thành viên.", extras={"category": "ECONOMY"})
+    async def curse_slash(self, interaction: discord.Interaction, user: discord.Member) -> None:
+        await self.invoke_fun(interaction, "curse", user=user)
 
     async def invoke_fun(self, interaction: discord.Interaction, name: str, **kwargs) -> None:
         ctx = await self.bot.get_context(interaction)

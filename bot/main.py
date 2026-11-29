@@ -18,6 +18,11 @@ from bot.services.accounts import accounts
 from bot.services.dashboard_sync import dashboard_sync
 from bot.services.ledger import Ledger
 from bot.services.progression import gain
+from bot.ui.command_errors_v2 import (
+    MEMBER_V2_COMMANDS,
+    announcement_command_error,
+    member_command_error,
+)
 from bot.ui.confession_v2 import ConfessionButton
 from bot.ui.pick_role_v2 import PickRoleButton, PickRoleSelect
 from bot.ui.temp_voice_v2 import TempVoiceButton
@@ -28,6 +33,7 @@ from bot.ui.views import (
     IncidentButton,
     RulesAgreeButton,
 )
+from bot.ui.vote_v2 import VoteEndButton, VoteOptionButton, VoteVotersButton
 from bot.utils.checks import Handled, command_guard
 from bot.utils.command_tree import MoonysTree, sync_global_commands
 from bot.utils.discord_io import Problem, failure
@@ -128,6 +134,9 @@ class Moonys(commands.Bot):
             TicketOpenSelect,
             TicketButton,
             TicketRateButton,
+            VoteOptionButton,
+            VoteVotersButton,
+            VoteEndButton,
         )
         if isinstance(self.db, MongoRepository):
             self._dashboard_sync_task = asyncio.create_task(dashboard_sync(self))
@@ -178,6 +187,14 @@ class Moonys(commands.Bot):
         self, ctx: commands.Context, error: commands.CommandError
     ) -> None:
         command = getattr(ctx, "command", None)
+        if isinstance(error, Handled):
+            return
+        if command and command.qualified_name.split()[0] in MEMBER_V2_COMMANDS:
+            await member_command_error(ctx, error)
+            return
+        if command and command.qualified_name.split()[0] in {"update", "vote"}:
+            await announcement_command_error(ctx, error, command.qualified_name.split()[0])
+            return
         if command and command.qualified_name.split()[0] in {"tempvoice", "confess", "ticket"}:
             root_cmd = command.qualified_name.split()[0]
             cog_name = (

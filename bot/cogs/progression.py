@@ -46,7 +46,7 @@ class Progression(MoonCog):
         refresh(user, now)
         return user, period(now)[1], await guild_lang(self.bot, guild_of(ctx).id)
 
-    @hybrid("ECONOMY", aliases=["q"])
+    @hybrid("ECONOMY", aliases=["q"], with_app_command=False)
     async def quest(self, ctx: commands.Context):
         """Xem ba nhiệm vụ hôm nay và tiến độ nhận thưởng."""
         user, reset, lang = await self.daily_state(ctx)
@@ -58,7 +58,7 @@ class Progression(MoonCog):
             ctx, "owo.quest", "\n".join([*lines, f"🎁 120 MC + 30 EXP · <t:{reset}:R>"])
         )
 
-    @hybrid("ECONOMY", aliases=["cl"])
+    @hybrid("ECONOMY", aliases=["cl"], with_app_command=False)
     async def checklist(self, ctx: commands.Context):
         """Xem các hoạt động còn lại trong ngày."""
         user, reset, lang = await self.daily_state(ctx)
@@ -114,7 +114,7 @@ class Progression(MoonCog):
         lang = await guild_lang(self.bot, guild_of(ctx).id)
         await ComponentV2Factory.send_v2(ctx, await self.board(ctx, category, lang), allowed_mentions=discord.AllowedMentions.none())
 
-    @hybrid("ECONOMY")
+    @hybrid("ECONOMY", with_app_command=False)
     async def my(self, ctx: commands.Context):
         """Xem thứ hạng cá nhân theo từng hạng mục."""
         guild = guild_of(ctx).id

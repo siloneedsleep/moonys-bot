@@ -79,14 +79,14 @@ class LevelingMathTests(unittest.TestCase):
         self.assertTrue(png.startswith(b"\x89PNG"))
         self.assertTrue(all(call.args[0] == "en" for call in translate.call_args_list))
 
-    def test_voice_requires_two_eligible_people(self) -> None:
+    def test_voice_requires_two_humans_but_only_awards_unmuted(self) -> None:
         def member(*, muted: bool = False, bot: bool = False):
             return SimpleNamespace(bot=bot, roles=[], voice=SimpleNamespace(
                 self_mute=muted, self_deaf=False, mute=False, deaf=False))
         guild = SimpleNamespace(afk_channel=None)
         channel = SimpleNamespace(id=1, members=[member(), member(muted=True)])
         cfg = LevelingConfig(1)
-        self.assertEqual(eligible_voice_members(channel, guild, cfg), [])
+        self.assertEqual(len(eligible_voice_members(channel, guild, cfg)), 1)
         channel.members.append(member())
         self.assertEqual(len(eligible_voice_members(channel, guild, cfg)), 2)
         guild.afk_channel = channel
@@ -94,7 +94,7 @@ class LevelingMathTests(unittest.TestCase):
 
     def test_new_prefix_names(self) -> None:
         commands = {command.name: command for command in Leveling.__cog_commands__}
-        self.assertEqual(set(commands), {"rank", "rankcard", "levels", "levelconfig"})
+        self.assertEqual(set(commands), {"rank", "rankcard", "levels", "levelconfig", "leveladmin"})
         self.assertIn("ranktop", commands["levels"].aliases)
 
     def test_cooldowns_without_io(self) -> None:

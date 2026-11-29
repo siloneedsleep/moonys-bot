@@ -6,7 +6,7 @@ import logging
 import random
 import re
 import time
-from typing import Any
+from typing import Any, Literal
 
 import discord
 from discord.ext import commands, tasks
@@ -14,15 +14,20 @@ from discord.ext import commands, tasks
 from bot.config import ALLOWED_GUILD_ID
 from bot.database.models import LevelingConfig, UserLevelData
 from bot.services.leveling import (
+    calculate_level_progress,
     eligible_voice_members,
     gain_xp,
+    level_for_xp,
     multiplier,
+    rank_progress_bar,
     safe_reward_role,
-    total_for_level,
-    xp_needed_for_level,
 )
 from bot.ui.leveling_v2 import LeaderboardView, LevelConfigView
-from bot.ui.v2_factory import ComponentV2Factory, render_progress_bar
+from bot.ui.v2_factory import (
+    ComponentV2Factory,
+    V2Palette,
+    user_avatar_url,
+)
 from bot.utils.checks import MoonCog, guild_of, hybrid, is_guild_owner
 from bot.utils.discord_io import Problem
 from bot.utils.i18n import guild_lang, t
@@ -70,52 +75,65 @@ class Leveling(MoonCog):
                     await tx.put(user)
                     return None
                 user.last_message_at = now
-            levels = gain_xp(user, int(max(0, amount) * multiplier(config, member)))
+            levels = gain_xp(user, round(max(0, amount) * multiplier(config, member)))
             await tx.put(user)
             return levels
 
         result = await self.bot.db.mutate(guild.id, (member.id,), update)
         if result and result[1] > result[0]:
-            await self.grant_rewards(member, config, result[1])
+            unlocked = await self.grant_rewards(member, config, result[1])
             if config.announce_level_up:
                 channel = guild.get_channel(config.level_up_channel_id) if config.level_up_channel_id else announce_channel
                 if isinstance(channel, (discord.TextChannel, discord.Thread)):
                     try:
+                        text = discord.utils.escape_mentions(config.level_up_template).replace("{user}", member.mention).replace("{level}", str(result[1]))
+                        roles = ", ".join(role.mention for role in unlocked)
+                        details = [text, f"**Level {result[0]} → {result[1]}**"]
+                        if roles:
+                            details.append(f"🎁 Vai trò mới: {roles}")
                         await ComponentV2Factory.send_v2(channel, ComponentV2Factory.build_card(
-                            title="🎉 Lên cấp", sections=[f"{discord.utils.escape_mentions(member.display_name)} đạt cấp **{result[1]}**!"]),
-                            allowed_mentions=discord.AllowedMentions.none())
+                            title="🎉 Lên cấp", sections=details, thumbnail_url=user_avatar_url(member), accent_color=V2Palette.BRAND),
+                            allowed_mentions=discord.AllowedMentions(users=[member], roles=False, everyone=False))
                     except (discord.HTTPException, Problem):
-                        pass
+                        log.warning("Could not announce level-up for %s", member.id)
         return result
 
-    async def grant_rewards(self, member: discord.Member, config: LevelingConfig, level: int) -> None:
+    async def grant_rewards(self, member: discord.Member, config: LevelingConfig, level: int) -> list[discord.Role]:
         eligible = [(threshold, role) for threshold, role_id in config.role_rewards.items()
                     if threshold <= level and (role := member.guild.get_role(role_id)) is not None
                     and safe_reward_role(role, member.guild)]
-        if not eligible:
-            return
-        if not config.stack_role_rewards:
+        if eligible and not config.stack_role_rewards:
             eligible = [max(eligible, key=lambda item: item[0])]
         desired = {role for _, role in eligible}
         old = {role for role in member.roles if role.id in config.role_rewards.values() and safe_reward_role(role, member.guild)}
+        added = list(desired - old)
         try:
-            if desired - old:
-                await member.add_roles(*(desired - old), reason="Moonys leveling reward")
-            if not config.stack_role_rewards and old - desired:
+            if added:
+                await member.add_roles(*added, reason="Moonys leveling reward")
+            if old - desired:
                 await member.remove_roles(*(old - desired), reason="Moonys leveling reward")
         except discord.HTTPException:
-            pass
+            log.warning("Could not sync level roles for %s", member.id)
+            return []
+        return added
+
+    async def sync_current_rewards(self, member: discord.Member, config: LevelingConfig) -> None:
+        async with self._award_locks.for_key((member.guild.id, member.id)):
+            user = await self.bot.db.get(UserLevelData, member.guild.id, member.id)
+            await self.grant_rewards(member, config, level_for_xp(user.xp))
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
         if not message.guild or message.guild.id != ALLOWED_GUILD_ID or not isinstance(message.author, discord.Member) or message.author.bot:
+            return
+        if message.type not in (discord.MessageType.default, discord.MessageType.reply):
             return
         if not message.content.strip() or message.content.startswith(("/", self.bot.settings.prefix)):
             return
         if (await self.bot.get_context(message)).valid:
             return
         config = await self.bot.db.get(LevelingConfig, message.guild.id)
-        if not config.enabled or message.channel.id in config.ignored_channel_ids or getattr(message.channel, "parent_id", None) in config.ignored_channel_ids:
+        if not config.enabled or not config.chat_enabled or message.channel.id in config.ignored_channel_ids or getattr(message.channel, "parent_id", None) in config.ignored_channel_ids:
             return
         if any(role.id in config.ignored_role_ids for role in message.author.roles):
             return
@@ -134,7 +152,7 @@ class Leveling(MoonCog):
             except Exception:
                 log.exception("Could not load leveling configuration for guild %s", guild.id)
                 continue
-            if config.enabled:
+            if config.enabled and config.voice_enabled:
                 for channel in guild.voice_channels:
                     for member in eligible_voice_members(channel, guild, config):
                         try:
@@ -147,7 +165,7 @@ class Leveling(MoonCog):
     async def before_voice(self) -> None:
         await self.bot.wait_until_ready()
 
-    @hybrid("UTILITY")
+    @hybrid("UTILITY", aliases=["level", "lvl", "xp"])
     async def rank(self, ctx: commands.Context, member: discord.Member | None = None) -> None:
         """Xem cấp độ và tiến độ của thành viên."""
         guild = guild_of(ctx)
@@ -158,12 +176,11 @@ class Leveling(MoonCog):
         rows = await self.bot.db.ranked(UserLevelData, guild.id, None)
         rows.sort(key=lambda row: row.get("xp", 0), reverse=True)
         rank = next((i for i, row in enumerate(rows, 1) if row.get("id") == member.id), len(rows) + 1)
-        current = max(0, user.xp - total_for_level(user.level))
-        needed = xp_needed_for_level(user.level)
+        user.level, current, needed = calculate_level_progress(user.xp)
         lang = await guild_lang(self.bot, guild.id)
         view = ComponentV2Factory.build_card(title=t(lang, "rank.title"), sections=[
             f"**{discord.utils.escape_mentions(member.display_name)}** · #{rank} · {t(lang, 'rank.card_level', level=user.level)}",
-            f"{render_progress_bar(current, needed)} {current:,}/{needed:,} XP\n" + t(lang, "rank.card_activity", messages=f"{user.total_messages:,}", hours=f"{user.voice_minutes / 60:.1f}")])
+            f"{rank_progress_bar(current, needed)} {current:,}/{needed:,} XP\n" + t(lang, "rank.card_activity", messages=f"{user.total_messages:,}", hours=f"{user.voice_minutes / 60:.1f}")], thumbnail_url=user_avatar_url(member))
         try:
             avatar = await asyncio.wait_for(member.display_avatar.read(), 5)
         except (OSError, TimeoutError, discord.HTTPException):
@@ -171,9 +188,14 @@ class Leveling(MoonCog):
         try:
             png = await asyncio.to_thread(render_rank_card, member.display_name, avatar, rank, user.level,
                                           current, needed, user.total_messages, user.voice_minutes,
-                                          user.card_accent_hex, str(member.status), lang)
+                                          user.card_accent_hex, str(member.status), lang,
+                                          booster=getattr(member, "premium_since", None) is not None)
             files = [discord.File(io.BytesIO(png), filename="rank.png")]
-        except (ImportError, OSError, ValueError, TimeoutError, discord.HTTPException):
+            container = view.children[0]
+            if isinstance(container, discord.ui.Container):
+                container.add_item(discord.ui.MediaGallery(discord.MediaGalleryItem(media="attachment://rank.png")))
+        except Exception:
+            log.exception("Could not render rank card for %s; using V2 fallback", member.id)
             files = []
         await ComponentV2Factory.send_v2(ctx, view, files=files, allowed_mentions=discord.AllowedMentions.none())
 
@@ -191,13 +213,36 @@ class Leveling(MoonCog):
         await self.bot.db.mutate(guild.id, (ctx.author.id,), update)
         await ComponentV2Factory.send_v2(ctx, ComponentV2Factory.build_card(title="🎨 Đã đổi màu", sections=[color_hex.upper()]))
 
-    @hybrid("UTILITY", aliases=["ranktop"])
-    async def levels(self, ctx: commands.Context) -> None:
+    @hybrid("UTILITY", aliases=["ranktop", "xptop"])
+    async def levels(self, ctx: commands.Context, page: int = 1) -> None:
         """Xem bảng xếp hạng cấp độ của server."""
         guild = guild_of(ctx)
         rows = await self.bot.db.ranked(UserLevelData, guild.id, None)
         rows.sort(key=lambda row: row.get("xp", 0), reverse=True)
-        await ComponentV2Factory.send_v2(ctx, LeaderboardView(ctx.author.id, guild, rows))
+        await ComponentV2Factory.send_v2(ctx, LeaderboardView(ctx.author.id, guild, rows, page))
+
+    @hybrid("UTILITY")
+    @is_guild_owner()
+    async def leveladmin(self, ctx: commands.Context, action: Literal["add", "set", "reset"], member: discord.Member, amount: int | None = None) -> None:
+        """Thêm, đặt hoặc đặt lại XP thành viên."""
+        if action != "reset" and (amount is None or not 0 <= amount <= 1_000_000_000_000):
+            await ComponentV2Factory.send_v2(ctx, ComponentV2Factory.build_card(title="XP không hợp lệ", sections=["Nhập số XP từ 0 đến 1.000.000.000.000."]), private=True)
+            return
+        guild = guild_of(ctx)
+        async with self._award_locks.for_key((guild.id, member.id)):
+            async def change(tx: Any) -> tuple[int, int, int]:
+                user = await tx.get(UserLevelData, guild.id, member.id)
+                before = level_for_xp(user.xp)
+                user.xp = 0 if action == "reset" else (user.xp + (amount or 0) if action == "add" else (amount or 0))
+                user.level = level_for_xp(user.xp)
+                await tx.put(user)
+                return before, user.level, user.xp
+            before, after, xp = await self.bot.db.mutate(guild.id, (member.id,), change)
+            config = await self.bot.db.get(LevelingConfig, guild.id)
+            await self.grant_rewards(member, config, after)
+        await ComponentV2Factory.send_v2(ctx, ComponentV2Factory.build_card(title="✅ Đã cập nhật XP", sections=[
+            f"{discord.utils.escape_mentions(member.display_name)} · Level {before} → {after} · **{xp:,} XP**"]),
+            allowed_mentions=discord.AllowedMentions.none())
 
     @hybrid("UTILITY")
     @is_guild_owner()

@@ -496,3 +496,10 @@ class ComponentV2Factory:
         if interaction.response.is_done():
             return await api(action, interaction.edit_original_response(**kwargs))
         return await api(action, interaction.response.edit_message(**kwargs))
+
+
+async def private_notice(interaction: discord.Interaction, text: str, *, danger: bool = False) -> None:
+    view = ComponentV2Factory.build_card(title="🌙 Moonys", sections=[text],
+        accent_color=V2Palette.DANGER if danger else V2Palette.BRAND)
+    sender = interaction.followup.send if interaction.response.is_done() else interaction.response.send_message
+    await sender(view=view, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())

@@ -170,7 +170,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_command_inventory_and_setup_payloads(self) -> None:
-        self.assertEqual(len(self.bot.cogs), 33)
+        self.assertEqual(len(self.bot.cogs), 36)
         self.assertEqual(len(self.bot.tree.get_commands()), 100)
         self.assertIsNone(self.bot.help_command)
         self.assertIn("bot.cogs.ticket", self.bot.extensions)
@@ -334,6 +334,27 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         await self.bot.db.configure(guild.id, economy=False)
         with self.assertRaises(Handled):
             await command_guard(ctx)
+
+    async def test_leveling_restrictions_use_v2(self) -> None:
+        guild, channel = self.guild, self.guild.get_channel(201)
+        member = MagicMock(spec=discord.Member, id=44221)
+        member.guild = guild
+        member.guild_permissions = discord.Permissions.none()
+        ctx = MagicMock(spec=commands.Context)
+        ctx.guild, ctx.author, ctx.bot, ctx.channel = guild, member, self.bot, channel
+        ctx.command, ctx.message, ctx.send = self.bot.get_command("rank"), AsyncMock(), AsyncMock()
+        await self.bot.db.configure(guild.id, mode="WHITELIST", channels=[])
+        for slash in (False, True):
+            ctx.interaction = MagicMock() if slash else None
+            with self.assertRaises(Handled):
+                await command_guard(ctx)
+            kwargs = ctx.send.await_args.kwargs
+            self.assertIsInstance(kwargs["view"], discord.ui.LayoutView)
+            self.assertNotIn("embed", kwargs)
+            if slash:
+                self.assertTrue(kwargs["ephemeral"])
+            else:
+                self.assertEqual(kwargs["delete_after"], 5)
 
     async def test_forwarded_scam_detection(self) -> None:
         outer, forwarded = block(""), block("MRBEAST")

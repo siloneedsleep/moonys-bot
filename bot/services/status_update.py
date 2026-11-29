@@ -99,10 +99,17 @@ async def generate_status(key: str | None, model: str, notes: str, instruction: 
         "(top, after_intro hoặc bottom). Có thể đặt {{NOTIFY_ROLE}} trong body. "
         f"Ghi chú:\n{notes[:6000]}\nChỉ dẫn bổ sung:\n{instruction[:500]}"
     )
+    return parse_announcement(await generate_status_text(key, model, prompt))
+
+
+async def generate_status_text(key: str | None, model: str, prompt: str) -> str:
+    """Shared non-blocking Gemini request for structured announcement drafts."""
+    if not key:
+        raise GeminiError("ask.missing")
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{quote(model, safe='-._')}:generateContent"
     try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=35)) as session, session.post(url, headers={"x-goog-api-key": key}, json={
-                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session, session.post(url, headers={"x-goog-api-key": key}, json={
+                "contents": [{"role": "user", "parts": [{"text": prompt[:8000]}]}],
                 "generationConfig": {"responseMimeType": "application/json", "maxOutputTokens": 8192},
             }) as response:
                 if response.status == 429:
@@ -118,7 +125,7 @@ async def generate_status(key: str | None, model: str, notes: str, instruction: 
         raw = "".join(p.get("text", "") for p in parts if not p.get("thought"))
         if not raw.strip():
             raise GeminiError("ask.empty_response")
-        return parse_announcement(raw)
+        return raw
     except TimeoutError as exc:
         raise GeminiError("ask.timeout") from exc
     except (aiohttp.ClientError, ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:

@@ -229,6 +229,22 @@ class Record:
 
 
 @dataclass(slots=True)
+class BoosterConfig(Record):
+    bucket: ClassVar[str] = "booster_config"
+    enabled: bool = False
+    channel_id: int | None = None
+    title: str = "💖 CẢM ƠN BOOSTER ĐÃ TIẾP SỨC CHO {server}!"
+    description: str = "Cảm ơn {user} đã đồng hành và tiếp sức cho **{server}**! 💖"
+    accent_color: int = 0xF47FFF
+    banner_url: str | None = None
+    thumbnail_mode: str = "member"
+    reward_mooncoin: int = 0
+    reward_xp: int = 0
+    ping_booster: bool = True
+    dm_thank_you: bool = False
+
+
+@dataclass(slots=True)
 class LevelingConfig(Record):
     bucket: ClassVar[str] = "leveling_config"
     enabled: bool = True
@@ -236,6 +252,10 @@ class LevelingConfig(Record):
     xp_per_message_max: int = 25
     message_cooldown_seconds: int = 60
     voice_xp_per_minute: int = 10
+    chat_enabled: bool = True
+    voice_enabled: bool = True
+    booster_xp_multiplier: float = 1.5
+    level_up_template: str = "🎉 Chúc mừng {user} đã thăng lên **Level {level}**!"
     level_up_channel_id: int | None = None
     announce_level_up: bool = True
     ignored_channel_ids: list[int] = field(default_factory=list)
@@ -1084,3 +1104,62 @@ class ActionCounts(Record):
     bucket: ClassVar[str] = "action_counts"
     counts: dict[str, int] = field(default_factory=dict)
     ready: int = 0
+
+
+@dataclass(slots=True)
+class UpdateProgressRecord(Record):
+    """A restart-safe update announcement and its scheduled completion."""
+
+    bucket: ClassVar[str] = "update_progress"
+    channel_id: int = 0
+    message_id: int = 0
+    creator_id: int = 0
+    release_name: str = ""
+    body_markdown: str = ""
+    banner_url: str | None = None
+    notify_role_id: int | None = None
+    started_at: float = 0
+    end_at: float = 0
+    status: str = "running"
+    render_pending: bool = False
+    stopped_at: float | None = None
+
+    @property
+    def tracker_id(self) -> str:
+        return f"{self.id:010x}"
+
+    @property
+    def rank(self) -> int:
+        return max(1, int(self.end_at)) if self.status == "running" or self.render_pending else 0
+
+
+@dataclass(slots=True)
+class VotePollRecord(Record):
+    """Votes retain voter IDs privately to enforce one ballot per member."""
+
+    bucket: ClassVar[str] = "vote_poll"
+    channel_id: int = 0
+    message_id: int = 0
+    creator_id: int = 0
+    question: str = ""
+    description: str = ""
+    options: list[dict[str, str]] = field(default_factory=list)
+    votes: dict[str, list[int]] = field(default_factory=dict)
+    multiple: bool = False
+    anonymous: bool = False
+    banner_url: str | None = None
+    created_at: float = 0
+    end_at: float | None = None
+    closed: bool = False
+    render_pending: bool = False
+    revision: int = 0
+
+    @property
+    def poll_id(self) -> str:
+        return f"{self.id:010x}"
+
+    @property
+    def rank(self) -> int:
+        if self.render_pending:
+            return 1
+        return max(1, int(self.end_at)) if not self.closed and self.end_at is not None else 0

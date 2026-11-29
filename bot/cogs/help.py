@@ -157,7 +157,7 @@ CORE_CATEGORIES: tuple[CategorySpec, ...] = (
         key="utility",
         label_key="help.cat.utility.label",
         desc_key="help.cat.utility.desc",
-        cogs=("Utility", "Birthday", "EmojiStealer", "Ask", "Notes", "TempVoice", "Confession", "Ticket", "Leveling"),
+        cogs=("Utility", "Birthday", "EmojiStealer", "Ask", "Notes", "TempVoice", "Confession", "Ticket", "Leveling", "Booster", "Vote"),
         tone=Tone.BRAND,
     ),
     CategorySpec(
@@ -173,6 +173,7 @@ CORE_CATEGORIES: tuple[CategorySpec, ...] = (
             "AutoResponder",
             "PickRole",
             "StatusUpdate",
+            "UpdateTracker",
             "AuditLogs",
         ),
         tone=Tone.WARN,
@@ -370,7 +371,7 @@ def discover_commands(bot: Moonys) -> dict[str, CommandInfo]:
             for sub in cmd.commands:
                 if isinstance(sub, app_commands.Command):
                     candidate = prefix_map.get(sub.name)
-                    if candidate is not None and (getattr(candidate, "app_command", None) is sub or (sub.name in {"leaderboard", "profile", "level", "ship", "owoify", "8b", "rename", "zoo", "moondex", "weapon", "sacrifice", "sell", "equip", "dismantle", "team", "autohunt", "boss"} and getattr(candidate, "app_command", None) is None)):
+                    if candidate is not None and (getattr(candidate, "app_command", None) is sub or (sub.name in {"leaderboard", "profile", "level", "ship", "owoify", "8b", "rename", "zoo", "moondex", "weapon", "sacrifice", "sell", "equip", "dismantle", "team", "autohunt", "boss", "quest", "checklist", "my", "pray", "curse"} and getattr(candidate, "app_command", None) is None)):
                         app_map[sub.name] = sub
                     else:
                         app_map[sub.qualified_name] = sub

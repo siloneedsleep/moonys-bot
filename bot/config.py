@@ -23,6 +23,8 @@ class Settings:
     gemini_api_key: str | None = field(default=None, repr=False)
     gemini_model: str = DEFAULT_GEMINI_MODEL
     gemini_status_model: str = "gemini-3.1-pro-preview"
+    gemini_update_model: str | None = None
+    vote_anonymous_secret: str | None = field(default=None, repr=False)
 
     @property
     def dev_guild_id(self) -> int | None:
@@ -61,4 +63,6 @@ class Settings:
             os.getenv("GEMINI_API_KEY", "").strip() or None,
             os.getenv("GEMINI_MODEL", "").strip() or DEFAULT_GEMINI_MODEL,
             os.getenv("GEMINI_STATUS_MODEL", "").strip() or "gemini-3.1-pro-preview",
+            os.getenv("GEMINI_UPDATE_MODEL", "").strip() or None,
+            os.getenv("VOTE_ANONYMOUS_SECRET", "").strip() or None,
         )
