@@ -14,8 +14,8 @@ function parseField(field: Field, raw: unknown): unknown {
     if (typeof raw !== "boolean") throw new Error(`${field.label}: giá trị không hợp lệ`);
     return raw;
   }
-  if (field.kind === "integer") {
-    if (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw < (field.min ?? 0) || raw > (field.max ?? Number.MAX_SAFE_INTEGER)) throw new Error(`${field.label}: số ngoài giới hạn`);
+  if (field.kind === "integer" || field.kind === "decimal") {
+    if (typeof raw !== "number" || !Number.isFinite(raw) || (field.kind === "integer" && !Number.isSafeInteger(raw)) || raw < (field.min ?? 0) || raw > (field.max ?? Number.MAX_SAFE_INTEGER)) throw new Error(`${field.label}: số ngoài giới hạn`);
     return raw;
   }
   if (typeof raw !== "string") throw new Error(`${field.label}: dữ liệu không hợp lệ`);
@@ -30,6 +30,10 @@ function parseField(field: Field, raw: unknown): unknown {
     const parts = value ? value.split(/[\n,]+/).map(word => word.trim()).filter(Boolean) : [];
     if (parts.length > (field.max ?? 100) || parts.some(word => word.length > 100)) throw new Error(`${field.label}: tối đa 100 từ, mỗi từ 100 ký tự`);
     return [...new Set(parts)];
+  }
+  if (field.kind === "color") {
+    if (!/^#[0-9a-f]{6}$/i.test(value)) throw new Error(`${field.label}: dùng dạng #RRGGBB`);
+    return Number.parseInt(value.slice(1), 16);
   }
   if (field.kind === "enum") {
     if (!field.options?.includes(value)) throw new Error(`${field.label}: lựa chọn không hợp lệ`);
@@ -58,3 +62,13 @@ export function parseConfigChanges(group: string, values: Record<string, unknown
 }
 
 export function isLong(value: unknown): value is Long { return Long.isLong(value); }
+
+export class InvalidLevelingConfig extends Error {}
+
+export function validateLevelingBounds(current: Record<string, unknown>, changes: Record<string, unknown>): void {
+  const minimum = changes.xp_per_message_min ?? current.xp_per_message_min ?? 15;
+  const maximum = changes.xp_per_message_max ?? current.xp_per_message_max ?? 25;
+  if (typeof minimum !== "number" || typeof maximum !== "number" || minimum > maximum) {
+    throw new InvalidLevelingConfig("XP chat tối thiểu không được lớn hơn tối đa.");
+  }
+}

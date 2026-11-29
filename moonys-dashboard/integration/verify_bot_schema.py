@@ -6,7 +6,13 @@ import os
 from motor.motor_asyncio import AsyncIOMotorClient
 
 from bot.database.adapter import MongoRepository
-from bot.database.models import AutoResponderStore, GuildConfig, UserEconomy
+from bot.database.models import (
+    AutoResponderStore,
+    BoosterConfig,
+    GuildConfig,
+    LevelingConfig,
+    UserEconomy,
+)
 
 
 async def main() -> None:
@@ -19,6 +25,12 @@ async def main() -> None:
         assert config.greeter.welcome_1_title == "Chào cũ"
         wallet = await repo.get(UserEconomy, guild, user)
         assert (wallet.balance, wallet.wallet, wallet.bank) == (1200, 1200, 200)
+        booster = await repo.get(BoosterConfig, guild)
+        assert booster.enabled and booster.channel_id == user
+        assert booster.accent_color == 0xF47FFF and booster.reward_xp == 125
+        leveling = await repo.get(LevelingConfig, guild)
+        assert 30 <= leveling.xp_per_message_min <= leveling.xp_per_message_max <= 50
+        assert leveling.booster_xp_multiplier == 1.5
         rules = await repo.get(AutoResponderStore, guild)
         assert len(rules.rules) == 1 and not rules.rules[0].enabled
         wallet.bank += 1

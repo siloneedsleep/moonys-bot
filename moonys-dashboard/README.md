@@ -21,6 +21,12 @@ Thay đổi cấu hình và số dư chạy trong MongoDB transaction cùng bả
 
 Các thiết lập có hiệu ứng trên quyền Discord, như bật/tắt cổng xác minh, vẫn thực hiện bằng lệnh Discord `/start` hoặc `/security-whitelist`. Bot không gửi nhật ký server đến kênh mà `@everyone` có thể xem. Dữ liệu hôn nhân hiện tại không lưu cấp nhẫn, nên dashboard không hiển thị giá trị suy đoán.
 
+## Moonys Pulse
+
+Trang tổng quan có Moonys Pulse: trạng thái booster và cấp độ, các bản cập nhật đang chạy, cùng số người tham gia bình chọn đang mở. Nhấn **Làm mới** để lấy ảnh chụp dữ liệu mới; tiến trình cập nhật là ước tính theo thời gian, không phải đo tiến độ triển khai. Dashboard chỉ trả về tổng số người tham gia, không trả danh tính hay nội dung phiếu bầu.
+
+Từ Pulse, chọn **Cấu hình** để đến đúng bảng Booster hoặc Cấp độ. Chủ server/owner dashboard có thể chỉnh các mục này; staff chỉ xem. Thay đổi được kiểm tra và ghi cùng nhật ký trong transaction MongoDB. XP chat tối thiểu không thể lớn hơn tối đa, kể cả khi hai yêu cầu sửa cùng lúc. Thiết lập và cấp vai trò thưởng tiếp tục dùng `/levelconfig` trong Discord để bot kiểm tra thứ bậc và quyền vai trò.
+
 ## Kiểm tra
 
 ```powershell

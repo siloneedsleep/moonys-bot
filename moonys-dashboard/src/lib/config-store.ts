@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { type Document, type Long } from "mongodb";
 import { groups } from "./config-fields";
+import { validateLevelingBounds } from "./config-validation";
 import { mongoClient, moonysDb } from "./mongodb";
 import { snowflakeToLong } from "./snowflake";
 
@@ -29,6 +30,10 @@ export async function updateConfig(guild: string, group: string, changes: Record
   try {
     await session.withTransaction(async () => {
       if (!await records.findOne({ _id: recordId("config", guild) }, { session, projection: { _id: 1 } })) throw new Error("Server không tồn tại");
+      if (group === "leveling") {
+        const current = await records.findOne({ _id: recordId(bucket, guild) }, { session, projection: { body: 1 } });
+        validateLevelingBounds(current?.body ?? {}, changes);
+      }
       const updates = Object.fromEntries(Object.entries(changes).map(([key, value]) => [`body.${key}`, value]));
       await records.updateOne({ _id: recordId(bucket, guild) }, {
         $set: updates,

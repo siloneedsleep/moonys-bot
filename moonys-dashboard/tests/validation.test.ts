@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { Long } from "mongodb";
 import config from "../next.config";
 import { validateRegex } from "../src/lib/autoresponder";
-import { parseConfigChanges } from "../src/lib/config-validation";
+import { InvalidLevelingConfig, parseConfigChanges, validateLevelingBounds } from "../src/lib/config-validation";
 import { adjustAmount, asInteger } from "../src/lib/economy";
 
 test("configuration accepts only allowed fields and preserves large Discord IDs", () => {
@@ -36,4 +36,23 @@ test("deployment paths and JSON configuration are valid", () => {
   assert.equal(config.basePath, "/moonys");
   assert.equal(JSON.parse(readFileSync("vercel.json", "utf8")).framework, "nextjs");
   assert.equal(JSON.parse(readFileSync("vercel-root-rewrite.example.json", "utf8")).rewrites[0].source, "/moonys/:path*");
+});
+
+
+test("booster and leveling edits are bounded and preserve the bot schema", () => {
+  const booster = parseConfigChanges("booster", { enabled: true, channel_id: "1516046884609720350", accent_color: "#F47fFf", reward_xp: 120 });
+  assert.equal(booster.enabled, true);
+  assert.equal(booster.accent_color, 0xf47fff);
+  assert.equal(String(booster.channel_id), "1516046884609720350");
+  assert.throws(() => parseConfigChanges("booster", { accent_color: "#abc" }));
+  assert.throws(() => parseConfigChanges("booster", { reward_xp: -1 }));
+  assert.throws(() => parseConfigChanges("booster", { enabled: "true" }));
+  assert.throws(() => parseConfigChanges("booster", { "channel_id.$set": "1" }));
+  assert.deepEqual(parseConfigChanges("leveling", { booster_xp_multiplier: 1.75, xp_per_message_min: 10 }), { booster_xp_multiplier: 1.75, xp_per_message_min: 10 });
+  assert.throws(() => parseConfigChanges("leveling", { booster_xp_multiplier: Number.NaN }));
+  assert.throws(() => parseConfigChanges("leveling", { booster_xp_multiplier: 11 }));
+  assert.throws(() => parseConfigChanges("leveling", { role_rewards: { 1: "123" } }));
+  validateLevelingBounds({}, { xp_per_message_min: 30, xp_per_message_max: 35 });
+  assert.throws(() => validateLevelingBounds({ xp_per_message_max: 25 }, { xp_per_message_min: 30 }), InvalidLevelingConfig);
+  assert.throws(() => validateLevelingBounds({ xp_per_message_min: 30 }, { xp_per_message_max: 29 }), InvalidLevelingConfig);
 });

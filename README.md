@@ -80,3 +80,7 @@ The suite uses temporary SQLite databases and simulated Discord API responses. S
 - Cấp thành viên trong `/rank` dùng XP chat/voice riêng. Cấp kinh tế hiện trong ví và tính hạn mức chuyển MoonCoin vẫn giữ nguyên theo dữ liệu hiện có.
 - Chủ server hoặc Owner BOT dùng `/levelconfig` để thiết lập XP chat/voice, hệ số booster và vai trò thưởng; `/leveladmin add|set|reset <member> [amount]` quản lý XP. Role thưởng phải nằm dưới bot và không có quyền quản trị.
 - Bật Server Members Intent trong Discord Developer Portal. Khử sự kiện boost trùng dựa trên bộ nhớ của tiến trình trong 10 giây; phần quà và XP được ghi trong một giao dịch SQLite hoặc MongoDB.
+
+## Moonys Pulse trên dashboard
+
+Dashboard có bảng Pulse theo dõi cập nhật đang chạy, tổng người tham gia bình chọn, trạng thái booster và cấp độ. Cấu hình booster/cấp độ chỉ owner dashboard được thay đổi; dùng `/levelconfig` trong Discord để quản lý vai trò thưởng. Xem [hướng dẫn dashboard](moonys-dashboard/README.md) để biết cách chạy và kiểm thử.

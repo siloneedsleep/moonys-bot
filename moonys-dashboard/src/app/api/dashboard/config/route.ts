@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { configRequest, parseConfigChanges } from "../../../../lib/config-validation";
+import { configRequest, InvalidLevelingConfig, parseConfigChanges } from "../../../../lib/config-validation";
 import { existingGuild, readConfig, updateConfig } from "../../../../lib/config-store";
 import { groups, getPath } from "../../../../lib/config-fields";
 import { checkOrigin, failure, isResponse, limitedJson, requireSession } from "../../../../lib/http";
@@ -30,10 +30,13 @@ export async function PATCH(request: NextRequest) {
       body = configRequest.parse(await limitedJson(request));
       changes = parseConfigChanges(body.group, body.values);
     } catch (error) { return failure(error); }
-    if (user.role !== "owner" && (body.group === "security" || Object.hasOwn(changes, "greeter.auto_role_ids") || Object.hasOwn(changes, "banned_user_ids"))) {
+    if (user.role !== "owner" && (["security", "booster", "leveling"].includes(body.group) || Object.hasOwn(changes, "greeter.auto_role_ids") || Object.hasOwn(changes, "banned_user_ids"))) {
       return NextResponse.json({ error: "Chỉ owner được thay đổi các mục này." }, { status: 403 });
     }
     await updateConfig(body.guildId, body.group, changes, user.username);
     return NextResponse.json({ ok: true });
-  } catch { return NextResponse.json({ error: "Không thể lưu cấu hình. Hãy kiểm tra kết nối và thử lại." }, { status: 503 }); }
+  } catch (error) {
+    if (error instanceof InvalidLevelingConfig) return failure(error);
+    return NextResponse.json({ error: "Không thể lưu cấu hình. Hãy kiểm tra kết nối và thử lại." }, { status: 503 });
+  }
 }
