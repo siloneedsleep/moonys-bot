@@ -44,7 +44,7 @@ class AuditLogs(MoonCog):
         if source and source.id == channel_id:
             return
         channel = guild.get_channel(channel_id)
-        if not isinstance(channel, discord.TextChannel):
+        if not isinstance(channel, discord.TextChannel) or channel.permissions_for(guild.default_role).view_channel:
             return
         now = time.monotonic()
         recent = self.recent[guild.id]

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import pkgutil
 from typing import Any, TypeVar, cast
@@ -12,8 +13,9 @@ from discord.ext import commands
 import bot.cogs
 from bot.cogs.verify_start import VerifyGateButton
 from bot.config import ALLOWED_GUILD_ID, Settings
-from bot.database.adapter import Repository, open_repository
+from bot.database.adapter import MongoRepository, Repository, open_repository
 from bot.services.accounts import accounts
+from bot.services.dashboard_sync import dashboard_sync
 from bot.services.ledger import Ledger
 from bot.services.progression import gain
 from bot.ui.confession_v2 import ConfessionButton
@@ -86,6 +88,7 @@ class Moonys(commands.Bot):
         self.locks = Locks()
         self._owns_repository = db is None
         self._target_guild_synced = False
+        self._dashboard_sync_task: asyncio.Task[None] | None = None
         if db is not None:
             self.db = db
         self.add_check(command_guard)
@@ -126,6 +129,8 @@ class Moonys(commands.Bot):
             TicketButton,
             TicketRateButton,
         )
+        if isinstance(self.db, MongoRepository):
+            self._dashboard_sync_task = asyncio.create_task(dashboard_sync(self))
         await self._try_sync_target_guild()
 
     async def on_ready(self) -> None:
@@ -192,6 +197,11 @@ class Moonys(commands.Bot):
             await failure(ctx, error)
 
     async def close(self) -> None:
+        if self._dashboard_sync_task is not None:
+            self._dashboard_sync_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._dashboard_sync_task
+            self._dashboard_sync_task = None
         try:
             await super().close()
         finally:

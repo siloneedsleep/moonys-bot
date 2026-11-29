@@ -4,6 +4,7 @@ import logging
 import secrets
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 import discord
@@ -42,6 +43,13 @@ if TYPE_CHECKING:
     from bot.main import Moonys
 
 log = logging.getLogger(__name__)
+
+
+async def owner_safe_config(bot: Moonys, guild: discord.Guild, member: discord.Member, cfg: ConfessionConfig) -> ConfessionConfig:
+    """Keep owner protection even when the ban list changes outside Discord."""
+    if member.id in cfg.banned_user_ids and await is_owner_equivalent(bot, guild, member):
+        return replace(cfg, banned_user_ids=[uid for uid in cfg.banned_user_ids if uid != member.id])
+    return cfg
 
 
 def confession_group(callback: Callable[..., Any]) -> commands.HybridGroup:
@@ -213,6 +221,7 @@ class Confession(MoonCog):
         result = "Không thể gửi nội dung. Vui lòng thử lại."
         async with self.bot.locks.for_key(("confession-user", guild.id, member.id)):
             cfg = await self.bot.db.get_confession_config(guild.id)
+            cfg = await owner_safe_config(self.bot, guild, member, cfg)
             valid, error = validate_confession_submission(text, image_url, cfg, member, min_length=2 if entry_id else 10, max_length=1000 if entry_id else 2000)
             now = time.monotonic()
             key = guild.id, member.id
@@ -403,6 +412,7 @@ class Confession(MoonCog):
     async def submit_reply(self, guild: discord.Guild, member: discord.Member, cfg: ConfessionConfig, entry_id: str, text: str) -> None:
         async with self.bot.locks.for_key(("confession-entry", guild.id, entry_id)):
             cfg = await self.bot.db.get_confession_config(guild.id)
+            cfg = await owner_safe_config(self.bot, guild, member, cfg)
             entry = await self.bot.db.get_confession_by_id(guild.id, entry_id)
             valid, reason = validate_confession_submission(text, None, cfg, member, min_length=2, max_length=1000)
             if not valid:

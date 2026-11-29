@@ -1,0 +1,8 @@
+{
+  "rewrites": [
+    {
+      "source": "/moonys/:path*",
+      "destination": "https://YOUR-DASHBOARD.vercel.app/moonys/:path*"
+    }
+  ]
+}
