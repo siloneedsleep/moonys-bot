@@ -550,6 +550,10 @@ class ConfessionReply(Record):
         return f"{self.id:010x}"
 
 
+DEFAULT_BOT_LOCK_REASON = "Hệ thống đang bảo trì & nâng cấp tính năng mới"
+DEFAULT_BOT_LOCK_NOTICE_CHANNEL_ID = 1576602259356262440
+
+
 @dataclass(slots=True)
 class GuildConfig(Record):
     bucket: ClassVar[str] = "config"
@@ -600,6 +604,9 @@ class GuildConfig(Record):
     verify_exempt_channel_ids: list[int] = field(default_factory=list)
     verify_mode: str = "button"
     verify_lock_new_channels: bool = True
+    bot_commands_locked: bool = False
+    bot_lock_reason: str = DEFAULT_BOT_LOCK_REASON
+    bot_lock_notice_channel_id: int = DEFAULT_BOT_LOCK_NOTICE_CHANNEL_ID
 
     def __post_init__(self) -> None:
         self.language = normalize_lang(self.language)
@@ -678,6 +685,20 @@ class GuildConfig(Record):
         mode = str(self.verify_mode or "button").strip().lower()
         self.verify_mode = "captcha" if mode == "captcha" else "button"
         self.verify_lock_new_channels = bool(self.verify_lock_new_channels)
+        self.bot_commands_locked = bool(self.bot_commands_locked)
+        self.bot_lock_reason = (
+            str(self.bot_lock_reason or DEFAULT_BOT_LOCK_REASON).strip()[:500]
+            or DEFAULT_BOT_LOCK_REASON
+        )
+        try:
+            notice_cid = int(
+                self.bot_lock_notice_channel_id or DEFAULT_BOT_LOCK_NOTICE_CHANNEL_ID
+            )
+        except (TypeError, ValueError):
+            notice_cid = DEFAULT_BOT_LOCK_NOTICE_CHANNEL_ID
+        self.bot_lock_notice_channel_id = (
+            notice_cid if notice_cid > 0 else DEFAULT_BOT_LOCK_NOTICE_CHANNEL_ID
+        )
 
     @property
     def security_log_channel_id(self) -> int:

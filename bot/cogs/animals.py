@@ -146,7 +146,7 @@ class Animals(MoonCog):
         )
         await card(ctx, "Zoo", "\n".join([summary, *lines]))
 
-    @hybrid("ECONOMY", with_app_command=False)
+    @hybrid("ECONOMY", name="zoolock", aliases=["petlock", "lockpet"], with_app_command=False)
     async def lock(self, ctx: commands.Context, animal: str) -> None:
         """Khóa thú để không bị bán (/sell) hoặc hiến tế (/sacrifice)."""
         def do_lock(
@@ -159,7 +159,7 @@ class Animals(MoonCog):
 
         await card(ctx, "Zoo", await self.change(ctx, do_lock))
 
-    @hybrid("ECONOMY", with_app_command=False)
+    @hybrid("ECONOMY", name="zoounlock", aliases=["petunlock", "unlockpet"], with_app_command=False)
     async def unlock(self, ctx: commands.Context, animal: str) -> None:
         """Mở khóa thú để cho phép bán (/sell) hoặc hiến tế (/sacrifice)."""
         def do_unlock(
@@ -274,7 +274,7 @@ class Animals(MoonCog):
         """Mở hộp thú (Lootbox)."""
         await self.open_boxes(ctx, amount, False)
 
-    @hybrid("ECONOMY")
+    @hybrid("ECONOMY", with_app_command=False)
     async def crate(self, ctx: commands.Context, amount: str = "1") -> None:
         """Mở hộp vũ khí (Weapon Crate)."""
         await self.open_boxes(ctx, amount, True)

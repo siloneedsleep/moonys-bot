@@ -185,7 +185,7 @@ class Progression(MoonCog):
             lang=lang,
         )
 
-    @hybrid("ECONOMY")
+    @hybrid("ECONOMY", with_app_command=False)
     async def top(
         self,
         ctx: commands.Context,

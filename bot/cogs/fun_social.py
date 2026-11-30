@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import io
+import logging
 import re
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -9,16 +12,32 @@ from discord import app_commands
 from discord.ext import commands
 
 from bot.database.adapter import Transaction
-from bot.database.models import DailyQuestProgress, UserEconomy
+from bot.database.models import (
+    CoupleData,
+    DailyQuestProgress,
+    UserEconomy,
+    UserLevelData,
+    UserZooData,
+)
 from bot.economy.config import ECON, vn_day_bounds
 from bot.economy.engine import record_daily_action
 from bot.services.accounts import card
+from bot.services.leveling import calculate_level_progress
+from bot.ui.v2_factory import ComponentV2Factory, V2Palette, user_avatar_url
 from bot.utils.checks import MoonCog, command_guard, guild_of, hybrid
 from bot.utils.discord_io import Problem
+from bot.utils.graphics_engine import (
+    attach_gallery_to_v2,
+    read_user_avatar,
+    render_profile_card,
+)
 from bot.utils.i18n import guild_lang, t
+from bot.utils.security_helpers import trusted_owner_ids
 
 if TYPE_CHECKING:
     from bot.main import Moonys
+
+log = logging.getLogger(__name__)
 
 
 class FunSocial(MoonCog):
@@ -96,17 +115,153 @@ class FunSocial(MoonCog):
         await self.social_reward(ctx, user, "curse")
 
     async def show_profile(
-        self, ctx: commands.Context[Any], user: discord.Member | None
+        self, ctx: commands.Context[Any], member: discord.Member | None
     ) -> None:
-        economy: Any = self.bot.get_cog("Economy")
-        await economy.bal.callback(economy, ctx, user)
+        guild = guild_of(ctx)
+        target = member or guild.get_member(ctx.author.id) or member_target(ctx)
+        lang = await guild_lang(self.bot, guild.id)
 
-    @hybrid("ECONOMY", with_app_command=False)
+        wallet = await self.bot.db.get(UserEconomy, guild.id, target.id)
+        level_data = await self.bot.db.get(UserLevelData, guild.id, target.id)
+        zoo_data = await self.bot.db.get(UserZooData, guild.id, target.id)
+        rows = await self.bot.db.ranked(UserLevelData, guild.id, None)
+        rows.sort(key=lambda row: int(row.get("xp", 0)), reverse=True)
+        rank = next(
+            (idx for idx, row in enumerate(rows, 1) if int(row.get("id", 0)) == target.id),
+            len(rows) + 1,
+        )
+        chat_level, cur_xp, need_xp = calculate_level_progress(level_data.xp)
+
+        partner_name: str | None = None
+        partner_line = t(lang, "profile.single")
+        if wallet.couple:
+            couple = await self.bot.db.find(CoupleData, guild.id, wallet.couple)
+            if couple and target.id in couple.partners:
+                other_id = next((pid for pid in couple.partners if pid != target.id), 0)
+                other_member = guild.get_member(other_id) if other_id else None
+                partner_name = (
+                    getattr(other_member, "display_name", None) or f"User {other_id}"
+                )
+                partner_line = t(
+                    lang,
+                    "profile.married_to",
+                    partner=f"<@{other_id}>",
+                    love=couple.love_points,
+                )
+
+        application = getattr(self.bot, "application", None)
+        app_owner = getattr(application, "owner", None)
+        bot_owners = {
+            v
+            for v in (
+                self.bot.settings.owner_id,
+                self.bot.owner_id,
+                getattr(app_owner, "id", None),
+            )
+            if v is not None
+        } | set(trusted_owner_ids(self.bot, None))
+        is_srv_owner = target.id == getattr(guild, "owner_id", 0)
+        is_bot_owner = target.id in bot_owners
+        if is_srv_owner and is_bot_owner:
+            role_badge = "Owner Server & Owner BOT"
+        elif is_srv_owner:
+            role_badge = "Owner Server"
+        elif is_bot_owner:
+            role_badge = "Owner BOT"
+        else:
+            non_default = [
+                r
+                for r in getattr(target, "roles", [])
+                if not getattr(r, "is_default", lambda: False)()
+            ]
+            top_role = (
+                max(non_default, key=lambda r: (getattr(r, "position", 0), r.id))
+                if non_default
+                else None
+            )
+            role_badge = getattr(top_role, "name", None) or "Member"
+
+        is_booster = getattr(target, "premium_since", None) is not None
+        summary_sections = [
+            t(
+                lang,
+                "profile.section_rank",
+                rank=rank,
+                chat_level=chat_level,
+                cur_xp=cur_xp,
+                need_xp=need_xp,
+                messages=level_data.total_messages,
+                hours=f"{level_data.voice_minutes / 60:.1f}",
+            ),
+            t(
+                lang,
+                "profile.section_economy",
+                wallet=wallet.wallet,
+                bank=wallet.bank,
+                econ_level=wallet.level,
+                streak=wallet.daily_streak,
+                zoo=zoo_data.zoo_points,
+                cookies=wallet.cookies_received,
+                marriage=partner_line,
+            ),
+        ]
+        view = ComponentV2Factory.build_card(
+            title=t(lang, "profile.title", name=target.display_name),
+            subtitle=f"★ **{role_badge}**",
+            sections=summary_sections,
+            thumbnail_url=user_avatar_url(target),
+            accent_color=V2Palette.BRAND,
+            footer_text=t(lang, "profile.footer", user=ctx.author.display_name),
+            brand=guild.name,
+            lang=lang,
+        )
+
+        files: list[discord.File] = []
+        try:
+            avatar_bytes = await read_user_avatar(target)
+            png = await asyncio.to_thread(
+                render_profile_card,
+                target.display_name,
+                avatar_bytes,
+                role_badge=role_badge,
+                rank=rank,
+                chat_level=chat_level,
+                chat_xp_current=cur_xp,
+                chat_xp_needed=need_xp,
+                messages=level_data.total_messages,
+                voice_minutes=level_data.voice_minutes,
+                wallet=wallet.wallet,
+                bank=wallet.bank,
+                econ_level=wallet.level,
+                daily_streak=wallet.daily_streak,
+                zoo_points=zoo_data.zoo_points,
+                cookies=wallet.cookies_received,
+                partner_name=partner_name,
+                accent=level_data.card_accent_hex,
+                status=str(getattr(target, "status", "offline")),
+                booster=is_booster,
+                lang=lang,
+            )
+            files = [discord.File(io.BytesIO(png), filename="profile.png")]
+            attach_gallery_to_v2(view, "profile.png")
+        except Exception:
+            log.exception("Could not render profile card for %s; using V2 fallback", target.id)
+
+        await ComponentV2Factory.send_v2(
+            ctx,
+            view,
+            files=files or None,
+            allowed_mentions=discord.AllowedMentions.none(),
+            action="Gửi thẻ hồ sơ thành viên",
+        )
+
+    @hybrid("UTILITY", name="profile", aliases=["pf"])
+    @app_commands.describe(member="Thành viên muốn xem hồ sơ tổng hợp (mặc định là bạn)")
     async def profile(
-        self, ctx: commands.Context, user: discord.Member | None = None
+        self, ctx: commands.Context, member: discord.Member | None = None
     ) -> None:
-        """Xem hồ sơ, số dư và hạn mức trong ngày."""
-        await self.show_profile(ctx, user)
+        """Xem thẻ hồ sơ đồ họa tổng hợp (Cấp độ, MoonCoin, Zoo & Hôn nhân)."""
+        await self.show_profile(ctx, member)
 
 
 def member_target(ctx: commands.Context[Any]) -> discord.Member:
@@ -205,7 +360,7 @@ class FunTools(commands.GroupCog, group_name="fun"):
     async def lock_slash(
         self, interaction: discord.Interaction, animal: str
     ) -> None:
-        await self.invoke_fun(interaction, "lock", animal=animal)
+        await self.invoke_fun(interaction, "zoolock", animal=animal)
 
     @app_commands.command(
         name="unlock",
@@ -216,7 +371,7 @@ class FunTools(commands.GroupCog, group_name="fun"):
     async def unlock_slash(
         self, interaction: discord.Interaction, animal: str
     ) -> None:
-        await self.invoke_fun(interaction, "unlock", animal=animal)
+        await self.invoke_fun(interaction, "zoounlock", animal=animal)
 
     @app_commands.command(
         name="moondex",

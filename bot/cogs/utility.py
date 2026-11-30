@@ -395,18 +395,40 @@ class Utility(MoonCog):
             except (discord.Forbidden, discord.HTTPException):
                 pass
 
-    @hybrid("UTILITY", name="staffinfo", aliases=["staff", "stafflist", "bqt"])
+    @hybrid(
+        "UTILITY",
+        name="staffinfo",
+        aliases=["staff", "stafflist", "bqt", "hdqt", "nhanvien"],
+    )
     async def staffinfo(self, ctx: commands.Context[Any]) -> None:
-        """Xem danh sách ban quản trị máy chủ."""
+        """Xem danh sách Hội đồng quản trị & nhân viên máy chủ."""
+        from bot.utils.security_helpers import trusted_owner_ids
+
         guild = guild_of(ctx)
         application = getattr(self.bot, "application", None)
         application_owner = getattr(application, "owner", None)
-        owner_ids = {value for value in (self.bot.settings.owner_id, self.bot.owner_id,
-                    getattr(application_owner, "id", None)) if value is not None}
+        owner_ids = {
+            value
+            for value in (
+                self.bot.settings.owner_id,
+                self.bot.owner_id,
+                getattr(application_owner, "id", None),
+            )
+            if value is not None
+        } | set(trusted_owner_ids(self.bot, None))
         tiers = staff_directory(guild, owner_ids)
         lang = await guild_lang(self.bot, guild.id)
-        view = staff_card(guild, ctx.author, tiers, lang, presence_available=self.bot.intents.presences)
-        await ComponentV2Factory.send_v2(ctx, view, allowed_mentions=discord.AllowedMentions.none())
+        presence_available = self.bot.intents.presences or any(
+            getattr(m, "status", discord.Status.offline) is not discord.Status.offline
+            for m in guild.members
+            if not getattr(m, "bot", False)
+        )
+        view = staff_card(
+            guild, ctx.author, tiers, lang, presence_available=presence_available
+        )
+        await ComponentV2Factory.send_v2(
+            ctx, view, allowed_mentions=discord.AllowedMentions.none()
+        )
 
     @hybrid(name="serverinfo", aliases=["si", "sv", "server", "svinfo"])
     async def serverinfo(self, ctx: commands.Context[Any]) -> None:

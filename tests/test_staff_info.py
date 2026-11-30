@@ -33,9 +33,16 @@ class StaffTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(normalize_role_name("🛡️ Staff Team"), "staff team")
         for name in ("Staff Team", "🛡️ Staff Team", "staff-team", "Staff Team Moonys"):
             self.assertIsNone(role_tier(role(1, name, administrator=True)))
+        for divider in ("────────", "════════", "━━━━━━━━", "••••••••"):
+            self.assertIsNone(role_tier(role(10, divider, administrator=True)))
         for item in (role(2, "Admin", managed=True), role(3, "Admin", tags=object()), role(4, "Admin", default=True)):
             self.assertIsNone(role_tier(item))
         self.assertIsNone(role_tier(role(5, "Modern")))
+        self.assertEqual(role_tier(role(11, "Co-Owner")), "board")
+        self.assertEqual(role_tier(role(12, "Đồng Sáng Lập")), "board")
+        self.assertEqual(role_tier(role(13, "Tech")), "developer")
+        self.assertEqual(role_tier(role(14, "QTV")), "admin")
+        self.assertEqual(role_tier(role(15, "Nhân Viên Thử Việc")), "staff")
 
     def test_hierarchy_owners_dedup_and_order(self):
         board = role(1, "✦ Ban Quản Trị ✦", 5)
@@ -48,13 +55,19 @@ class StaffTests(unittest.IsolatedAsyncioTestCase):
                   member(5, "Admin", admin, staff), member(6, "Staff", staff),
                   member(7, "Regular", umbrella), member(8, "Robot", admin, bot=True),
                   member(9, "Second board", role(9, "HĐQT", 10))]
-        guild = SimpleNamespace(members=people, owner_id=2)
+        guild = SimpleNamespace(members=people, owner_id=2, name="Guild", icon=None)
         tiers = staff_directory(guild, {1})
         self.assertEqual(list(tiers), list(TIERS))
         self.assertEqual([[entry.member.id for entry in tiers[tier]] for tier in TIERS], [[1, 2], [9, 3], [4], [5], [6]])
+        card_dual = str(staff_card(guild, SimpleNamespace(display_name="Caller"), tiers, "vi", presence_available=True).to_components())
+        self.assertIn("Owner BOT", card_dual)
+        self.assertIn("Owner Server", card_dual)
         guild.owner_id = 1
-        combined = staff_directory(guild, {1})["owner"][0]
+        combined_tiers = staff_directory(guild, {1})
+        combined = combined_tiers["owner"][0]
         self.assertTrue(combined.bot_owner and combined.server_owner)
+        combined_card = str(staff_card(guild, SimpleNamespace(display_name="Caller"), combined_tiers, "vi", presence_available=True).to_components())
+        self.assertIn("Owner Server & Owner BOT", combined_card)
 
     async def test_card_limits_presence_and_mentions(self):
         staff = role(10000000000000000001, "Mod")
@@ -75,7 +88,7 @@ class StaffTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(bot.tree, "sync", AsyncMock(return_value=[])):
             await bot.setup_hook()
         cmd = bot.get_command("staffinfo")
-        for alias in ("staff", "stafflist", "bqt"):
+        for alias in ("staff", "stafflist", "bqt", "hdqt", "nhanvien"):
             self.assertIs(bot.get_command(alias), cmd)
         self.assertIsNotNone(bot.tree.get_command("staffinfo"))
         self.assertIsNotNone(bot.tree.get_command("cookie"))

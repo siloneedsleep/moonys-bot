@@ -13,6 +13,7 @@ from bot.ui.marriage_v2 import (
     HomeV2View,
     ProposalV2View,
     build_couple_bank_v2_card,
+    build_marriage_certificate_file,
     load_couple_for_user,
 )
 from bot.ui.v2_factory import ComponentV2Factory
@@ -113,15 +114,22 @@ class Marriage(MoonCog):
                 guild.id, ctx.author.id, action, amount
             )
         couple = await load_couple_for_user(self.bot, guild.id, ctx.author.id)
+        cert_file = await build_marriage_certificate_file(guild, couple, lang=lang)
         view = HomeV2View(
             self.bot,
             guild,
             ctx.author,
             couple,
             notice=notice,
+            has_certificate=cert_file is not None,
             lang=lang,
         )
-        await ComponentV2Factory.send_v2(ctx, view, action="Gửi thẻ tổ ấm cặp đôi")
+        await ComponentV2Factory.send_v2(
+            ctx,
+            view,
+            files=[cert_file] if cert_file is not None else None,
+            action="Gửi thẻ tổ ấm cặp đôi",
+        )
 
     @hybrid("MARRIAGE")
     async def divorce(self, ctx: commands.Context) -> None:

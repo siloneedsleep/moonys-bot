@@ -12,9 +12,23 @@ from bot.utils.i18n import t
 from bot.utils.staff_directory import TIERS, StaffEntry
 
 
+def _owner_badge(entry: StaffEntry) -> str:
+    if entry.server_owner and entry.bot_owner:
+        return "Owner Server & Owner BOT"
+    if entry.server_owner:
+        return "Owner Server"
+    return "Owner BOT"
+
+
 def staff_card(guild: discord.Guild, author: discord.abc.User, tiers: dict[str, list[StaffEntry]], lang: str, *, presence_available: bool) -> BaseV2LayoutView:
-    total = sum(map(len, tiers.values()))
-    counts = " • ".join(f"{t(lang, 'staffinfo.tier.' + tier)}: {len(tiers[tier])}" for tier in TIERS if tiers[tier])
+    owner_fallback_id = int(getattr(guild, "owner_id", 0) or 0) if not tiers.get("owner") else 0
+    total = sum(map(len, tiers.values())) + (1 if owner_fallback_id else 0)
+    tier_counts: list[str] = []
+    for tier in TIERS:
+        cnt = len(tiers[tier]) + (1 if tier == "owner" and owner_fallback_id else 0)
+        if cnt:
+            tier_counts.append(f"{t(lang, 'staffinfo.tier.' + tier)}: {cnt}")
+    counts = " • ".join(tier_counts)
     summary = t(lang, "staffinfo.total", total=total)
     if presence_available:
         online = sum(entry.member.status != discord.Status.offline for entries in tiers.values() for entry in entries)
@@ -27,6 +41,13 @@ def staff_card(guild: discord.Guild, author: discord.abc.User, tiers: dict[str, 
     for tier in TIERS:
         entries = tiers[tier]
         if not entries:
+            if tier == "owner" and owner_fallback_id:
+                box.add_item(ComponentV2Factory.separator())
+                box.add_item(
+                    discord.ui.TextDisplay(
+                        f"**{t(lang, 'staffinfo.tier.owner')}**\n⚫ <@{owner_fallback_id}> · Owner Server"
+                    )
+                )
             continue
         lines = [f"**{t(lang, 'staffinfo.tier.' + tier)}**"]
         # Reserve room for every tier and show the exact number omitted.
@@ -34,9 +55,11 @@ def staff_card(guild: discord.Guild, author: discord.abc.User, tiers: dict[str, 
             status = entry.member.status if presence_available else discord.Status.offline
             dot = {discord.Status.online: "🟢", discord.Status.idle: "🌙", discord.Status.dnd: "⛔"}.get(status, "⚫")
             if tier == "owner":
-                badge = " • ".join(label for enabled, label in ((entry.bot_owner, "Owner BOT"), (entry.server_owner, "Owner Server")) if enabled)
+                badge = _owner_badge(entry)
+            elif entry.role is not None:
+                badge = entry.role.mention
             else:
-                badge = entry.role.mention if entry.role else ""
+                badge = t(lang, "staffinfo.tier." + tier)
             lines.append(f"{dot} <@{entry.member.id}> · {badge}")
         if len(entries) > 9:
             lines.append(t(lang, "staffinfo.more", count=len(entries) - 9))

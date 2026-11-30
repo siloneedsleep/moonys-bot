@@ -374,9 +374,14 @@ def discover_commands(bot: Moonys) -> dict[str, CommandInfo]:
         elif isinstance(cmd, app_commands.Group):
             for sub in cmd.commands:
                 if isinstance(sub, app_commands.Command):
-                    candidate = prefix_map.get(sub.name)
+                    mapped_key = (
+                        {"lock": "zoolock", "unlock": "zoounlock"}.get(sub.name, sub.name)
+                        if cmd.name == "fun"
+                        else sub.name
+                    )
+                    candidate = prefix_map.get(mapped_key)
                     if candidate is not None and (getattr(candidate, "app_command", None) is sub or (sub.name in {"leaderboard", "profile", "level", "ship", "owoify", "8b", "rename", "zoo", "lock", "unlock", "moondex", "weapon", "sacrifice", "sell", "equip", "dismantle", "team", "huntbot", "autohunt", "boss", "quest", "checklist", "my", "pray", "curse"} and getattr(candidate, "app_command", None) is None)):
-                        app_map[sub.name] = sub
+                        app_map[mapped_key] = sub
                     else:
                         app_map[sub.qualified_name] = sub
 

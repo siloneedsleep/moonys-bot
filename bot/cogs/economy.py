@@ -804,7 +804,7 @@ class Economy(MoonCog):
             ctx, view, allowed_mentions=discord.AllowedMentions.none()
         )
 
-    @hybrid("ECONOMY")
+    @hybrid("ECONOMY", with_app_command=False)
     async def drop(self, ctx: commands.Context, amount: str) -> None:
         """Thả MoonCoin cho người khác nhặt trong 60 giây."""
         guild = guild_of(ctx)

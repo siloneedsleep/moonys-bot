@@ -7,7 +7,12 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from bot.database.models import BotSettings, GuildConfig
+from bot.database.models import (
+    DEFAULT_BOT_LOCK_NOTICE_CHANNEL_ID,
+    DEFAULT_BOT_LOCK_REASON,
+    BotSettings,
+    GuildConfig,
+)
 from bot.utils.discord_io import Problem, RankDenied, api, attempt, respond
 from bot.utils.embed_factory import Tone
 from bot.utils.i18n import guild_lang, t
@@ -21,6 +26,19 @@ T = TypeVar("T")
 
 class Handled(commands.CheckFailure):
     pass
+
+
+class BotCommandsLockedError(Handled, app_commands.CheckFailure):
+    """Raised when global bot maintenance lock blocks a non-owner command."""
+
+    def __init__(
+        self,
+        reason: str = DEFAULT_BOT_LOCK_REASON,
+        notice_channel_id: int = DEFAULT_BOT_LOCK_NOTICE_CHANNEL_ID,
+    ) -> None:
+        self.reason = reason
+        self.notice_channel_id = notice_channel_id
+        super().__init__(reason)
 
 
 async def _is_bot_owner_only(
@@ -294,9 +312,72 @@ async def restriction(
     )
 
 
+def build_bot_locked_v2_view(
+    config: GuildConfig, *, lang: str | None = None
+) -> discord.ui.LayoutView:
+    from bot.ui.v2_factory import ComponentV2Factory, V2Palette
+
+    use_lang = lang or config.language
+    reason = (config.bot_lock_reason or DEFAULT_BOT_LOCK_REASON).strip()
+    notice_channel_id = (
+        config.bot_lock_notice_channel_id or DEFAULT_BOT_LOCK_NOTICE_CHANNEL_ID
+    )
+    return ComponentV2Factory.build_card(
+        title=t(use_lang, "botlock.blocked_title"),
+        sections=[
+            t(
+                use_lang,
+                "botlock.blocked_body",
+                reason=reason,
+                notice_channel_id=notice_channel_id,
+            )
+        ],
+        accent_color=V2Palette.WARNING,
+        footer_text=t(use_lang, "botlock.blocked_footer"),
+        lang=use_lang,
+    )
+
+
+async def check_bot_commands_lock(
+    target: commands.Context[Any] | discord.Interaction,
+) -> None:
+    from bot.ui.v2_factory import ComponentV2Factory
+
+    if isinstance(target, discord.Interaction):
+        bot = cast("Moonys", getattr(target, "client", None))
+        guild = getattr(target, "guild", None)
+        user = getattr(target, "user", None)
+        is_private = True
+    else:
+        bot = cast("Moonys", getattr(target, "bot", None))
+        guild = getattr(target, "guild", None)
+        user = getattr(target, "author", None)
+        is_private = getattr(target, "interaction", None) is not None
+
+    if guild is None or bot is None or not hasattr(bot, "db"):
+        return
+    if await is_owner_equivalent(bot, guild, user):
+        return
+
+    cfg = await bot.db.config(guild.id)
+    if not getattr(cfg, "bot_commands_locked", False):
+        return
+
+    view = build_bot_locked_v2_view(cfg, lang=cfg.language)
+    await ComponentV2Factory.send_v2(
+        target,
+        view,
+        private=is_private,
+        allowed_mentions=discord.AllowedMentions.none(),
+        action="Thông báo khóa lệnh bảo trì",
+    )
+    raise BotCommandsLockedError(cfg.bot_lock_reason, cfg.bot_lock_notice_channel_id)
+
+
 async def command_guard(ctx: commands.Context) -> bool:
     if ctx.guild is None:
         raise commands.NoPrivateMessage()
+    await check_bot_commands_lock(ctx)
     category = ctx.command.extras.get("category") if ctx.command else None
     if not category:
         return True

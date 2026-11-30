@@ -22,18 +22,30 @@ class MoonysTree(app_commands.CommandTree):
         if interaction.guild_id != ALLOWED_GUILD_ID:
             await failure(interaction, Problem.from_key("guard.err.guild"))
             return False
+        from typing import cast
+
+        from bot.main import Moonys
+        from bot.utils.checks import check_bot_commands_lock, is_owner_equivalent
+
+        bot = cast(Moonys, interaction.client)
+        if interaction.type is discord.InteractionType.autocomplete:
+            if interaction.guild is not None and not await is_owner_equivalent(
+                bot, interaction.guild, interaction.user
+            ):
+                cfg = await bot.db.config(interaction.guild.id)
+                if cfg.bot_commands_locked:
+                    return False
+            return True
+
+        await check_bot_commands_lock(interaction)
         cmd = interaction.command
         if cmd is not None and not isinstance(cmd, commands.hybrid.HybridAppCommand):
             category = cmd.extras.get("category")
             if category and isinstance(interaction.user, discord.Member):
-                from typing import cast
-
-                from bot.main import Moonys
                 from bot.ui.v2_factory import ComponentV2Factory, V2Palette
                 from bot.utils.checks import restriction
                 from bot.utils.i18n import guild_lang, t
 
-                bot = cast(Moonys, interaction.client)
                 reason = await restriction(
                     bot, interaction.user, interaction.channel, str(category)
                 )
@@ -57,6 +69,10 @@ class MoonysTree(app_commands.CommandTree):
     async def on_error(
         self, interaction: discord.Interaction, error: app_commands.AppCommandError
     ) -> None:
+        from bot.utils.checks import BotCommandsLockedError
+
+        if isinstance(error, BotCommandsLockedError):
+            return
         command = interaction.command
         root = command.qualified_name.split()[0] if command else ""
         if root in MEMBER_V2_COMMANDS:

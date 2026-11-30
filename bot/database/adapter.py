@@ -672,9 +672,21 @@ class Repository(ABC):
                         if str(value).strip().lower() == "captcha"
                         else "button"
                     )
-                elif name in ("verify_initialized", "verify_lock_new_channels"):
+                elif name in (
+                    "verify_initialized",
+                    "verify_lock_new_channels",
+                    "bot_commands_locked",
+                ):
                     value = bool(value)
+                elif name == "bot_lock_reason":
+                    value = str(value or "").strip()[:500]
+                elif name == "bot_lock_notice_channel_id":
+                    try:
+                        value = int(value)
+                    except (TypeError, ValueError):
+                        value = 0
                 setattr(config, name, value)
+            config.__post_init__()
             await tx.put(config)
             return config
 

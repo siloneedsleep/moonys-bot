@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import io
+import logging
 from typing import TYPE_CHECKING, Literal
 
 import discord
@@ -16,12 +18,52 @@ from bot.ui.v2_factory import (
 from bot.utils.checks import restriction
 from bot.utils.discord_io import Problem, acknowledge
 from bot.utils.embed_factory import EmbedFactory, Tone
+from bot.utils.graphics_engine import (
+    attach_gallery_to_v2,
+    read_user_avatar,
+    render_marriage_certificate,
+)
 from bot.utils.i18n import DEFAULT_LANGUAGE, guild_lang, t
 
 if TYPE_CHECKING:
     from bot.main import Moonys
 
+log = logging.getLogger(__name__)
 _avatar_url = user_avatar_url
+
+
+async def build_marriage_certificate_file(
+    guild: discord.Guild,
+    couple: CoupleData,
+    *,
+    lang: str = DEFAULT_LANGUAGE,
+) -> discord.File | None:
+    try:
+        p1 = couple.partners[0] if couple.partners else 0
+        p2 = couple.partners[1] if len(couple.partners) > 1 else 0
+        m1 = guild.get_member(p1) if p1 else None
+        m2 = guild.get_member(p2) if p2 else None
+        av1, av2 = await asyncio.gather(read_user_avatar(m1), read_user_avatar(m2))
+        name_a = getattr(m1, "display_name", None) or f"User {p1}"
+        name_b = getattr(m2, "display_name", None) or f"User {p2}"
+        png = await asyncio.to_thread(
+            render_marriage_certificate,
+            name_a,
+            name_b,
+            av1,
+            av2,
+            married_at=couple.married_at,
+            cert_id=couple.id,
+            love_points=couple.love_points,
+            streak=couple.streak,
+            home_tier=couple.tier,
+            guild_name=getattr(guild, "name", "Moonys Community"),
+            lang=lang,
+        )
+        return discord.File(io.BytesIO(png), filename="marriage_certificate.png")
+    except Exception:
+        log.exception("Failed to render marriage certificate PNG for couple %s", couple.id)
+        return None
 
 
 async def load_couple_for_user(
@@ -163,6 +205,9 @@ class ProposalV2View(BaseV2LayoutView):
                 self.partner.id,
                 interaction.message.id,
             )
+            cert_file = await build_marriage_certificate_file(
+                self.guild, couple, lang=current_lang
+            )
             self.done = True
             self.stop()
             self.clear_items()
@@ -187,7 +232,13 @@ class ProposalV2View(BaseV2LayoutView):
                     brand=self.guild.name,
                 )
             )
-            await ComponentV2Factory.edit_v2(interaction, self)
+            if cert_file is not None:
+                attach_gallery_to_v2(self, "marriage_certificate.png")
+            await ComponentV2Factory.edit_v2(
+                interaction,
+                self,
+                attachments=[cert_file] if cert_file is not None else None,
+            )
 
 
 class HomeActionButton(discord.ui.Button["HomeV2View"]):
@@ -219,6 +270,7 @@ class HomeV2View(BaseV2LayoutView):
         couple: CoupleData,
         *,
         notice: str | None = None,
+        has_certificate: bool = False,
         lang: str = DEFAULT_LANGUAGE,
         timeout: float = 180.0,
     ) -> None:
@@ -228,6 +280,7 @@ class HomeV2View(BaseV2LayoutView):
         self.viewer = viewer
         self.couple = couple
         self.notice = notice
+        self.has_certificate = has_certificate
         self._lock = asyncio.Lock()
         self._build()
 
@@ -326,6 +379,8 @@ class HomeV2View(BaseV2LayoutView):
                 brand=self.guild.name,
             )
         )
+        if self.has_certificate:
+            attach_gallery_to_v2(self, "marriage_certificate.png")
 
     async def handle_action(
         self, interaction: discord.Interaction, action: Literal["love", "upgrade"]

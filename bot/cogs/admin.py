@@ -11,7 +11,12 @@ from discord.ext import commands
 
 from bot.cogs.giveaway import validate_image_url
 from bot.database.adapter import Transaction
-from bot.database.models import BotSettings, UserEconomy
+from bot.database.models import (
+    DEFAULT_BOT_LOCK_NOTICE_CHANNEL_ID,
+    DEFAULT_BOT_LOCK_REASON,
+    BotSettings,
+    UserEconomy,
+)
 from bot.economy.config import total_xp_for_level, xp_needed_for_level
 from bot.economy.engine import checked_amount, set_wallet_cash
 from bot.services.accounts import accounts, card
@@ -879,6 +884,115 @@ class Admin(MoonCog):
             private=True,
             lang=lang,
         )
+
+    async def _apply_bot_lock(
+        self,
+        ctx: commands.Context[Any],
+        mode: str,
+        reason: str | None = None,
+        notice_channel: discord.TextChannel | None = None,
+    ) -> None:
+        guild = guild_of(ctx)
+        await require_guild_owner(self.bot, guild, ctx.author)
+        config = await self.bot.db.config(guild.id)
+        lang = config.language
+        norm_mode = str(mode or "toggle").strip().lower()
+        if norm_mode not in ("on", "off", "toggle"):
+            raise Problem.from_key("botlock.err.invalid_mode")
+
+        target_locked = (
+            True
+            if norm_mode == "on"
+            else False
+            if norm_mode == "off"
+            else not config.bot_commands_locked
+        )
+        clean_reason = (
+            reason.strip()[:500]
+            if reason and reason.strip()
+            else (config.bot_lock_reason or DEFAULT_BOT_LOCK_REASON)
+        )
+        notice_cid = (
+            notice_channel.id
+            if notice_channel is not None
+            else (
+                config.bot_lock_notice_channel_id
+                or DEFAULT_BOT_LOCK_NOTICE_CHANNEL_ID
+            )
+        )
+        updated = await self.bot.db.configure(
+            guild.id,
+            bot_commands_locked=target_locked,
+            bot_lock_reason=clean_reason,
+            bot_lock_notice_channel_id=notice_cid,
+        )
+        if updated.bot_commands_locked:
+            view = ComponentV2Factory.build_card(
+                title=t(lang, "botlock.locked_title"),
+                sections=[
+                    t(
+                        lang,
+                        "botlock.locked_body",
+                        reason=updated.bot_lock_reason,
+                        notice_channel_id=updated.bot_lock_notice_channel_id,
+                        actor=ctx.author.mention,
+                    )
+                ],
+                accent_color=V2Palette.WARNING,
+                footer_text=t(lang, "botlock.blocked_footer"),
+                brand=guild.name,
+                lang=lang,
+            )
+        else:
+            view = ComponentV2Factory.build_card(
+                title=t(lang, "botlock.unlocked_title"),
+                sections=[
+                    t(
+                        lang,
+                        "botlock.unlocked_body",
+                        actor=ctx.author.mention,
+                    )
+                ],
+                accent_color=V2Palette.SUCCESS,
+                brand=guild.name,
+                lang=lang,
+            )
+        await ComponentV2Factory.send_v2(
+            ctx,
+            view,
+            allowed_mentions=discord.AllowedMentions.none(),
+            action="Cập nhật trạng thái khóa lệnh bảo trì",
+        )
+
+    @hybrid(name="lock", aliases=["botlock", "maintlock"])
+    @is_guild_owner()
+    @app_commands.choices(
+        mode=[
+            app_commands.Choice(name="🔒 Bật khóa bảo trì (on)", value="on"),
+            app_commands.Choice(name="🔓 Mở khóa lệnh (off)", value="off"),
+            app_commands.Choice(name="🔄 Đảo trạng thái (toggle)", value="toggle"),
+        ]
+    )
+    @app_commands.describe(
+        mode="Chế độ khóa lệnh: on (bật), off (tắt), hoặc toggle (đảo trạng thái)",
+        reason="Lý do tạm khóa lệnh hiển thị cho thành viên",
+        notice_channel="Kênh thông báo bảo trì (mặc định: 1576602259356262440)",
+    )
+    async def lock(
+        self,
+        ctx: commands.Context[Any],
+        mode: Literal["on", "off", "toggle"] = "toggle",
+        reason: str | None = None,
+        notice_channel: discord.TextChannel | None = None,
+    ) -> None:
+        """Tạm khóa hoặc mở khóa toàn bộ lệnh bot để bảo trì (Owner Server / Owner BOT)."""
+        await self._apply_bot_lock(ctx, mode, reason, notice_channel)
+
+    @hybrid(name="unlock", aliases=["botunlock"])
+    @is_guild_owner()
+    async def unlock(self, ctx: commands.Context[Any]) -> None:
+        """Mở khóa toàn bộ lệnh bot sau khi bảo trì xong."""
+        await self._apply_bot_lock(ctx, "off")
 
 
 async def setup(bot: Moonys) -> None:
