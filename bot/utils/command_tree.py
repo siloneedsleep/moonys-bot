@@ -22,6 +22,36 @@ class MoonysTree(app_commands.CommandTree):
         if interaction.guild_id != ALLOWED_GUILD_ID:
             await failure(interaction, Problem.from_key("guard.err.guild"))
             return False
+        cmd = interaction.command
+        if cmd is not None and not isinstance(cmd, commands.hybrid.HybridAppCommand):
+            category = cmd.extras.get("category")
+            if category and isinstance(interaction.user, discord.Member):
+                from typing import cast
+
+                from bot.main import Moonys
+                from bot.ui.v2_factory import ComponentV2Factory, V2Palette
+                from bot.utils.checks import restriction
+                from bot.utils.i18n import guild_lang, t
+
+                bot = cast(Moonys, interaction.client)
+                reason = await restriction(
+                    bot, interaction.user, interaction.channel, str(category)
+                )
+                if reason:
+                    lang = await guild_lang(bot, interaction.guild_id)
+                    view = ComponentV2Factory.build_card(
+                        title=t(lang, "checks.command_restricted_title"),
+                        sections=[reason],
+                        accent_color=V2Palette.WARNING,
+                        lang=lang,
+                    )
+                    await ComponentV2Factory.send_v2(
+                        interaction,
+                        view,
+                        private=True,
+                        allowed_mentions=discord.AllowedMentions.none(),
+                    )
+                    return False
         return True
 
     async def on_error(

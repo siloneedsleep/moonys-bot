@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
+import time
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from copy import deepcopy
 from dataclasses import asdict
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 from urllib.parse import parse_qs, urlsplit
 from weakref import WeakValueDictionary
 
@@ -20,6 +22,12 @@ from pymongo.errors import ServerSelectionTimeoutError
 from bot.config import Settings
 from bot.database.models import (
     _GUILD_CONFIG_FIELDS,
+    _HUNTBOT_FIELDS,
+    _LEDGER_FIELDS,
+    _LOTTERY_FIELDS,
+    _QUEST_FIELDS,
+    _USER_ECONOMY_FIELDS,
+    _ZOO_FIELDS,
     AutoResponderRule,
     AutoResponderStore,
     BirthdayConfig,
@@ -28,10 +36,14 @@ from bot.database.models import (
     ConfessionConfig,
     ConfessionEntry,
     ConfessionReply,
+    DailyQuestProgress,
+    EconomyLedger,
     GiveawayTemplateConfig,
     GreeterConfig,
     GuildConfig,
+    HuntbotState,
     LevelingConfig,
+    LotteryPool,
     NoteReminder,
     Record,
     TempVoiceConfig,
@@ -40,9 +52,12 @@ from bot.database.models import (
     TicketConfig,
     TicketRecord,
     UpdateProgressRecord,
+    UserAnimal,
     UserBirthday,
     UserEconomy,
+    UserInventoryItem,
     UserNotes,
+    UserZooData,
     VotePollRecord,
 )
 from bot.utils.i18n import normalize_lang
@@ -51,12 +66,68 @@ R = TypeVar("R", bound=Record)
 T = TypeVar("T")
 Document = dict[str, Any]
 
+_LEDGER_SEQ = itertools.count(1)
+
+
+def _next_ledger_id() -> int:
+    # 52-bit unique monotonic integer safe for both SQLite INTEGER and MongoDB/JSON numbers.
+    ms = time.time_ns() // 1_000_000
+    seq = next(_LEDGER_SEQ) & 0xFFF
+    return ((ms & ((1 << 40) - 1)) << 12) | seq
+
+
+def _reconcile_pair(primary: Any, alias: Any, baseline: Any) -> Any:
+    if primary != baseline and alias == baseline:
+        return primary
+    if alias != baseline and primary == baseline:
+        return alias
+    return primary if primary == alias else (primary or alias)
+
+
+def _sync_user_economy(item: UserEconomy, baseline: Document | None) -> None:
+    if baseline is not None:
+        base_cash = max(0, int(baseline.get("wallet", baseline.get("balance", 0)) or 0))
+        base_streak = max(0, int(baseline.get("daily_streak", baseline.get("streak", 0)) or 0))
+        base_cookies = max(0, int(baseline.get("cookies_received", baseline.get("cookies", 0)) or 0))
+        base_give_day = str(baseline.get("give_day_vn") or baseline.get("daily_limit_date") or "")
+        base_give_sent = max(0, int(baseline.get("give_sent_today", baseline.get("daily_given_amount", 0)) or 0))
+        base_give_recv = max(0, int(baseline.get("give_recv_today", baseline.get("daily_received_amount", 0)) or 0))
+    else:
+        base_cash = 0
+        base_streak = 0
+        base_cookies = 0
+        base_give_day = ""
+        base_give_sent = 0
+        base_give_recv = 0
+
+    cash = max(0, int(_reconcile_pair(item.wallet, item.balance, base_cash) or 0))
+    item.wallet = item.balance = cash
+
+    streak = max(0, int(_reconcile_pair(item.daily_streak, item.streak, base_streak) or 0))
+    item.daily_streak = item.streak = streak
+
+    cookies = max(0, int(_reconcile_pair(item.cookies_received, item.cookies, base_cookies) or 0))
+    item.cookies_received = item.cookies = cookies
+
+    give_day = str(_reconcile_pair(item.give_day_vn, item.daily_limit_date, base_give_day) or "")
+    item.give_day_vn = item.daily_limit_date = give_day
+
+    give_sent = max(0, int(_reconcile_pair(item.give_sent_today, item.daily_given_amount, base_give_sent) or 0))
+    item.give_sent_today = item.daily_given_amount = give_sent
+
+    give_recv = max(0, int(_reconcile_pair(item.give_recv_today, item.daily_received_amount, base_give_recv) or 0))
+    item.give_recv_today = item.daily_received_amount = give_recv
+
+    item.bank = max(0, int(item.bank or 0))
+    item.__post_init__()
+
 
 def record_body(item: Record) -> Document:
     if isinstance(item, UserEconomy):
-        item.balance = item.wallet = max(0, item.balance)
-        item.streak = item.daily_streak = max(0, item.streak)
         item.__post_init__()
+    elif isinstance(item, LotteryPool):
+        item.ends_at = item.closes = max(0, int(item.closes))
+        item.total_pool = sum(item.entries.values())
     body = asdict(item)
     if isinstance(item, LevelingConfig):
         body["role_rewards"] = {str(key): value for key, value in item.role_rewards.items()}
@@ -64,14 +135,109 @@ def record_body(item: Record) -> Document:
     return body
 
 
+_MODEL_FIELD_FILTERS: dict[type[Record], frozenset[str]] = {
+    GuildConfig: _GUILD_CONFIG_FIELDS,
+    UserEconomy: _USER_ECONOMY_FIELDS,
+    LotteryPool: _LOTTERY_FIELDS,
+    UserZooData: _ZOO_FIELDS,
+    HuntbotState: _HUNTBOT_FIELDS,
+    DailyQuestProgress: _QUEST_FIELDS,
+    EconomyLedger: _LEDGER_FIELDS,
+}
+
+
 class Transaction(ABC):
+    def __init__(self) -> None:
+        self._wallet_baselines: dict[tuple[int, int], Document] = {}
+        self._logged_deltas: dict[tuple[int, int, str], int] = {}
+
+    def reset_tracking(self) -> None:
+        self._wallet_baselines.clear()
+        self._logged_deltas.clear()
+
     @abstractmethod
     async def read(self, bucket: str, guild: int, key: int) -> Document | None:
         raise NotImplementedError
 
     @abstractmethod
-    async def put(self, item: Record) -> None:
+    async def _put_raw(self, item: Record) -> None:
         raise NotImplementedError
+
+    async def _ensure_wallet_baseline(self, guild: int, key: int) -> Document:
+        pair = (guild, key)
+        if pair not in self._wallet_baselines:
+            existing = await self.read(UserEconomy.bucket, guild, key)
+            self._wallet_baselines[pair] = deepcopy(existing) if existing is not None else {}
+        return self._wallet_baselines[pair]
+
+    async def log_economy_ledger(
+        self,
+        guild: int,
+        user_id: int,
+        *,
+        delta: int,
+        account: Literal["wallet", "bank"] = "wallet",
+        reason: str,
+        balance_after: int,
+        ts: float | None = None,
+    ) -> EconomyLedger | None:
+        if int(delta) == 0:
+            return None
+        await self._ensure_wallet_baseline(guild, user_id)
+        stamp = int(time.time() if ts is None else ts)
+        entry = EconomyLedger(
+            guild_id=guild,
+            id=_next_ledger_id(),
+            user_id=user_id,
+            delta=int(delta),
+            account=account,
+            reason=reason,
+            balance_after=max(0, int(balance_after)),
+            ts=max(1, stamp),
+        )
+        await self._put_raw(entry)
+        dkey = (guild, user_id, entry.account)
+        self._logged_deltas[dkey] = self._logged_deltas.get(dkey, 0) + entry.delta
+        return entry
+
+    async def put(self, item: Record) -> None:
+        if isinstance(item, UserEconomy):
+            baseline = await self._ensure_wallet_baseline(item.guild_id, item.id)
+            _sync_user_economy(item, baseline)
+            old_wallet = max(0, int(baseline.get("wallet", baseline.get("balance", 0)) or 0))
+            old_bank = max(0, int(baseline.get("bank", 0) or 0))
+            await self._put_raw(item)
+
+            wallet_diff = (item.wallet - old_wallet) - self._logged_deltas.get(
+                (item.guild_id, item.id, "wallet"), 0
+            )
+            if wallet_diff != 0:
+                await self.log_economy_ledger(
+                    item.guild_id,
+                    item.id,
+                    delta=wallet_diff,
+                    account="wallet",
+                    reason="wallet_sync",
+                    balance_after=item.wallet,
+                )
+            bank_diff = (item.bank - old_bank) - self._logged_deltas.get(
+                (item.guild_id, item.id, "bank"), 0
+            )
+            if bank_diff != 0:
+                await self.log_economy_ledger(
+                    item.guild_id,
+                    item.id,
+                    delta=bank_diff,
+                    account="bank",
+                    reason="bank_sync",
+                    balance_after=item.bank,
+                )
+            self._wallet_baselines[(item.guild_id, item.id)] = record_body(item)
+            self._logged_deltas.pop((item.guild_id, item.id, "wallet"), None)
+            self._logged_deltas.pop((item.guild_id, item.id, "bank"), None)
+            return
+
+        await self._put_raw(item)
 
     @abstractmethod
     async def delete(self, item: Record) -> None:
@@ -89,14 +255,25 @@ class Transaction(ABC):
 
     async def find(self, model: type[R], guild: int, key: int = 0) -> R | None:
         data = await self.read(model.bucket, guild, key)
-        if data is not None and model is GuildConfig:
-            data = {
-                key: value for key, value in data.items() if key in _GUILD_CONFIG_FIELDS
-            }
-        if data is not None and model is UserEconomy:
-            data["wallet"] = data.get("balance", data.get("wallet", 0))
-            data["daily_streak"] = data.get("streak", data.get("daily_streak", 0))
-        return model(**data) if data is not None else None
+        if data is None:
+            if model is UserEconomy:
+                self._wallet_baselines.setdefault((guild, key), {})
+            return None
+        if model is UserEconomy:
+            self._wallet_baselines.setdefault((guild, key), deepcopy(data))
+            cash = data.get("wallet", data.get("balance", 0))
+            if data.get("balance", 0) and not data.get("wallet", 0):
+                cash = data["balance"]
+            data = dict(data)
+            data["wallet"] = data["balance"] = cash
+            streak = data.get("daily_streak", data.get("streak", 0))
+            if data.get("streak", 0) and not data.get("daily_streak", 0):
+                streak = data["streak"]
+            data["daily_streak"] = data["streak"] = streak
+        allowed = _MODEL_FIELD_FILTERS.get(model)
+        if allowed is not None:
+            data = {k: v for k, v in data.items() if k in allowed}
+        return model(**data)
 
     async def get(self, model: type[R], guild: int, key: int = 0) -> R:
         return await self.find(model, guild, key) or model(guild, key)
@@ -596,9 +773,57 @@ class Repository(ABC):
 
         return await self.run(claim)
 
+    async def list_user_ledger(self, guild: int, user_id: int) -> list[EconomyLedger]:
+        rows = await self.ranked(EconomyLedger, guild, None)
+        entries = [
+            EconomyLedger(**{k: v for k, v in row.items() if k in _LEDGER_FIELDS})
+            for row in rows
+            if int(row.get("user_id", 0)) == user_id
+        ]
+        entries.sort(key=lambda item: (item.ts, item.id))
+        return entries
+
+    async def sum_user_ledger(self, guild: int, user_id: int) -> int:
+        return sum(entry.delta for entry in await self.list_user_ledger(guild, user_id))
+
+    async def get_user_animals(self, guild: int, user_id: int) -> list[UserAnimal]:
+        from bot.services.zoo import SPECIES
+
+        zoo = await self.get(UserZooData, guild, user_id)
+        locked_set = set(zoo.locked_animals)
+        items: list[UserAnimal] = []
+        for animal_id, count in sorted(zoo.animals.items()):
+            rarity = SPECIES[animal_id].tier if animal_id in SPECIES else "common"
+            items.append(
+                UserAnimal(
+                    guild_id=guild,
+                    user_id=user_id,
+                    animal_id=animal_id,
+                    rarity=rarity,
+                    count=count,
+                    locked=animal_id in locked_set,
+                )
+            )
+        return items
+
+    async def get_user_inventory(self, guild: int, user_id: int) -> list[UserInventoryItem]:
+        wallet = await self.get(UserEconomy, guild, user_id)
+        return [
+            UserInventoryItem(
+                guild_id=guild,
+                user_id=user_id,
+                item_id=item_id,
+                quantity=qty,
+                metadata={"type": "shop_item"},
+            )
+            for item_id, qty in sorted(wallet.inventory.items())
+            if qty > 0
+        ]
+
 
 class SQLiteTransaction(Transaction):
     def __init__(self, connection: aiosqlite.Connection) -> None:
+        super().__init__()
         self.connection = connection
 
     async def read(self, bucket: str, guild: int, key: int) -> Document | None:
@@ -609,7 +834,7 @@ class SQLiteTransaction(Transaction):
             row = await cursor.fetchone()
         return json.loads(row[0]) if row else None
 
-    async def put(self, item: Record) -> None:
+    async def _put_raw(self, item: Record) -> None:
         await self.connection.execute(
             "INSERT INTO records VALUES (?,?,?,?,?) ON CONFLICT(bucket,guild,id) "
             "DO UPDATE SET score=excluded.score, body=excluded.body",
@@ -650,6 +875,7 @@ class SQLiteRepository(Repository):
     async def run(self, operation: Callable[[Transaction], Awaitable[T]]) -> T:
         async with self.lock:
             connection = self.tx.connection
+            self.tx.reset_tracking()
             try:
                 await connection.execute("BEGIN IMMEDIATE")
                 result = await operation(self.tx)
@@ -658,6 +884,8 @@ class SQLiteRepository(Repository):
             except BaseException:
                 await connection.rollback()
                 raise
+            finally:
+                self.tx.reset_tracking()
 
     async def close(self) -> None:
         await self.tx.connection.close()
@@ -665,6 +893,7 @@ class SQLiteRepository(Repository):
 
 class MongoTransaction(Transaction):
     def __init__(self, collection: Any, session: AsyncIOMotorClientSession) -> None:
+        super().__init__()
         self.collection = collection
         self.session = session
 
@@ -679,7 +908,7 @@ class MongoTransaction(Transaction):
         )
         return doc["body"] if doc else None
 
-    async def put(self, item: Record) -> None:
+    async def _put_raw(self, item: Record) -> None:
         identity = self.identity(item.bucket, item.guild_id, item.id)
         await self.collection.replace_one(
             {"_id": identity},

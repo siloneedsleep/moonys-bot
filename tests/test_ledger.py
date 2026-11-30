@@ -67,7 +67,7 @@ class LedgerTests(unittest.IsolatedAsyncioTestCase):
         self.now += 2 * 86400
         await self.ledger.earn(1, 11, "daily")
         wallet = await self.repo.get(UserEconomy, 1, 11)
-        self.assertEqual((wallet.balance, wallet.streak), (310, 1))
+        self.assertEqual((wallet.balance, wallet.streak), (11600, 1))
         self.assertEqual((await self.repo.get(UserEconomy, 2, 11)).balance, 0)
 
     async def test_daily_resets_at_vietnam_midnight_and_preserves_old_timers(self) -> None:
@@ -122,7 +122,7 @@ class LedgerTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(Problem):
             await self.ledger.household(1, 22, "love")
         await self.ledger.earn(1, 22, "daily")
-        self.assertEqual((await self.repo.get(UserEconomy, 1, 22)).balance, 105)
+        self.assertEqual((await self.repo.get(UserEconomy, 1, 22)).balance, 525)
         self.now += 86400
         await self.ledger.household(1, 22, "love")
         self.assertIn("21", await self.ledger.ranking(1, True))

@@ -36,7 +36,6 @@ from bot.services.games import (
 from bot.services.progression import (
     MAX_ENTRY,
     MIN_ENTRY,
-    gain,
     parse_amount,
     parse_bet_amount,
     period,
@@ -66,23 +65,26 @@ class RulesTests(unittest.TestCase):
         for raw in ["1,00", "1e5", "1.2", "1.0001k", "-1", "1.5m0"]:
             with self.assertRaises(ValueError):
                 parse_amount(raw)
-        for xp, level in [(100, 1), (2500, 5), (10000, 10), (1000000, 100)]:
-            self.assertEqual(UserEconomy(1, 1, xp=xp).level, level)
+        from bot.economy.config import xp_needed_for_level
+
+        self.assertEqual(xp_needed_for_level(1), 155)
+        self.assertEqual(xp_needed_for_level(2), 220)
+        self.assertEqual(xp_needed_for_level(13), 1595)
 
     def test_sender_receiver_caps_reset_and_exemption(self):
         now = 16 * 3600 + 3599
-        a = UserEconomy(1, 1, balance=200000, xp=400)
-        b = UserEconomy(1, 2)
-        transfer(a, b, "25k", False, now)
+        a = UserEconomy(1, 1, balance=200000, level=3)
+        b = UserEconomy(1, 2, level=1)
+        transfer(a, b, "50k", False, now)
         with self.assertRaises(Problem):
             transfer(a, b, "1", False, now)
-        gain(b, 900)
+        b.level = 3
         transfer(a, b, "25k", False, now)
         with self.assertRaises(Problem):
             transfer(a, b, "1", False, now)
         transfer(a, b, "10k", True, now)
         self.assertEqual(
-            (a.daily_given_amount, b.daily_received_amount), (50000, 50000)
+            (a.daily_given_amount, b.daily_received_amount), (75000, 75000)
         )
         self.assertNotEqual(period(now)[0], period(now + 1)[0])
         transfer(a, b, "1", False, now + 1)
@@ -92,17 +94,20 @@ class RulesTests(unittest.TestCase):
         sender = UserEconomy(1, 1, balance=100_000)
         receiver = UserEconomy(1, 2)
         with self.assertRaises(Problem):
-            transfer(sender, receiver, "30k", True, 100, False)
+            transfer(sender, receiver, "60k", True, 100, False)
         transfer(sender, receiver, "20k", True, 100, False)
         self.assertEqual((sender.daily_given_amount, receiver.daily_received_amount), (0, 20_000))
 
     def test_quest_credit_once_per_date(self):
+        from bot.economy.engine import QUEST_POOL
+
         user = UserEconomy(1, 1)
         refresh(user, 20)
         self.assertEqual(len(set(user.quests)), 3)
+        first_q = user.quests[0]
         for _ in range(10):
-            record_event(user, user.quests[0], 20)
-        self.assertEqual(user.balance, 120)
+            record_event(user, first_q, 20)
+        self.assertEqual(user.balance, QUEST_POOL[first_q].reward_coins)
         self.assertEqual(len(user.quest_claims), 1)
         refresh(user, 20 + 86400)
         self.assertFalse(user.quest_claims)
@@ -116,9 +121,9 @@ class RulesTests(unittest.TestCase):
             parse_bet_amount("49", 5_000)
         self.assertEqual(parse_bet_amount("1.5k", 5_000), 1500)
 
-        for sym, mult in zip(SYMBOLS, (3, 4, 5, 6, 8, 10), strict=True):
+        for sym, mult in zip(SYMBOLS, (1, 2, 3, 4, 4, 10), strict=True):
             self.assertEqual(slots_payout([sym] * 3, 100), 100 * mult)
-        self.assertEqual(slots_payout(["🍒", "🍒", "💎"], 101), 151)
+        self.assertEqual(slots_payout(["🍒", "🍒", "💎"], 101), 101)
         self.assertEqual(slots_payout(["🍒", "🍋", "💎"], 100), 0)
         with self.assertRaises(ValueError):
             slots_payout(["🍒", "🍒"], 100)
@@ -191,7 +196,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         results = await asyncio.gather(*(cog.use.callback(cog, self.ctx, "xp_booster") for _ in range(2)), return_exceptions=True)
         self.assertEqual(sum(isinstance(result, Problem) for result in results), 1)
         wallet = await self.bot.db.get(UserEconomy, 99, 101)
-        self.assertEqual((wallet.balance, wallet.xp, wallet.inventory["xp_booster"]), (700, 105, 0))
+        self.assertEqual((wallet.balance, wallet.xp, wallet.inventory["xp_booster"]), (700, 100, 0))
 
     async def test_drop_claim_and_timeout_cannot_double_pay(self):
         await self.bot.db.save(UserEconomy(99, 101, balance=500))
@@ -295,7 +300,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
                 if action == "insufficient":
                     await self.bot.db.save(UserEconomy(99, 101, balance=50))
                 elif action == "quota":
-                    receiver = UserEconomy(99, 102, balance=0, daily_received_amount=25000)
+                    receiver = UserEconomy(99, 102, balance=0, daily_received_amount=50000)
                     from bot.services.progression import period
                     receiver.daily_limit_date = period(self.now)[0]
                     await self.bot.db.save(receiver)
@@ -492,9 +497,9 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RankDenied):
             await admin.manage_admins(self.ctx, "add", self.target)
         await admin.edit_profile(self.ctx, self.target, "level", "set", "5")
-        await admin.edit_profile(self.ctx, self.target, "xp", "remove", "900")
+        await admin.edit_profile(self.ctx, self.target, "xp", "remove", "400")
         row = await self.bot.db.get(UserEconomy, 99, 102)
-        self.assertEqual((row.level, row.xp), (4, 1600))
+        self.assertEqual((row.level, row.xp), (3, 275))
         info = discover_commands(self.bot)
         for name in ["admin", "admin set-exp"]:
             self.assertFalse(await can_view_command(self.bot, info[name], self.target))
@@ -581,7 +586,8 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         )
         animals = self.bot.get_cog("Animals")
         await animals.strike(99, 101, 1)
-        self.assertEqual((await self.bot.db.get(UserEconomy, 99, 102)).balance, 999)
+        # 999 damage payout + Level 2 reward (5,000 * 2 = 10,000) from +199 XP
+        self.assertEqual((await self.bot.db.get(UserEconomy, 99, 102)).balance, 10999)
         with self.assertRaises(Problem):
             await animals.strike(99, 101, 1)
 
@@ -660,22 +666,26 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
             await self.bot.on_message(message)
             await self.bot.on_message(message)
             row = await self.bot.db.get(UserEconomy, ALLOWED_GUILD_ID, 101)
-            self.assertTrue(15 <= row.xp <= 25)
+            self.assertTrue(510 <= row.xp_today <= 515)
             self.now += 60
             message.content = "m!test"
             await self.bot.on_message(message)
             self.assertEqual(
-                (await self.bot.db.get(UserEconomy, ALLOWED_GUILD_ID, 101)).xp, row.xp
+                (await self.bot.db.get(UserEconomy, ALLOWED_GUILD_ID, 101)).xp_today,
+                row.xp_today,
             )
             message.content = "xin chào"
             await self.bot.on_message(message)
             self.assertGreater(
-                (await self.bot.db.get(UserEconomy, ALLOWED_GUILD_ID, 101)).xp, row.xp
+                (await self.bot.db.get(UserEconomy, ALLOWED_GUILD_ID, 101)).xp_today,
+                row.xp_today,
             )
 
     async def test_autohunt_claim_and_equipment(self):
+        from bot.database.models import HuntbotState
+
         animals = self.bot.get_cog("Animals")
-        await self.bot.db.save(UserEconomy(99, 101, balance=100))
+        await self.bot.db.save(UserEconomy(99, 101, balance=100, essence=5, weapon_crates=1))
         await self.bot.db.save(
             UserZooData(99, 101, animals={"rabbit": 2}, essence=5, weapon_crates=1)
         )
@@ -684,16 +694,24 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         await animals.equip.callback(animals, self.ctx, "1", 1)
         with self.assertRaises(Problem):
             await animals.dismantle.callback(animals, self.ctx, "1")
-        await animals.autohunt.callback(animals, self.ctx, 2)
-        self.assertEqual((await self.bot.db.get(UserEconomy, 99, 101)).balance, 84)
-        await animals.autohunt.callback(animals, self.ctx, None)
-        self.now += 120
-        await animals.autohunt.callback(animals, self.ctx, None)
-        await animals.autohunt.callback(animals, self.ctx, None)
-        zoo = await self.bot.db.get(UserZooData, 99, 101)
+        bal_before_hb = (await self.bot.db.get(UserEconomy, 99, 101)).balance
+        await animals.huntbot.callback(animals, self.ctx, "20")
         self.assertEqual(
-            (zoo.essence, zoo.autohunt_ready, sum(zoo.caught_history.values())),
-            (3, 0, 2),
+            (await self.bot.db.get(UserEconomy, 99, 101)).balance,
+            bal_before_hb - 20,
+        )
+        hb_state = await self.bot.db.get(HuntbotState, 99, 101)
+        self.assertEqual((hb_state.run_animals, hb_state.run_cost_paid), (2, 20))
+        self.assertGreater(hb_state.run_ends_at, self.now)
+        await animals.huntbot.callback(animals, self.ctx, None)
+        self.now = hb_state.run_ends_at + 1
+        await animals.huntbot.callback(animals, self.ctx, None)
+        await animals.huntbot.callback(animals, self.ctx, None)
+        zoo = await self.bot.db.get(UserZooData, 99, 101)
+        hb_after = await self.bot.db.get(HuntbotState, 99, 101)
+        self.assertEqual(
+            (hb_after.run_ends_at, sum(zoo.caught_history.values())),
+            (0, 2),
         )
 
     async def test_arcade_commands_category_aliases_and_help(self):
@@ -796,7 +814,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(sum(isinstance(r, Problem) for r in results), 1)
         wallet = await self.bot.db.get(UserEconomy, 99, 101)
-        self.assertEqual((wallet.balance, wallet.xp, wallet.inventory.get("mystery_box", 0)), (1000, 40, 0))
+        self.assertEqual((wallet.balance, wallet.xp, wallet.inventory.get("mystery_box", 0)), (1000, 35, 0))
 
         admin = self.bot.get_cog("Admin")
         self.ctx.author = self.user(909)
@@ -822,7 +840,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.bot.db.get(UserEconomy, 99, 101)).balance, 1000)
 
         self.now += 6
-        await economy.coinflip.callback(economy, self.ctx, "100")
+        await economy.coinflip.callback(economy, self.ctx, "100", "pick")
         view = self.ctx.send.await_args.kwargs["view"]
         view.message = msg
         await view.on_timeout()

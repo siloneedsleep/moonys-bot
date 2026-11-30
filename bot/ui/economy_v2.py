@@ -8,11 +8,25 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 import discord
 
-from bot.database.models import CoupleData, UserEconomy
-from bot.services.accounts import accounts, is_give_limit_exempt
+from bot.database.models import CoupleData, HuntbotState, UserEconomy
+from bot.economy.config import (
+    HUNTBOT_MAX_LEVELS,
+    HUNTBOT_TRAITS,
+    daily_give_limit,
+    huntbot_cost_per_animal,
+    huntbot_gain_per_hour,
+    huntbot_max_animals,
+    huntbot_max_hours,
+    huntbot_rate_per_hour,
+    huntbot_upgrade_cost,
+    huntbot_xp_per_hour,
+    vn_date_str,
+    xp_needed_for_level,
+)
+from bot.economy.engine import refresh_give_quota, transfer_give
+from bot.services.accounts import is_give_limit_exempt
 from bot.services.games import Round
 from bot.services.ledger import CATALOG, JOB_KEYS
-from bot.services.progression import refresh, transfer
 from bot.ui.games_v2 import game_container, result_status
 from bot.ui.v2_factory import (
     BaseV2LayoutView,
@@ -32,15 +46,7 @@ if TYPE_CHECKING:
     from bot.main import Moonys
 
 PODIUM_MEDALS = ("🥇", "🥈", "🥉")
-ITEM_EMOJIS: dict[str, str] = {
-    "ring": "💍",
-    "charm": "🍀",
-    "shield": "🛡️",
-    "xp_booster": "✨",
-    "mystery_box": "🎁",
-    "color": "🎨",
-}
-ShopCategory = Literal["all", "rings", "items", "perks"]
+ShopCategory = Literal["all", "rings", "items", "boxes", "perks"]
 
 
 class GiveButton(discord.ui.Button["GiveConfirmationView"]):
@@ -58,23 +64,63 @@ class GiveButton(discord.ui.Button["GiveConfirmationView"]):
 
 
 class GiveConfirmationView(BaseV2LayoutView):
-    def __init__(self, bot: Moonys, guild: discord.Guild, sender: discord.Member,
-                 recipient: discord.Member, amount: int, *, lang: str = DEFAULT_LANGUAGE) -> None:
+    def __init__(
+        self,
+        bot: Moonys,
+        guild: discord.Guild,
+        sender: discord.Member,
+        recipient: discord.Member,
+        amount: int,
+        *,
+        lang: str = DEFAULT_LANGUAGE,
+    ) -> None:
         super().__init__(author_id=sender.id, lang=lang, timeout=60.0)
-        self.bot, self.guild, self.sender, self.recipient = bot, guild, sender, recipient
+        self.bot, self.guild, self.sender, self.recipient = (
+            bot,
+            guild,
+            sender,
+            recipient,
+        )
         self.amount = amount
         self._lock = asyncio.Lock()
         self._build("give.prompt", V2Palette.WARNING, controls=True)
 
-    def _build(self, key: str, color: V2Palette, *, controls: bool = False, error: str = "") -> None:
+    def _build(
+        self,
+        key: str,
+        color: V2Palette,
+        *,
+        controls: bool = False,
+        error: str = "",
+    ) -> None:
         self.clear_items()
-        detail = t(self.lang, key, sender=self.sender.mention, recipient=self.recipient.mention,
-                   amount=self.amount, error=error)
-        rows = [discord.ui.ActionRow(GiveButton(True, self.lang), GiveButton(False, self.lang))] if controls else []
-        self.add_item(ComponentV2Factory.build_container(
-            title=t(self.lang, "owo.give"), emoji="💸", sections=[detail],
-            action_rows=rows, accent_color=color, thumbnail_url=user_avatar_url(self.sender),
-        ))
+        detail = t(
+            self.lang,
+            key,
+            sender=self.sender.mention,
+            recipient=self.recipient.mention,
+            amount=self.amount,
+            error=error,
+        )
+        rows = (
+            [
+                discord.ui.ActionRow(
+                    GiveButton(True, self.lang), GiveButton(False, self.lang)
+                )
+            ]
+            if controls
+            else []
+        )
+        self.add_item(
+            ComponentV2Factory.build_container(
+                title=t(self.lang, "owo.give"),
+                emoji="💸",
+                sections=[detail],
+                action_rows=rows,
+                accent_color=color,
+                thumbnail_url=user_avatar_url(self.sender),
+            )
+        )
 
     async def decide(self, interaction: discord.Interaction, confirm: bool) -> None:
         if not await self.interaction_check(interaction):
@@ -89,7 +135,9 @@ class GiveConfirmationView(BaseV2LayoutView):
             self.lang = await guild_lang(self.bot, self.guild.id)
             if confirm:
                 try:
-                    reason = await restriction(self.bot, interaction.user, interaction.channel, "ECONOMY")
+                    reason = await restriction(
+                        self.bot, interaction.user, interaction.channel, "ECONOMY"
+                    )
                     if reason:
                         raise Problem(reason)
                     sender = self.guild.get_member(self.sender.id)
@@ -98,12 +146,28 @@ class GiveConfirmationView(BaseV2LayoutView):
                         raise Problem.from_key("give.member_unavailable")
                     exempt = await is_give_limit_exempt(self.bot, sender)
                     receiver_exempt = await is_give_limit_exempt(self.bot, recipient)
-                    await accounts(self.bot.db, self.guild.id, (sender.id, recipient.id),
-                                   lambda a, b: transfer(a, b, str(self.amount), exempt, self.bot.ledger.clock(), receiver_exempt))
+                    now = self.bot.ledger.clock()
+                    await self.bot.db.mutate(
+                        self.guild.id,
+                        (sender.id, recipient.id),
+                        lambda tx: transfer_give(
+                            tx,
+                            self.guild.id,
+                            sender.id,
+                            recipient.id,
+                            self.amount,
+                            sender_exempt=exempt,
+                            receiver_exempt=receiver_exempt,
+                            receiver_is_bot=recipient.bot,
+                            now=now,
+                        ),
+                    )
                 except Problem as exc:
                     self.done = True
                     self.stop()
-                    self._build("give.failed", V2Palette.DANGER, error=exc.render(self.lang))
+                    self._build(
+                        "give.failed", V2Palette.DANGER, error=exc.render(self.lang)
+                    )
                 else:
                     self.done = True
                     self.stop()
@@ -112,7 +176,9 @@ class GiveConfirmationView(BaseV2LayoutView):
                 self.done = True
                 self.stop()
                 self._build("give.cancelled", V2Palette.SLATE)
-            await ComponentV2Factory.edit_v2(interaction, self, allowed_mentions=discord.AllowedMentions.none())
+            await ComponentV2Factory.edit_v2(
+                interaction, self, allowed_mentions=discord.AllowedMentions.none()
+            )
 
     async def on_timeout(self) -> None:
         async with self._lock:
@@ -122,23 +188,47 @@ class GiveConfirmationView(BaseV2LayoutView):
             self.stop()
             self._build("give.expired", V2Palette.SLATE)
             if self.message is not None:
-                await attempt("Đóng xác nhận chuyển tiền", self.message.edit(view=self, allowed_mentions=discord.AllowedMentions.none()))
+                await attempt(
+                    "Đóng xác nhận chuyển tiền",
+                    self.message.edit(
+                        view=self, allowed_mentions=discord.AllowedMentions.none()
+                    ),
+                )
             elif self.interaction is not None:
-                await attempt("Đóng xác nhận chuyển tiền", self.interaction.edit_original_response(view=self, allowed_mentions=discord.AllowedMentions.none()))
+                await attempt(
+                    "Đóng xác nhận chuyển tiền",
+                    self.interaction.edit_original_response(
+                        view=self, allowed_mentions=discord.AllowedMentions.none()
+                    ),
+                )
 
 
 SHOP_CATEGORIES: dict[ShopCategory, tuple[str, ...]] = {
-    "all": ("ring", "charm", "shield", "xp_booster", "mystery_box", "color"),
-    "rings": ("ring",),
+    "all": (
+        "ring",
+        "silver_ring",
+        "gold_ring",
+        "diamond_ring",
+        "charm",
+        "shield",
+        "xp_booster",
+        "mystery_box",
+        "lootbox",
+        "weapon_crate",
+        "color",
+    ),
+    "rings": ("ring", "silver_ring", "gold_ring", "diamond_ring"),
     "items": ("charm", "shield", "xp_booster", "mystery_box"),
+    "boxes": ("lootbox", "weapon_crate"),
     "perks": ("color",),
 }
+
 CATEGORY_BUTTONS: tuple[tuple[ShopCategory, str, str], ...] = (
     ("rings", "💍", "economy.shop.cat.rings"),
     ("items", "🛡️", "economy.shop.cat.items"),
+    ("boxes", "📦", "economy.shop.cat.boxes"),
     ("perks", "🎨", "economy.shop.cat.perks"),
 )
-
 
 _avatar_url = user_avatar_url
 _guild_icon_url = guild_icon_url
@@ -221,7 +311,11 @@ class LeaderboardV2View(BaseV2LayoutView):
                 if self.couples
                 else f"<@{row['id']}>"
             )
-            value = int(row.get("love_points" if self.couples else "balance", 0))
+            value = (
+                int(row.get("love_points", 0))
+                if self.couples
+                else int(row.get("wallet", row.get("balance", 0))) + int(row.get("bank", 0))
+            )
             lines.append(f"{badge} {who} • `{value:,}` {unit}")
 
         body = "\n".join(lines) if lines else t(self.lang, "economy.leaderboard_empty")
@@ -330,10 +424,10 @@ class BalanceV2View(BaseV2LayoutView):
 
     def _build(self) -> None:
         self.clear_items()
-        bank = self.couple.bank if self.couple is not None else 0
-        net = self.wallet.balance + self.wallet.bank
+        couple_bank = self.couple.bank if self.couple is not None else 0
+        net = self.wallet.wallet + self.wallet.bank
         bank_text = (
-            t(self.lang, "economy.bal.bank_value", bank=bank)
+            t(self.lang, "economy.bal.bank_value", bank=couple_bank)
             if self.couple is not None
             else t(self.lang, "economy.bal.not_married")
         )
@@ -343,18 +437,21 @@ class BalanceV2View(BaseV2LayoutView):
                 t(
                     self.lang,
                     "economy.bal.wealth_body",
-                    cash=self.wallet.balance,
+                    cash=self.wallet.wallet,
                     bank_text=bank_text,
                     net=net,
                 ),
             ]
         )
         if self.couple is not None:
-            wealth_block += "\n" + t(self.lang, "economy.bal.combined", total=net + bank)
+            wealth_block += "\n" + t(
+                self.lang, "economy.bal.combined", total=net + couple_bank
+            )
 
         tier = min(len(JOB_KEYS) - 1, self.wallet.jobs // 5)
         job_title = t(self.lang, JOB_KEYS[tier])
-        streak_bar = render_progress_bar(min(self.wallet.streak, 10), 10)
+        streak_val = self.wallet.daily_streak or self.wallet.streak
+        streak_bar = render_progress_bar(min(streak_val, 10), 10)
         progress_block = "\n".join(
             [
                 t(self.lang, "economy.bal.progress_header"),
@@ -362,7 +459,7 @@ class BalanceV2View(BaseV2LayoutView):
                     self.lang,
                     "economy.bal.progress_body",
                     bar=streak_bar,
-                    streak=self.wallet.streak,
+                    streak=streak_val,
                     job=job_title,
                     jobs=self.wallet.jobs,
                 ),
@@ -374,19 +471,41 @@ class BalanceV2View(BaseV2LayoutView):
             for k, v in self.wallet.inventory.items()
             if v
         ]
+        if self.wallet.lootboxes:
+            inv_items.append(
+                f"• {t(self.lang, 'economy.item_name.lootbox')}: `×{self.wallet.lootboxes:,}`"
+            )
+        if self.wallet.weapon_crates:
+            inv_items.append(
+                f"• {t(self.lang, 'economy.item_name.weapon_crate')}: `×{self.wallet.weapon_crates:,}`"
+            )
+        if self.wallet.weapon_shards:
+            inv_items.append(
+                f"• {t(self.lang, 'economy.item_name.weapon_shards')}: `×{self.wallet.weapon_shards:,}`"
+            )
+        if self.wallet.essence:
+            inv_items.append(f"• ✨ Essence: `×{self.wallet.essence:,}`")
         inv_text = "\n".join(inv_items) or t(self.lang, "economy.inventory_empty")
         inventory_block = f"{t(self.lang, 'economy.bal.inventory_header')}\n{inv_text}"
 
         sections: list[str] = []
         if self.notice:
             sections.append(f"> ✅ {self.notice}")
-        refresh(self.wallet, time.time())
-        limit = self.wallet.level * 25_000
-        start = 100 * self.wallet.level ** 2 if self.wallet.level > 1 else 0
-        end = 100 * (self.wallet.level + 1) ** 2
-        profile = t(self.lang, "owo.profile", bank=self.wallet.bank, level=self.wallet.level, xp=self.wallet.xp, end=end,
-                    bar=render_progress_bar(self.wallet.xp - start, end - start), send=max(0, limit-self.wallet.daily_given_amount),
-                    receive=max(0, limit-self.wallet.daily_received_amount))
+        now_ts = self.bot.ledger.clock() if hasattr(self.bot, "ledger") else time.time()
+        refresh_give_quota(self.wallet, vn_date_str(now_ts))
+        limit = daily_give_limit(self.wallet.level)
+        needed = xp_needed_for_level(self.wallet.level)
+        profile = t(
+            self.lang,
+            "owo.profile",
+            bank=self.wallet.bank,
+            level=self.wallet.level,
+            xp=self.wallet.xp,
+            end=needed,
+            bar=render_progress_bar(self.wallet.xp, needed),
+            send=max(0, limit - self.wallet.give_sent_today),
+            receive=max(0, limit - self.wallet.give_recv_today),
+        )
         sections.extend([wealth_block, profile, progress_block, inventory_block])
 
         rows: list[discord.ui.ActionRow[Any]] = []
@@ -448,7 +567,7 @@ class BalanceV2View(BaseV2LayoutView):
                 self.bot,
                 self.guild,
                 interaction.user,
-                wallet.balance,
+                wallet.wallet,
                 lang=self.lang,
             )
             await ComponentV2Factory.send_v2(
@@ -459,8 +578,11 @@ class BalanceV2View(BaseV2LayoutView):
             )
             return
 
+        is_booster = getattr(interaction.user, "premium_since", None) is not None
         async with self.bot.locks.for_key(("econ", self.guild.id, self.caller_id)):
-            earned = await self.bot.ledger.earn(self.guild.id, self.caller_id, action)
+            earned = await self.bot.ledger.earn(
+                self.guild.id, self.caller_id, action, is_booster=is_booster
+            )
             self.wallet = await self.bot.db.get(
                 UserEconomy, self.guild.id, self.caller_id
             )
@@ -521,7 +643,7 @@ class ColorHexModal(MoonModal):
             wallet = await self.shop_view.bot.db.get(
                 UserEconomy, guild.id, self.member.id
             )
-            self.shop_view.balance = wallet.balance
+            self.shop_view.balance = wallet.wallet
             self.shop_view.notice = receipt
             self.shop_view.lang = await guild_lang(self.shop_view.bot, guild.id)
             self.shop_view._build()
@@ -568,7 +690,7 @@ class ShopBuySelect(discord.ui.Select["ShopV2View"]):
             placeholder=t(lang, "economy.shop.select_placeholder")[:150],
             min_values=1,
             max_values=1,
-            options=options,
+            options=options[:25],
         )
 
     async def callback(self, interaction: discord.Interaction) -> None:
@@ -606,6 +728,7 @@ class ShopV2View(BaseV2LayoutView):
             f"▸ **{t(self.lang, f'economy.item_name.{name}')}** (`{name}`) • `{CATALOG[name].price:,}` MoonCoin\n"
             f"• {t(self.lang, CATALOG[name].description_key)}"
             for name in item_keys
+            if name in CATALOG
         ]
         sections: list[str] = []
         if self.notice:
@@ -654,7 +777,7 @@ class ShopV2View(BaseV2LayoutView):
             self.category = "all" if self.category == category else category
             self.lang = await guild_lang(self.bot, self.guild.id)
             wallet = await self.bot.db.get(UserEconomy, self.guild.id, self.caller.id)
-            self.balance = wallet.balance
+            self.balance = wallet.wallet
             self._build()
             await ComponentV2Factory.edit_v2(interaction, self)
 
@@ -681,9 +804,11 @@ class ShopV2View(BaseV2LayoutView):
             return
 
         async with self.bot.locks.for_key(("econ", self.guild.id, self.caller.id)):
-            receipt = await self.bot.ledger.buy(self.guild.id, self.caller.id, item_key)
+            receipt = await self.bot.ledger.buy(
+                self.guild.id, self.caller.id, item_key
+            )
             wallet = await self.bot.db.get(UserEconomy, self.guild.id, self.caller.id)
-            self.balance = wallet.balance
+            self.balance = wallet.wallet
             self.notice = receipt
             self._build()
             await ComponentV2Factory.edit_v2(interaction, self)
@@ -760,8 +885,12 @@ class CoinflipV2View(BaseV2LayoutView):
         )
         self.add_item(
             game_container(
-                discord.utils.escape_markdown(str(self.caller.display_name)), self.bet, "coinflip", self.lang,
-                details=["🪙  ◯  /  🦅"], status=t(self.lang, "game.coinflip_pick"),
+                discord.utils.escape_markdown(str(self.caller.display_name)),
+                self.bet,
+                "coinflip",
+                self.lang,
+                details=["🪙  ◯  /  🦅"],
+                status=t(self.lang, "game.coinflip_pick"),
             )
         )
         self.add_item(controls)
@@ -772,10 +901,17 @@ class CoinflipV2View(BaseV2LayoutView):
         if landed is None:
             status = t(self.lang, "owo.forfeit") + "\n" + status
         self.clear_items()
-        self.add_item(game_container(
-            discord.utils.escape_markdown(str(self.caller.display_name)), self.bet, "coinflip", self.lang,
-            details=details, status=status, color=color,
-        ))
+        self.add_item(
+            game_container(
+                discord.utils.escape_markdown(str(self.caller.display_name)),
+                self.bet,
+                "coinflip",
+                self.lang,
+                details=details,
+                status=status,
+                color=color,
+            )
+        )
 
     async def flip(
         self, interaction: discord.Interaction, side: Literal["heads", "tails"]
@@ -816,16 +952,19 @@ def build_earn_v2_card(
 ) -> BaseV2LayoutView:
     extra_lines: list[str] = []
     if action == "daily":
+        streak_val = wallet.daily_streak or wallet.streak
         extra_lines.append(
             t(
                 lang,
                 "economy.earn.streak_line",
-                bar=render_progress_bar(min(wallet.streak, 10), 10),
-                streak=wallet.streak,
+                bar=render_progress_bar(min(streak_val, 30), 30),
+                streak=streak_val,
             )
         )
     elif action == "work":
-        shift_progress = 5 if (wallet.jobs > 0 and wallet.jobs % 5 == 0) else wallet.jobs % 5
+        shift_progress = (
+            5 if (wallet.jobs > 0 and wallet.jobs % 5 == 0) else wallet.jobs % 5
+        )
         extra_lines.append(
             t(
                 lang,
@@ -887,6 +1026,67 @@ def build_rob_v2_card(
         thumbnail_url=_avatar_url(target),
         accent_color=accent_color,
         footer_text=t(lang, "economy.rob.footer"),
+        brand=guild.name,
+        lang=lang,
+    )
+
+
+def build_huntbot_v2_card(
+    guild: discord.Guild,
+    member: discord.abc.User,
+    user: UserEconomy,
+    state: HuntbotState,
+    *,
+    headline: str = "",
+    lang: str = DEFAULT_LANGUAGE,
+) -> BaseV2LayoutView:
+    cost_per = huntbot_cost_per_animal(state.cost)
+    rate = huntbot_rate_per_hour(state.efficiency)
+    max_hrs = huntbot_max_hours(state.duration)
+    max_pets = huntbot_max_animals(state.efficiency, state.duration)
+    gain_hr = huntbot_gain_per_hour(state.gain)
+    xp_hr = huntbot_xp_per_hour(state.experience)
+
+    trait_lines: list[str] = []
+    for trait in HUNTBOT_TRAITS:
+        cur = int(getattr(state, trait))
+        mx = HUNTBOT_MAX_LEVELS[trait]
+        nxt = huntbot_upgrade_cost(trait, cur)
+        cost_txt = f"`{nxt:,}` ✨" if cur < mx else "`MAX`"
+        trait_lines.append(f"• **{trait.title()}**: `Lv.{cur}/{mx}` ({cost_txt})")
+
+    summary = t(
+        lang,
+        "owo.huntbot_stats",
+        rate=rate,
+        hours=f"{max_hrs:g}",
+        max_pets=max_pets,
+        cost=cost_per,
+        gain=gain_hr,
+        xp=xp_hr,
+        essence=user.essence,
+        wallet=user.wallet,
+    )
+    sections: list[str] = []
+    if headline:
+        sections.append(headline)
+    if state.run_ends_at > 0:
+        sections.append(
+            t(
+                lang,
+                "owo.huntbot_running",
+                animals=state.run_animals,
+                ends=state.run_ends_at,
+            )
+        )
+    sections.extend([summary, "\n".join(trait_lines), t(lang, "owo.huntbot_usage")])
+    return ComponentV2Factory.build_card(
+        title=t(lang, "owo.huntbot_title"),
+        emoji="🤖",
+        sections=sections,
+        thumbnail_url=_avatar_url(member),
+        accent_color=V2Palette.BRAND,
+        footer_text=member.display_name,
         brand=guild.name,
         lang=lang,
     )

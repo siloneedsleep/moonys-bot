@@ -1,43 +1,70 @@
 from __future__ import annotations
 
-import random
 from collections import Counter
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import discord
 from discord.ext import commands
 
 from bot.database.adapter import Transaction
-from bot.database.models import BossRaid, UserEconomy, UserZooData
+from bot.database.models import (
+    BossRaid,
+    DailyQuestProgress,
+    HuntbotState,
+    UserEconomy,
+    UserZooData,
+)
+from bot.economy.config import ECON, vn_date_str
+from bot.economy.engine import (
+    add_wallet_cash,
+    apply_xp_gain,
+    checked_amount,
+    dismantle_weapon,
+    manual_hunt,
+    record_daily_action,
+    sell_or_sacrifice_animals,
+    set_animal_lock,
+    start_or_claim_huntbot,
+    sync_zoo_wallet,
+    upgrade_huntbot_trait,
+)
 from bot.services.accounts import card
-from bot.services.progression import checked_amount, gain, record_event
-from bot.services.zoo import SPECIES, catch, convert, fight, fighters
+from bot.services.zoo import SPECIES, catch_animals, fight, fighters
+from bot.ui.economy_v2 import build_earn_v2_card, build_huntbot_v2_card
 from bot.ui.v2_factory import ComponentV2Factory
 from bot.utils.checks import MoonCog, guild_of, hybrid, restriction
 from bot.utils.discord_io import Problem
 from bot.utils.i18n import guild_lang, t
 
+if TYPE_CHECKING:
+    from bot.main import Moonys
 
-def counts(items) -> str:
+
+def counts(items: Any) -> str:
+    counter = items if isinstance(items, Counter) else Counter(items)
     return (
-        " · ".join(f"{SPECIES[k].emoji} ×{v}" for k, v in Counter(items).items() if v)
+        " · ".join(
+            f"{SPECIES[k].emoji} ×{v}"
+            for k, v in counter.items()
+            if v and k in SPECIES
+        )
         or "∅"
     )
 
 
-def cooldown(wallet: UserEconomy, action: str, now: int, seconds: int):
+def cooldown(wallet: UserEconomy, action: str, now: int, seconds: int) -> None:
     ready = wallet.timers.get(action, -seconds) + seconds
     if now < ready:
         raise Problem.from_key("owo.wait", ready=ready)
     wallet.timers[action] = now
 
 
-class RaidButton(discord.ui.Button):
-    def __init__(self, cog, guild: int, round_id: int, lang: str):
+class RaidButton(discord.ui.Button[Any]):
+    def __init__(self, cog: Animals, guild: int, round_id: int, lang: str) -> None:
         super().__init__(label=t(lang, "owo.attack"), emoji="⚔️")
         self.cog, self.guild, self.round_id, self.lang = cog, guild, round_id, lang
 
-    async def callback(self, interaction: discord.Interaction):
+    async def callback(self, interaction: discord.Interaction) -> None:
         reason = await restriction(
             self.cog.bot, interaction.user, interaction.channel, "ECONOMY"
         )
@@ -53,14 +80,15 @@ class RaidButton(discord.ui.Button):
 
 
 class Animals(MoonCog):
-    async def change(self, ctx, action):
+    async def change(self, ctx: commands.Context[Any], action: Any) -> Any:
         guild, uid = guild_of(ctx).id, ctx.author.id
         lang = await guild_lang(self.bot, guild)
         now = int(self.bot.ledger.clock())
 
-        async def update(tx: Transaction):
+        async def update(tx: Transaction) -> Any:
             wallet = await tx.get(UserEconomy, guild, uid)
             zoo = await tx.get(UserZooData, guild, uid)
+            sync_zoo_wallet(wallet, zoo)
             result = action(wallet, zoo, now, lang)
             await tx.put(wallet)
             await tx.put(zoo)
@@ -68,144 +96,239 @@ class Animals(MoonCog):
 
         return await self.bot.db.mutate(guild, (uid,), update)
 
-    async def hunt_animals(self, ctx):
-        def hunt(wallet, zoo, now, lang):
-            cooldown(wallet, "hunt", now, 15)
-            rng = self.bot.ledger.random
-            charm = wallet.inventory.get("charm", 0)
-            caught = catch(
-                zoo, rng, rng.randint(1, 3), wallet.luck_points + 5 * bool(charm)
-            )
-            record_event(wallet, "hunt", now)
-            return counts(caught) + (
-                " · " + t(lang, "economy.item_name.charm") if charm else ""
-            )
+    async def hunt_animals(self, ctx: commands.Context[Any]) -> None:
+        guild = guild_of(ctx)
+        lang = await guild_lang(self.bot, guild.id)
+        now = float(self.bot.ledger.clock())
+        rng = self.bot.ledger.random
 
-        await card(ctx, "owo.task.hunt", await self.change(ctx, hunt))
+        outcome = await self.bot.db.mutate(
+            guild.id,
+            (ctx.author.id,),
+            lambda tx: manual_hunt(tx, guild.id, ctx.author.id, now=now, rng=rng),
+        )
+        wallet = await self.bot.db.get(UserEconomy, guild.id, ctx.author.id)
+        parts = [f"{counts(outcome.caught)} · −{outcome.cost_paid} MC"]
+        if outcome.lootbox_dropped:
+            parts.append(f"🎁 +1 {t(lang, 'economy.item_name.lootbox')}")
+        if outcome.charm_used:
+            parts.append(t(lang, "economy.item_name.charm"))
+        if outcome.checklist_bonus_coins > 0:
+            parts.append(f"✅ +{outcome.checklist_bonus_coins:,} MC")
+        v2_card = build_earn_v2_card(
+            guild, ctx.author, "hunt", " · ".join(parts), wallet, lang=lang
+        )
+        await ComponentV2Factory.send_v2(ctx, v2_card, action="Gửi kết quả săn thú")
 
     @hybrid("ECONOMY", with_app_command=False)
-    async def zoo(self, ctx: commands.Context, user: discord.Member | None = None):
-        """Xem thú theo độ hiếm và giá trị bộ sưu tập."""
-        data = await self.bot.db.get(
-            UserZooData, guild_of(ctx).id, (user or ctx.author).id
-        )
-        lang = await guild_lang(self.bot, guild_of(ctx).id)
+    async def zoo(
+        self, ctx: commands.Context, user: discord.Member | None = None
+    ) -> None:
+        """Xem thú theo độ hiếm, trạng thái khóa và giá trị bộ sưu tập."""
+        guild_id = guild_of(ctx).id
+        target_id = (user or ctx.author).id
+        wallet = await self.bot.db.get(UserEconomy, guild_id, target_id)
+        data = await self.bot.db.get(UserZooData, guild_id, target_id)
+        sync_zoo_wallet(wallet, data)
+        lang = await guild_lang(self.bot, guild_id)
+        locked_set = set(data.locked_animals)
         value = sum(data.animals.get(k, 0) * s.price for k, s in SPECIES.items())
         lines = [
-            f"{s.tier.title()} · {s.emoji} {s.name if lang == 'vi' else k.title()} ×{data.animals.get(k, 0)}"
+            (
+                f"{'🔒 ' if k in locked_set else ''}{s.tier.title()} · {s.emoji} "
+                f"{s.name if lang == 'vi' else k.title()} ×{data.animals.get(k, 0)}"
+            )
             for k, s in SPECIES.items()
         ]
-        await card(
-            ctx,
-            "Zoo",
-            "\n".join(
-                [f"⭐ {data.zoo_points:,} · {value:,} MC · ✨ {data.essence:,}", *lines]
+        summary = (
+            f"⭐ {data.zoo_points:,} · 💰 {value:,} MC · ✨ {wallet.essence:,} · "
+            f"📦 {wallet.lootboxes:,} · 🧰 {wallet.weapon_crates:,} · 🧩 {wallet.weapon_shards:,}"
+        )
+        await card(ctx, "Zoo", "\n".join([summary, *lines]))
+
+    @hybrid("ECONOMY", with_app_command=False)
+    async def lock(self, ctx: commands.Context, animal: str) -> None:
+        """Khóa thú để không bị bán (/sell) hoặc hiến tế (/sacrifice)."""
+        def do_lock(
+            wallet: UserEconomy, zoo: UserZooData, now: int, lang: str
+        ) -> str:
+            del wallet, now
+            changed = set_animal_lock(zoo, animal, locked=True)
+            labels = ", ".join(f"{SPECIES[k].emoji} `{k}`" for k in changed)
+            return t(lang, "owo.locked_ok", animals=labels)
+
+        await card(ctx, "Zoo", await self.change(ctx, do_lock))
+
+    @hybrid("ECONOMY", with_app_command=False)
+    async def unlock(self, ctx: commands.Context, animal: str) -> None:
+        """Mở khóa thú để cho phép bán (/sell) hoặc hiến tế (/sacrifice)."""
+        def do_unlock(
+            wallet: UserEconomy, zoo: UserZooData, now: int, lang: str
+        ) -> str:
+            del wallet, now
+            changed = set_animal_lock(zoo, animal, locked=False)
+            labels = ", ".join(f"{SPECIES[k].emoji} `{k}`" for k in changed)
+            return t(lang, "owo.unlocked_ok", animals=labels)
+
+        await card(ctx, "Zoo", await self.change(ctx, do_unlock))
+
+    async def trade(
+        self,
+        ctx: commands.Context[Any],
+        selector: str,
+        amount: str,
+        sacrifice: bool,
+    ) -> None:
+        guild_id = guild_of(ctx).id
+        now = self.bot.ledger.clock()
+        reward, count_used = await self.bot.db.mutate(
+            guild_id,
+            (ctx.author.id,),
+            lambda tx: sell_or_sacrifice_animals(
+                tx,
+                guild_id,
+                ctx.author.id,
+                selector,
+                amount,
+                sacrifice=sacrifice,
+                now=now,
             ),
         )
-
-    async def trade(self, ctx, selector, amount, sacrifice):
-        def change(wallet, zoo, now, lang):
-            reward = convert(zoo, selector, amount, sacrifice)
-            if sacrifice:
-                zoo.essence += reward
-            else:
-                wallet.balance += reward
-            return f"+{reward:,} {'✨' if sacrifice else 'MC'}"
-
-        await card(ctx, "Zoo", await self.change(ctx, change))
+        unit = "✨ Essence" if sacrifice else "MC"
+        await card(ctx, "Zoo", f"×{count_used:,} → **+{reward:,} {unit}**")
 
     @hybrid("ECONOMY", with_app_command=False)
     async def sell(
         self, ctx: commands.Context, animal_or_tier: str, amount: str = "all"
-    ):
-        """Bán thú ngoài đội theo loài, độ hiếm hoặc all."""
+    ) -> None:
+        """Bán thú không bị khóa để nhận MoonCoin cố định."""
         await self.trade(ctx, animal_or_tier, amount, False)
 
     @hybrid("ECONOMY", aliases=["sac"], with_app_command=False)
     async def sacrifice(
         self, ctx: commands.Context, animal_or_tier: str, amount: str = "all"
-    ):
-        """Đổi thú ngoài đội lấy tinh chất."""
+    ) -> None:
+        """Hiến tế thú không bị khóa để nhận Essence nâng Huntbot."""
         await self.trade(ctx, animal_or_tier, amount, True)
 
     @hybrid("ECONOMY", aliases=["dex", "owodex"], with_app_command=False)
-    async def moondex(self, ctx: commands.Context, animal: str = "all"):
+    async def moondex(
+        self, ctx: commands.Context, animal: str = "all"
+    ) -> None:
         """Tra mã loài, chỉ số, giá bán và tinh chất."""
         lang = await guild_lang(self.bot, guild_of(ctx).id)
         rows = [
-            f"{s.emoji} **{s.name if lang == 'vi' else key.title()}** ({key}) · {s.tier}\n♥ {s.hp} · ⚔ {s.atk} · {s.price} MC · ✨ {s.essence}"
+            f"{s.emoji} **{s.name if lang == 'vi' else key.title()}** ({key}) · {s.tier}\n♥ {s.hp} · ⚔ {s.atk} · {s.price:,} MC · ✨ {s.essence:,}"
             for key, s in SPECIES.items()
             if animal.lower() in ("all", key, s.tier, s.emoji)
         ]
         await card(ctx, "MoonDex", "\n".join(rows) or "∅")
 
-    async def open_boxes(self, ctx, raw, crates):
-        def change(wallet, zoo, now, lang):
-            rng = self.bot.ledger.random
+    async def open_boxes(
+        self, ctx: commands.Context[Any], raw: str, crates: bool
+    ) -> None:
+        guild_id = guild_of(ctx).id
+        uid = ctx.author.id
+        now = float(self.bot.ledger.clock())
+        rng = self.bot.ledger.random
+
+        async def update(tx: Transaction) -> str:
+            wallet = await tx.get(UserEconomy, guild_id, uid)
+            zoo = await tx.get(UserZooData, guild_id, uid)
+            sync_zoo_wallet(wallet, zoo)
             field = "weapon_crates" if crates else "lootboxes"
-            n = checked_amount(raw, getattr(zoo, field))
+            available = getattr(wallet, field)
+            n = checked_amount(raw, available)
             if n > 100:
                 raise Problem.from_key("owo.batch")
-            setattr(zoo, field, getattr(zoo, field) - n)
+            setattr(wallet, field, available - n)
+            setattr(zoo, field, available - n)
             if crates:
+                minted: list[str] = []
                 for _ in range(n):
-                    zoo.weapons[str(zoo.next_weapon)] = rng.randint(2, 18)
+                    wid = str(zoo.next_weapon)
+                    atk = rng.randint(3, 21)
+                    zoo.weapons[wid] = atk
                     zoo.next_weapon += 1
-                return f"⚔️ ×{n}"
-            return counts(catch(zoo, rng, n, wallet.luck_points))
+                    minted.append(f"⚔️ #{wid} (+{atk} ATK)")
+                summary = "\n".join(minted[:10]) if len(minted) <= 10 else f"⚔️ ×{n}"
+            else:
+                caught = catch_animals(zoo, rng, n, luck=wallet.luck_points)
+                summary = counts(caught)
 
-        await card(ctx, "Zoo", await self.change(ctx, change))
+            progress = await tx.get(DailyQuestProgress, guild_id, uid)
+            await record_daily_action(
+                tx, wallet, progress, "open_box", amount=n, now=now, rng=rng
+            )
+            await tx.put(progress)
+            await tx.put(zoo)
+            await tx.put(wallet)
+            return summary
+
+        await card(ctx, "Zoo", await self.bot.db.mutate(guild_id, (uid,), update))
 
     @hybrid("ECONOMY", aliases=["lb"])
-    async def lootbox(self, ctx: commands.Context, amount: str = "1"):
-        """Mở hộp thú đã nhặt khi săn."""
+    async def lootbox(
+        self, ctx: commands.Context, amount: str = "1"
+    ) -> None:
+        """Mở hộp thú (Lootbox)."""
         await self.open_boxes(ctx, amount, False)
 
     @hybrid("ECONOMY")
-    async def crate(self, ctx: commands.Context, amount: str = "1"):
-        """Mở thùng vũ khí."""
+    async def crate(self, ctx: commands.Context, amount: str = "1") -> None:
+        """Mở hộp vũ khí (Weapon Crate)."""
         await self.open_boxes(ctx, amount, True)
 
     @hybrid("ECONOMY", aliases=["wp"], with_app_command=False)
-    async def weapon(self, ctx: commands.Context):
-        """Xem mã và sức mạnh của vũ khí."""
-        zoo = await self.bot.db.get(UserZooData, guild_of(ctx).id, ctx.author.id)
-        await card(
-            ctx,
-            "Zoo",
-            "\n".join(f"⚔️ #{wid} · +{atk} ATK" for wid, atk in zoo.weapons.items())
-            or "∅",
-        )
+    async def weapon(self, ctx: commands.Context) -> None:
+        """Xem mã vũ khí, sức mạnh và mảnh Weapon Shards."""
+        guild_id = guild_of(ctx).id
+        wallet = await self.bot.db.get(UserEconomy, guild_id, ctx.author.id)
+        zoo = await self.bot.db.get(UserZooData, guild_id, ctx.author.id)
+        sync_zoo_wallet(wallet, zoo)
+        equipped_ids = set(zoo.equipped.values())
+        rows = [
+            f"{'🛡️ ' if wid in equipped_ids else ''}⚔️ #{wid} · +{atk} ATK"
+            for wid, atk in zoo.weapons.items()
+        ]
+        header = f"🧩 Weapon Shards: **{wallet.weapon_shards:,}**"
+        await card(ctx, "Zoo", "\n".join([header, *(rows or ["∅"])]))
 
     @hybrid("ECONOMY", with_app_command=False)
     async def equip(
         self, ctx: commands.Context, weapon_id: str, slot: commands.Range[int, 1, 3]
-    ):
+    ) -> None:
         """Trang bị vũ khí cho một vị trí trong đội."""
-
-        def change(wallet, zoo, now, lang):
-            if weapon_id not in zoo.weapons or slot > len(zoo.team):
+        def do_equip(
+            wallet: UserEconomy, zoo: UserZooData, now: int, lang: str
+        ) -> str:
+            del wallet, now, lang
+            wid = weapon_id.strip().lstrip("#")
+            if wid not in zoo.weapons or slot > len(zoo.team):
                 raise Problem.from_key("owo.slot")
             zoo.equipped = {
-                pet: wid for pet, wid in zoo.equipped.items() if wid != weapon_id
+                pet: w for pet, w in zoo.equipped.items() if w != wid
             }
-            zoo.equipped[zoo.team[slot - 1]] = weapon_id
-            return f"{SPECIES[zoo.team[slot - 1]].emoji} ⚔️ #{weapon_id}"
+            zoo.equipped[zoo.team[slot - 1]] = wid
+            return f"{SPECIES[zoo.team[slot - 1]].emoji} ⚔️ #{wid}"
 
-        await card(ctx, "Zoo", await self.change(ctx, change))
+        await card(ctx, "Zoo", await self.change(ctx, do_equip))
 
     @hybrid("ECONOMY", aliases=["dis"], with_app_command=False)
-    async def dismantle(self, ctx: commands.Context, weapon_id: str):
-        """Tháo vũ khí chưa trang bị để lấy tinh chất."""
-
-        def change(wallet, zoo, now, lang):
-            if weapon_id not in zoo.weapons or weapon_id in zoo.equipped.values():
-                raise Problem.from_key("owo.slot")
-            value = zoo.weapons.pop(weapon_id)
-            zoo.essence += value
-            return f"✨ +{value}"
-
-        await card(ctx, "Zoo", await self.change(ctx, change))
+    async def dismantle(self, ctx: commands.Context, weapon_id: str) -> None:
+        """Tháo vũ khí chưa trang bị để nhận Weapon Shards."""
+        guild_id = guild_of(ctx).id
+        lang = await guild_lang(self.bot, guild_id)
+        shards = await self.bot.db.mutate(
+            guild_id,
+            (ctx.author.id,),
+            lambda tx: dismantle_weapon(tx, guild_id, ctx.author.id, weapon_id),
+        )
+        await card(
+            ctx,
+            "Zoo",
+            t(lang, "owo.dismantled_shards", shards=shards),
+        )
 
     @hybrid("ECONOMY", with_app_command=False)
     async def team(
@@ -213,11 +336,13 @@ class Animals(MoonCog):
         ctx: commands.Context,
         action: Literal["view", "add", "remove"] = "view",
         animal: str = "",
-    ):
+    ) -> None:
         """Chọn tối đa ba loài thú để chiến đấu."""
-
-        def change(wallet, zoo, now, lang):
-            key = animal.lower()
+        def do_team(
+            wallet: UserEconomy, zoo: UserZooData, now: int, lang: str
+        ) -> str:
+            del wallet, now, lang
+            key = animal.lower().strip()
             if action == "add":
                 if len(zoo.team) == 3 or key in zoo.team or not zoo.animals.get(key):
                     raise Problem.from_key("owo.slot")
@@ -231,99 +356,193 @@ class Animals(MoonCog):
                 "\n".join(
                     f"{i}. {SPECIES[k].emoji} {zoo.names.get(k, k)} · {zoo.pet_xp.get(k, 0)} EXP"
                     for i, k in enumerate(zoo.team, 1)
+                    if k in SPECIES
                 )
                 or "∅"
             )
 
-        await card(ctx, "Zoo", await self.change(ctx, change))
+        await card(ctx, "Zoo", await self.change(ctx, do_team))
 
     @hybrid("ECONOMY", with_app_command=False)
     async def rename(
         self, ctx: commands.Context, slot: commands.Range[int, 1, 3], *, new_name: str
-    ):
+    ) -> None:
         """Đặt tên cho thú trong đội."""
-
-        def change(wallet, zoo, now, lang):
+        def do_rename(
+            wallet: UserEconomy, zoo: UserZooData, now: int, lang: str
+        ) -> str:
+            del wallet, now, lang
             if slot > len(zoo.team) or not (1 <= len(new_name.strip()) <= 32):
                 raise Problem.from_key("owo.slot")
             zoo.names[zoo.team[slot - 1]] = discord.utils.escape_markdown(
                 new_name.strip()
             )
-            return (
-                f"{SPECIES[zoo.team[slot - 1]].emoji} {zoo.names[zoo.team[slot - 1]]}"
-            )
+            return f"{SPECIES[zoo.team[slot - 1]].emoji} {zoo.names[zoo.team[slot - 1]]}"
 
-        await card(ctx, "Zoo", await self.change(ctx, change))
+        await card(ctx, "Zoo", await self.change(ctx, do_rename))
 
     @hybrid("ECONOMY", aliases=["bt"])
-    async def battle(self, ctx: commands.Context, user: discord.Member | None = None):
-        """Đấu đội thú hoang hoặc đội của người chơi khác."""
-        guild, uid = guild_of(ctx).id, ctx.author.id
+    async def battle(
+        self, ctx: commands.Context, user: discord.Member | None = None
+    ) -> None:
+        """Đấu PvE nhanh (15s cooldown, 5% rơi Weapon Crate khi thắng) hoặc đấu bạn bè."""
+        guild_id, uid = guild_of(ctx).id, ctx.author.id
+        lang = await guild_lang(self.bot, guild_id)
         if user and (user.bot or user.id == uid):
             raise Problem.from_key("economy.err.choose_other")
 
-        async def duel(tx: Transaction):
-            zoo = await tx.get(UserZooData, guild, uid)
-            wallet = await tx.get(UserEconomy, guild, uid)
+        async def duel(tx: Transaction) -> str:
+            zoo = await tx.get(UserZooData, guild_id, uid)
+            wallet = await tx.get(UserEconomy, guild_id, uid)
+            sync_zoo_wallet(wallet, zoo)
             now = int(self.bot.ledger.clock())
-            cooldown(wallet, "battle", now, 30)
-            team = fighters(zoo)
+            cooldown(wallet, "battle", now, ECON.BATTLE_COOLDOWN_SECONDS)
+            team = fighters(zoo, allow_fallback=user is None)
             rng = self.bot.ledger.random
             wild = rng.choice(list(SPECIES))
             foes = (
-                fighters(await tx.get(UserZooData, guild, user.id))
+                fighters(await tx.get(UserZooData, guild_id, user.id))
                 if user
                 else [(wild, SPECIES[wild].hp, SPECIES[wild].atk)]
             )
-            won, log = fight(team, foes, rng)
+            won, battle_log = fight(team, foes, rng)
             for k in zoo.team:
                 zoo.pet_xp[k] = zoo.pet_xp.get(k, 0) + (12 if won else 4)
             reward = 40 if won else 5
-            record_event(wallet, "battle", now, 10 if won else 3)
-            wallet.balance += reward
-            await tx.put(wallet)
+            add_wallet_cash(wallet, reward)
+            await tx.log_economy_ledger(
+                guild_id,
+                uid,
+                delta=reward,
+                account="wallet",
+                reason="battle_win" if won else "battle_consolation",
+                balance_after=wallet.wallet,
+                ts=now,
+            )
+
+            crate_dropped = False
+            if won and user is None:
+                today_vn = vn_date_str(now)
+                if wallet.battle_crates_day_vn != today_vn:
+                    wallet.battle_crates_day_vn = today_vn
+                    wallet.battle_crates_today = 0
+                if (
+                    wallet.battle_crates_today < ECON.WEAPON_CRATE_DAILY_CAP
+                    and rng.random() < ECON.WEAPON_CRATE_DROP_CHANCE
+                ):
+                    wallet.battle_crates_today += 1
+                    wallet.weapon_crates += 1
+                    zoo.weapon_crates = wallet.weapon_crates
+                    crate_dropped = True
+
+                progress = await tx.get(DailyQuestProgress, guild_id, uid)
+                await record_daily_action(
+                    tx, wallet, progress, "battle", amount=1, now=now, rng=rng
+                )
+                await tx.put(progress)
+
+            await apply_xp_gain(
+                tx,
+                wallet,
+                10 if won else 3,
+                now=now,
+                clamp_daily=True,
+                preserve_first_chat=True,
+            )
             await tx.put(zoo)
-            return "\n".join([*log[-6:], f"{'🏆' if won else '🏳️'} +{reward} MC"])
+            await tx.put(wallet)
+
+            tail = f"{'🏆' if won else '🏳️'} +{reward} MC"
+            if crate_dropped:
+                tail += f" · 🧰 +1 {t(lang, 'economy.item_name.weapon_crate')}"
+            return "\n".join([*battle_log[-6:], tail])
 
         await card(
             ctx,
             "owo.task.battle",
-            await self.bot.db.mutate(guild, (uid, user.id if user else uid), duel),
+            await self.bot.db.mutate(
+                guild_id, (uid, user.id if user else uid), duel
+            ),
         )
 
-    @hybrid("ECONOMY", aliases=["ah"], with_app_command=False)
-    async def autohunt(
-        self, ctx: commands.Context, minutes: commands.Range[int, 1, 120] | None = None
-    ):
-        """Thuê đội săn theo phút hoặc nhận thú đã săn."""
+    @hybrid("ECONOMY", aliases=["hb", "autohunt", "ah"], with_app_command=False)
+    async def huntbot(
+        self,
+        ctx: commands.Context,
+        action_or_budget: str | None = None,
+        trait: str = "",
+        levels: int = 1,
+    ) -> None:
+        """Tự động săn thú Huntbot trả trước MoonCoin và nâng cấp 6 trait bằng Essence."""
+        guild = guild_of(ctx)
+        uid = ctx.author.id
+        lang = await guild_lang(self.bot, guild.id)
+        now = float(self.bot.ledger.clock())
+        rng = self.bot.ledger.random
 
-        def change(wallet, zoo, now, lang):
-            if zoo.autohunt_ready:
-                if now < zoo.autohunt_ready:
-                    return f"⏳ <t:{zoo.autohunt_ready}:R>"
-                caught = catch(
-                    zoo,
-                    random.Random(zoo.autohunt_seed),
-                    zoo.autohunt_minutes,
-                    wallet.luck_points,
-                )
-                zoo.autohunt_ready = zoo.autohunt_minutes = 0
-                record_event(wallet, "hunt", now)
-                return counts(caught)
-            if minutes is None:
-                return t(lang, "owo.autohunt_cost")
-            if wallet.balance < minutes * 8 or zoo.essence < minutes:
-                raise Problem.from_key("owo.autohunt_cost")
-            wallet.balance -= minutes * 8
-            zoo.essence -= minutes
-            zoo.autohunt_seed = self.bot.ledger.random.getrandbits(32)
-            zoo.autohunt_ready = now + minutes * 60
-            zoo.autohunt_minutes = minutes
-            return f"⏳ <t:{zoo.autohunt_ready}:R>"
+        first = str(action_or_budget).strip().lower() if action_or_budget is not None else ""
+        if first in {"upgrade", "up"}:
+            if not trait.strip():
+                raise Problem.from_key("owo.huntbot_trait")
+            norm_trait, before_lv, after_lv, spent = await self.bot.db.mutate(
+                guild.id,
+                (uid,),
+                lambda tx: upgrade_huntbot_trait(
+                    tx, guild.id, uid, trait, max(1, int(levels))
+                ),
+            )
+            user = await self.bot.db.get(UserEconomy, guild.id, uid)
+            state = await self.bot.db.get(HuntbotState, guild.id, uid)
+            headline = t(
+                lang,
+                "owo.huntbot_upgraded",
+                trait=norm_trait.title(),
+                before=before_lv,
+                after=after_lv,
+                spent=spent,
+            )
+            v2_card = build_huntbot_v2_card(
+                guild, ctx.author, user, state, headline=headline, lang=lang
+            )
+            await ComponentV2Factory.send_v2(ctx, v2_card, action="Nâng cấp Huntbot")
+            return
 
-        await card(ctx, "AutoHunt", await self.change(ctx, change))
+        budget = None if first in {"", "status", "claim"} else first
+        res = await self.bot.db.mutate(
+            guild.id,
+            (uid,),
+            lambda tx: start_or_claim_huntbot(
+                tx, guild.id, uid, budget, now=now, rng=rng
+            ),
+        )
+        status = res["status"]
+        headline = ""
+        if status == "started":
+            headline = t(
+                lang,
+                "owo.huntbot_started",
+                animals=res["animals"],
+                cost=res["cost_paid"],
+                ends=res["ends_at"],
+            )
+        elif status == "claimed":
+            headline = t(
+                lang,
+                "owo.huntbot_claimed",
+                caught=counts(res["caught"]),
+                essence=res["essence_bonus"],
+            )
+        v2_card = build_huntbot_v2_card(
+            guild,
+            ctx.author,
+            res["user"],
+            res["state"],
+            headline=headline,
+            lang=lang,
+        )
+        await ComponentV2Factory.send_v2(ctx, v2_card, action="Gửi bảng Huntbot")
 
-    def raid_view(self, raid, lang, result=""):
+    def raid_view(self, raid: BossRaid, lang: str, result: str = "") -> Any:
         row = discord.ui.ActionRow(RaidButton(self, raid.guild_id, raid.round_id, lang))
         return ComponentV2Factory.build_card(
             title=f"🐲 Boss #{raid.round_id}",
@@ -333,14 +552,15 @@ class Animals(MoonCog):
             timeout=600,
         )
 
-    async def strike(self, guild: int, uid: int, round_id: int):
+    async def strike(self, guild: int, uid: int, round_id: int) -> tuple[BossRaid, str]:
         db = self.bot.db
-        # Recheck contributors inside the transaction so every rewarded wallet is locked.
         while True:
             snapshot = await db.get(BossRaid, guild)
             ids = tuple(map(int, snapshot.damage))
 
-            async def attack(tx: Transaction, snapshot=snapshot):
+            async def attack(
+                tx: Transaction, snapshot: BossRaid = snapshot
+            ) -> tuple[BossRaid, str] | None:
                 raid = await tx.get(BossRaid, guild)
                 if raid.round_id != round_id:
                     raise Problem.from_key("owo.raid_closed")
@@ -348,7 +568,8 @@ class Animals(MoonCog):
                     return None
                 zoo = await tx.get(UserZooData, guild, uid)
                 wallet = await tx.get(UserEconomy, guild, uid)
-                cooldown(wallet, "boss", int(self.bot.ledger.clock()), 10)
+                now = int(self.bot.ledger.clock())
+                cooldown(wallet, "boss", now, 10)
                 damage = min(raid.hp, sum(p[2] for p in fighters(zoo)))
                 raid.hp -= damage
                 raid.damage[str(uid)] = raid.damage.get(str(uid), 0) + damage
@@ -356,21 +577,38 @@ class Animals(MoonCog):
                 await tx.put(wallet)
                 if raid.hp == 0:
                     for player, points in raid.damage.items():
-                        account = await tx.get(UserEconomy, guild, int(player))
-                        account.balance += points
-                        gain(account, max(1, points // 5))
+                        pid = int(player)
+                        account = await tx.get(UserEconomy, guild, pid)
+                        add_wallet_cash(account, points)
+                        await tx.log_economy_ledger(
+                            guild,
+                            pid,
+                            delta=points,
+                            account="wallet",
+                            reason="boss_raid_reward",
+                            balance_after=account.wallet,
+                            ts=now,
+                        )
+                        await apply_xp_gain(
+                            tx,
+                            account,
+                            max(1, points // 5),
+                            now=now,
+                            clamp_daily=True,
+                            preserve_first_chat=True,
+                        )
                         await tx.put(account)
                     result += " · 🏆 1000 MC"
                     raid = BossRaid(guild, round_id=round_id + 1)
                 await tx.put(raid)
                 return raid, result
 
-            result = await db.mutate(guild, (0, uid, *ids), attack)
-            if result is not None:
-                return result
+            outcome = await db.mutate(guild, (0, uid, *ids), attack)
+            if outcome is not None:
+                return outcome
 
     @hybrid("ECONOMY", with_app_command=False)
-    async def boss(self, ctx: commands.Context):
+    async def boss(self, ctx: commands.Context) -> None:
         """Cùng đánh boss và chia thưởng theo sát thương."""
         guild = guild_of(ctx).id
         raid = await self.bot.db.get(BossRaid, guild)
@@ -379,5 +617,5 @@ class Animals(MoonCog):
         )
 
 
-async def setup(bot):
+async def setup(bot: Moonys) -> None:
     await bot.add_cog(Animals(bot))

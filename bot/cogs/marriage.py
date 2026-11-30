@@ -7,6 +7,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from bot.database.models import UserEconomy
+from bot.services.ledger import has_any_wedding_ring
 from bot.ui.marriage_v2 import (
     DivorceV2View,
     HomeV2View,
@@ -34,7 +35,7 @@ class Marriage(MoonCog):
         lang = await guild_lang(self.bot, guild.id)
         wallet = await self.bot.db.get(UserEconomy, guild.id, ctx.author.id)
         partner = await self.bot.db.get(UserEconomy, guild.id, member.id)
-        if wallet.couple or partner.couple or not wallet.inventory.get("ring", 0):
+        if wallet.couple or partner.couple or not has_any_wedding_ring(wallet):
             raise Problem.from_key("marriage.err.single_and_ring")
         view = ProposalV2View(self.bot, guild, ctx.author, member, lang=lang)
         await ComponentV2Factory.send_v2(

@@ -280,7 +280,7 @@ class V2MigrationTests(unittest.IsolatedAsyncioTestCase):
         daily_inter = self._make_inter(m41, bal_view.message)
         await daily_btn.callback(daily_inter)
         daily_inter.response.edit_message.assert_awaited_once()
-        self.assertIn("3,105", extract_v2_text(bal_view))
+        self.assertIn("3,525", extract_v2_text(bal_view))
 
         work_btn = next(
             c
@@ -322,7 +322,10 @@ class V2MigrationTests(unittest.IsolatedAsyncioTestCase):
         select = next(
             c for c in shop_view.walk_children() if isinstance(c, ShopBuySelect)
         )
-        self.assertEqual([opt.value for opt in select.options], ["ring"])
+        self.assertEqual(
+            [opt.value for opt in select.options],
+            ["ring", "silver_ring", "gold_ring", "diamond_ring"],
+        )
         select._values = ["ring"]
         await select.callback(self._make_inter(m41, shop_view.message))
         self.assertEqual(
@@ -388,7 +391,7 @@ class V2MigrationTests(unittest.IsolatedAsyncioTestCase):
         )
 
         cf_ctx = self._make_ctx(m41)
-        await econ.coinflip.callback(econ, cf_ctx, 50)
+        await econ.coinflip.callback(econ, cf_ctx, 50, "pick")
         cf_view: CoinflipV2View = cf_ctx.send.await_args.kwargs["view"]
         self.assertIsInstance(cf_view, CoinflipV2View)
         heads_btn = next(

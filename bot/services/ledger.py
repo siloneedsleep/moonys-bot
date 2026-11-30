@@ -7,9 +7,17 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from bot.database.adapter import Repository, Transaction
-from bot.database.models import CoupleData, UserEconomy
+from bot.database.models import CoupleData, UserEconomy, UserZooData
+from bot.economy.config import ECON
+from bot.economy.engine import (
+    add_wallet_cash,
+    checked_amount,
+    claim_daily,
+    manual_hunt,
+    set_wallet_cash,
+    sync_zoo_wallet,
+)
 from bot.services.games import Games
-from bot.services.progression import checked_amount, period, record_event
 from bot.utils.discord_io import Problem
 from bot.utils.i18n import DEFAULT_LANGUAGE, t
 
@@ -20,17 +28,49 @@ class Product:
     description_key: str
 
 
-CATALOG = {
+CATALOG: dict[str, Product] = {
     "ring": Product(500, "economy.item.ring"),
+    "silver_ring": Product(2_500, "economy.item.silver_ring"),
+    "gold_ring": Product(10_000, "economy.item.gold_ring"),
+    "diamond_ring": Product(50_000, "economy.item.diamond_ring"),
     "charm": Product(350, "economy.item.charm"),
     "shield": Product(200, "economy.item.shield"),
     "xp_booster": Product(300, "economy.item.xp_booster"),
     "mystery_box": Product(400, "economy.item.mystery_box"),
-    "color": Product(1500, "economy.item.color"),
+    "lootbox": Product(1_500, "economy.item.lootbox"),
+    "weapon_crate": Product(2_500, "economy.item.weapon_crate"),
+    "color": Product(1_500, "economy.item.color"),
 }
+
+ITEM_ALIASES: dict[str, str] = {
+    "luck_charm": "charm",
+    "anti_rob_shield": "shield",
+    "crate": "weapon_crate",
+}
+
+RING_TIERS: tuple[tuple[str, int], ...] = (
+    ("ring", 0),
+    ("silver_ring", 25),
+    ("gold_ring", 100),
+    ("diamond_ring", 500),
+)
+
 MAX_AMOUNT = 1_000_000_000
 MAX_ADMIN_AMOUNT = 100_000_000_000
 JOB_KEYS = ("economy.job.0", "economy.job.1", "economy.job.2", "economy.job.3")
+
+
+def normalize_item_key(raw: str) -> str:
+    cleaned = raw.strip().lower()
+    return ITEM_ALIASES.get(cleaned, cleaned)
+
+
+def r_bal(row: dict[str, Any]) -> int:
+    return int(row.get("balance") or 0)
+
+
+def has_any_wedding_ring(wallet: UserEconomy) -> bool:
+    return any(wallet.inventory.get(key, 0) > 0 for key, _ in RING_TIERS)
 
 
 def amount_ok(amount: int) -> None:
@@ -39,17 +79,18 @@ def amount_ok(amount: int) -> None:
 
 
 def charge(wallet: UserEconomy, amount: int) -> None:
-    if wallet.balance < amount:
+    if wallet.wallet < amount:
         raise Problem.from_key(
-            "economy.err.insufficient", amount=amount, balance=wallet.balance
+            "economy.err.insufficient", amount=amount, balance=wallet.wallet
         )
-    wallet.balance -= amount
+    add_wallet_cash(wallet, -amount)
 
 
 def consume(wallet: UserEconomy, item: str) -> None:
-    if wallet.inventory.get(item, 0) < 1:
-        raise Problem.from_key("economy.err.need_item", item=item)
-    wallet.inventory[item] -= 1
+    norm = normalize_item_key(item)
+    if wallet.inventory.get(norm, 0) < 1:
+        raise Problem.from_key("economy.err.need_item", item=norm)
+    wallet.inventory[norm] -= 1
 
 
 def cooldown(
@@ -82,99 +123,180 @@ class Ledger:
         return (await self.repo.config(guild)).language
 
     async def earn(
-        self, guild: int, user: int, action: Literal["daily", "work", "hunt"]
+        self,
+        guild: int,
+        user: int,
+        action: Literal["daily", "work", "hunt"],
+        *,
+        is_booster: bool = False,
     ) -> str:
         lang = await self._lang(guild)
-        now = int(self.clock())
+        now = float(self.clock())
 
-        async def update(tx: Transaction) -> str:
+        if action == "daily":
+            async def run_daily(tx: Transaction) -> str:
+                outcome = await claim_daily(
+                    tx,
+                    guild,
+                    user,
+                    now=now,
+                    rng=self.random,
+                    is_booster=is_booster,
+                )
+                wallet = await tx.get(UserEconomy, guild, user)
+                box_label = t(
+                    lang,
+                    "economy.item_name.lootbox"
+                    if outcome.box_kind == "lootbox"
+                    else "economy.item_name.weapon_crate",
+                )
+                lines = [
+                    t(lang, "economy.earn_daily_detail", streak=outcome.streak),
+                    t(
+                        lang,
+                        "economy.daily_owo_rewards",
+                        xp=outcome.xp_outcome.xp_added,
+                        box=box_label,
+                    ),
+                ]
+                if outcome.booster_applied:
+                    lines.append(t(lang, "economy.daily_booster_bonus"))
+                if outcome.couple_daily_bonus > 0:
+                    lines.append(
+                        t(
+                            lang,
+                            "economy.daily_couple_bonus",
+                            bonus=outcome.couple_daily_bonus,
+                        )
+                    )
+                if outcome.xp_outcome.levels_gained:
+                    lines.append(
+                        t(
+                            lang,
+                            "economy.level_up_inline",
+                            level=outcome.xp_outcome.new_level,
+                            coins=outcome.xp_outcome.coins_rewarded,
+                        )
+                    )
+                lines.append(t(lang, "economy.daily_next", ready=outcome.next_reset_ts))
+                detail = "\n".join(lines)
+                return t(
+                    lang,
+                    "economy.earn_result",
+                    detail=detail,
+                    total=outcome.total_coins,
+                    bonus=outcome.house_bonus + outcome.couple_daily_bonus,
+                    balance=wallet.wallet,
+                )
+
+            return await self.repo.mutate(guild, (user,), run_daily)
+
+        if action == "hunt":
+            async def run_hunt(tx: Transaction) -> str:
+                from bot.services.zoo import SPECIES
+
+                outcome = await manual_hunt(
+                    tx, guild, user, now=now, rng=self.random
+                )
+                pet_key = outcome.caught[0]
+                pet = SPECIES[pet_key]
+                lines = [
+                    f"{pet.emoji} **{pet.name if lang == 'vi' else pet_key.title()}** (`{pet.tier}`) · −{outcome.cost_paid} MC"
+                ]
+                if outcome.lootbox_dropped:
+                    lines.append(f"🎁 +1 {t(lang, 'economy.item_name.lootbox')}")
+                if outcome.charm_used:
+                    lines.append(t(lang, "economy.item_name.charm"))
+                return "\n".join(lines)
+
+            return await self.repo.mutate(guild, (user,), run_hunt)
+
+        async def run_work(tx: Transaction) -> str:
             wallet = await tx.get(UserEconomy, guild, user)
             couple = (
                 await tx.find(CoupleData, guild, wallet.couple)
                 if wallet.couple
                 else None
             )
-            if action == "daily":
-                day, next_reset = period(now)
-                last_time = wallet.timers.get(action)
-                last = period(last_time)[0] if last_time is not None else None
-                if last == day:
-                    raise Problem.from_key(
-                        "economy.err.daily_cooldown", ready=next_reset
-                    )
-                yesterday = period(now - 86400)[0]
-                wallet.streak = wallet.streak + 1 if last == yesterday else 1
-                wallet.timers[action] = now
-                payout = 100 + min(10, wallet.streak - 1) * 10
-                detail = t(lang, "economy.earn_daily_detail", streak=wallet.streak) + "\n" + t(lang, "economy.daily_next", ready=next_reset)
-                if wallet.streak in (7, 30, 100):
-                    milestone = {7: 250, 30: 1500, 100: 6000}[wallet.streak]
-                    payout += milestone
-                    detail += "\n" + t(lang, "economy.milestone", bonus=milestone)
-            elif action == "work":
-                cooldown(wallet, action, now, 1800, lang)
-                tier = min(len(JOB_KEYS) - 1, wallet.jobs // 5)
-                payout = self.random.randint(55, 85) + 35 * tier
-                wallet.jobs += 1
-                detail = t(
-                    lang,
-                    "economy.earn_work_detail",
-                    job=t(lang, JOB_KEYS[tier]),
-                    jobs=wallet.jobs,
-                )
-            else:
-                cooldown(wallet, action, now, 900, lang)
-                rare = self.random.randrange(100) < (
-                    35 if wallet.inventory.get("charm") else 10
-                )
-                loot_key, payout = self.random.choice(
-                    [("economy.loot.moonstone", 150), ("economy.loot.meteor", 210)]
-                    if rare
-                    else [
-                        ("economy.loot.dust", 25),
-                        ("economy.loot.fragment", 45),
-                        ("economy.loot.ice", 65),
-                    ]
-                )
-                detail = t(lang, loot_key)
-            bonus = (
-                payout * 5 * couple.tier // 100 if couple and action != "hunt" else 0
+            cooldown(wallet, "work", int(now), 1800, lang)
+            tier = min(len(JOB_KEYS) - 1, wallet.jobs // 5)
+            payout = self.random.randint(55, 85) + 35 * tier
+            wallet.jobs += 1
+            bonus = payout * 5 * couple.tier // 100 if couple else 0
+            total = payout + bonus
+            add_wallet_cash(wallet, total)
+            await tx.log_economy_ledger(
+                guild,
+                user,
+                delta=total,
+                account="wallet",
+                reason="work",
+                balance_after=wallet.wallet,
+                ts=now,
             )
-            record_event(wallet, action, now)
-            wallet.balance += payout + bonus
             await tx.put(wallet)
+            detail = t(
+                lang,
+                "economy.earn_work_detail",
+                job=t(lang, JOB_KEYS[tier]),
+                jobs=wallet.jobs,
+            )
             return t(
                 lang,
                 "economy.earn_result",
                 detail=detail,
-                total=payout + bonus,
+                total=total,
                 bonus=bonus,
-                balance=wallet.balance,
+                balance=wallet.wallet,
             )
 
-        return await self.repo.mutate(guild, (user,), update)
+        return await self.repo.mutate(guild, (user,), run_work)
 
     async def buy(self, guild: int, user: int, item: str) -> str:
-        if item not in CATALOG:
+        norm = normalize_item_key(item)
+        if norm not in CATALOG:
             raise Problem.from_key("economy.err.choose_item")
         lang = await self._lang(guild)
+        now = self.clock()
 
         async def update(tx: Transaction) -> str:
             wallet = await tx.get(UserEconomy, guild, user)
-            if item in ("color", "charm") and wallet.inventory.get(item):
-                if item == "color":
+            if norm in ("color", "charm") and wallet.inventory.get(norm):
+                if norm == "color":
                     return t(lang, "economy.buy_color_unlocked")
                 raise Problem.from_key("economy.err.already_charm")
-            charge(wallet, CATALOG[item].price)
-            wallet.inventory[item] = wallet.inventory.get(item, 0) + 1
-            record_event(wallet, "buy", self.clock())
+            price = CATALOG[norm].price
+            charge(wallet, price)
+            await tx.log_economy_ledger(
+                guild,
+                user,
+                delta=-price,
+                account="wallet",
+                reason=f"shop_buy:{norm}",
+                balance_after=wallet.wallet,
+                ts=now,
+            )
+            if norm == "lootbox":
+                wallet.lootboxes += 1
+                zoo = await tx.get(UserZooData, guild, user)
+                sync_zoo_wallet(wallet, zoo)
+                zoo.lootboxes = wallet.lootboxes
+                await tx.put(zoo)
+            elif norm == "weapon_crate":
+                wallet.weapon_crates += 1
+                zoo = await tx.get(UserZooData, guild, user)
+                sync_zoo_wallet(wallet, zoo)
+                zoo.weapon_crates = wallet.weapon_crates
+                await tx.put(zoo)
+            else:
+                wallet.inventory[norm] = wallet.inventory.get(norm, 0) + 1
             await tx.put(wallet)
             return t(
                 lang,
                 "economy.buy_receipt",
-                item=item,
-                price=CATALOG[item].price,
-                balance=wallet.balance,
+                item=t(lang, f"economy.item_name.{norm}"),
+                price=price,
+                balance=wallet.wallet,
             )
 
         return await self.repo.mutate(guild, (user,), update)
@@ -183,25 +305,62 @@ class Ledger:
         if user == victim:
             raise Problem.from_key("economy.err.choose_other")
         lang = await self._lang(guild)
+        now = int(self.clock())
 
         async def update(tx: Transaction) -> str:
             thief = await tx.get(UserEconomy, guild, user)
             target = await tx.get(UserEconomy, guild, victim)
-            if min(thief.balance, target.balance) < 50:
+            if min(thief.wallet, target.wallet) < 50:
                 raise Problem.from_key("economy.err.rob_min")
-            cooldown(thief, "rob", int(self.clock()), 3600, lang)
+            cooldown(thief, "rob", now, 3600, lang)
             if target.inventory.get("shield", 0):
                 consume(target, "shield")
                 detail = t(lang, "economy.rob_blocked")
             elif self.random.random() < 0.45:
-                take = min(300, target.balance // 5)
-                target.balance -= take
-                thief.balance += take
+                take = min(300, target.wallet // 5)
+                add_wallet_cash(target, -take)
+                add_wallet_cash(thief, take)
+                await tx.log_economy_ledger(
+                    guild,
+                    victim,
+                    delta=-take,
+                    account="wallet",
+                    reason=f"robbed_by:{user}",
+                    balance_after=target.wallet,
+                    ts=now,
+                )
+                await tx.log_economy_ledger(
+                    guild,
+                    user,
+                    delta=take,
+                    account="wallet",
+                    reason=f"rob:{victim}",
+                    balance_after=thief.wallet,
+                    ts=now,
+                )
                 detail = t(lang, "economy.rob_success", amount=take)
             else:
-                fine = thief.balance // 10
-                thief.balance -= fine
-                target.balance += fine
+                fine = thief.wallet // 10
+                add_wallet_cash(thief, -fine)
+                add_wallet_cash(target, fine)
+                await tx.log_economy_ledger(
+                    guild,
+                    user,
+                    delta=-fine,
+                    account="wallet",
+                    reason=f"rob_fine:{victim}",
+                    balance_after=thief.wallet,
+                    ts=now,
+                )
+                await tx.log_economy_ledger(
+                    guild,
+                    victim,
+                    delta=fine,
+                    account="wallet",
+                    reason=f"rob_compensation:{user}",
+                    balance_after=target.wallet,
+                    ts=now,
+                )
                 detail = t(lang, "economy.rob_caught", victim=victim, fine=fine)
             await tx.put(thief)
             await tx.put(target)
@@ -209,18 +368,33 @@ class Ledger:
 
         return await self.repo.mutate(guild, (user, victim), update)
 
-    async def flip(self, guild: int, user: int, bet: int, side: str) -> str:
+    async def flip(self, guild: int, user: int, bet: int, side: str = "heads") -> str:
         lang = await self._lang(guild)
-        game = await self.games.begin(guild, user, str(bet))
+        game = await self.games.begin(
+            guild,
+            user,
+            str(bet),
+            min_entry=ECON.COINFLIP_MIN_ENTRY,
+            max_entry=ECON.COINFLIP_MAX_ENTRY,
+            kind="coinflip",
+        )
         landed = self.random.choice(("heads", "tails"))
         won = landed == side
         await self.games.finish(game, 2 * game.wager if won else 0)
         user_wallet = await self.repo.get(UserEconomy, guild, user)
-        return t(lang, "economy.coinflip_won" if won else "economy.coinflip_lost",
-                 landed=t(lang, f"economy.coinflip_side.{landed}"), bet=game.wager, balance=user_wallet.balance)
+        return t(
+            lang,
+            "economy.coinflip_won" if won else "economy.coinflip_lost",
+            landed=t(lang, f"economy.coinflip_side.{landed}"),
+            bet=game.wager,
+            balance=user_wallet.wallet,
+        )
 
-    async def bank_move(self, guild: int, user: int, action: str, amount: str) -> tuple[int, str]:
+    async def bank_move(
+        self, guild: int, user: int, action: str, amount: str
+    ) -> tuple[int, str]:
         lang = await self._lang(guild)
+        now = self.clock()
 
         async def update(tx: Transaction) -> tuple[int, str]:
             wallet = await tx.get(UserEconomy, guild, user)
@@ -228,14 +402,28 @@ class Ledger:
             if not couple or user not in couple.partners:
                 raise Problem.from_key("marriage.err.not_active")
             deposit = action == "deposit"
-            moved = checked_amount(amount, wallet.balance if deposit else couple.bank)
+            moved = checked_amount(amount, wallet.wallet if deposit else couple.bank)
             amount_ok(moved)
             delta = moved if deposit else -moved
-            wallet.balance -= delta
+            add_wallet_cash(wallet, -delta)
             couple.bank += delta
+            await tx.log_economy_ledger(
+                guild,
+                user,
+                delta=-delta,
+                account="wallet",
+                reason="couple_deposit" if deposit else "couple_withdraw",
+                balance_after=wallet.wallet,
+                ts=now,
+            )
             await tx.put(wallet)
             await tx.put(couple)
-            return moved, t(lang, "marriage.bank_result", bank=couple.bank, balance=wallet.balance)
+            return moved, t(
+                lang,
+                "marriage.bank_result",
+                bank=couple.bank,
+                balance=wallet.wallet,
+            )
 
         return await self.repo.mutate(guild, (user,), update)
 
@@ -251,12 +439,23 @@ class Ledger:
             ]
             if any(w.couple for w in wallets):
                 raise Problem.from_key("marriage.err.already_married")
-            consume(wallets[0], "ring")
+            chosen_ring = next(
+                (
+                    (r_key, r_love)
+                    for r_key, r_love in RING_TIERS
+                    if wallets[0].inventory.get(r_key, 0) > 0
+                ),
+                None,
+            )
+            if chosen_ring is None:
+                raise Problem.from_key("economy.err.need_item", item="ring")
+            consume(wallets[0], chosen_ring[0])
             couple = CoupleData(
                 guild,
                 certificate,
                 partners=[first, second],
                 married_at=int(self.clock()),
+                love_points=chosen_ring[1],
             )
             for wallet in wallets:
                 wallet.couple = certificate
@@ -278,6 +477,7 @@ class Ledger:
         if action in ("deposit", "withdraw"):
             return (await self.bank_move(guild, user, action, str(amount)))[1]
         lang = await self._lang(guild)
+        now = self.clock()
 
         async def update(tx: Transaction) -> str:
             wallet = await tx.get(UserEconomy, guild, user)
@@ -299,7 +499,7 @@ class Ledger:
                     love=couple.love_points,
                 )
             if action == "love":
-                day = int(self.clock()) // 86400
+                day = int(now) // 86400
                 if couple.last_love == day:
                     raise Problem.from_key("marriage.err.love_today")
                 couple.streak = couple.streak + 1 if couple.last_love == day - 1 else 1
@@ -330,7 +530,18 @@ class Ledger:
                 share, extra = divmod(couple.bank - fee, 2)
                 for index, partner in enumerate(sorted(couple.partners)):
                     account = await tx.get(UserEconomy, guild, partner)
-                    account.balance += share + (extra if index == 0 else 0)
+                    payout = share + (extra if index == 0 else 0)
+                    if payout > 0:
+                        add_wallet_cash(account, payout)
+                        await tx.log_economy_ledger(
+                            guild,
+                            partner,
+                            delta=payout,
+                            account="wallet",
+                            reason="divorce_split",
+                            balance_after=account.wallet,
+                            ts=now,
+                        )
                     account.couple = 0
                     await tx.put(account)
                 await tx.delete(couple)
@@ -367,7 +578,7 @@ class Ledger:
                 if couples
                 else f"<@{row['id']}>"
             )
-            value = row["love_points"] if couples else row["balance"]
+            value = row["love_points"] if couples else (row.get("wallet", row.get("balance", 0)) + row.get("bank", 0))
             lines.append(f"**{index}.** {who} • {value:,} {unit}")
         return "\n".join(lines) or t(lang, "economy.leaderboard_empty")
 
@@ -383,6 +594,14 @@ class Ledger:
             CoupleData if couples else UserEconomy
         )
         rows = await self.repo.ranked(model, guild, None)
+        if not couples:
+            rows = sorted(
+                rows,
+                key=lambda r: (
+                    -(int(r.get("wallet") or r.get("balance") or 0) + int(r.get("bank") or 0)),
+                    int(r.get("id") or 0),
+                ),
+            )
         caller_rank: int | None = None
         caller_value = 0
         if caller_id:
@@ -394,8 +613,10 @@ class Ledger:
                 )
                 if matched:
                     caller_rank = idx
-                    caller_value = int(
-                        row.get("love_points" if couples else "balance", 0)
+                    caller_value = (
+                        int(row.get("love_points") or 0)
+                        if couples
+                        else int(row.get("wallet") or r_bal(row)) + int(row.get("bank") or 0)
                     )
                     break
         return rows[: max(1, limit)], caller_rank, caller_value
@@ -411,10 +632,11 @@ class Ledger:
             raise Problem.from_key(
                 "economy.err.admin_amount_range", max_amount=MAX_ADMIN_AMOUNT
             )
+        now = self.clock()
 
         async def update(tx: Transaction) -> tuple[int, int, int]:
             wallet = await tx.get(UserEconomy, guild, user)
-            previous = wallet.balance
+            previous = wallet.wallet
             if action == "set":
                 new_balance = amount
             elif action == "add":
@@ -423,9 +645,19 @@ class Ledger:
                 new_balance = max(0, previous - amount)
             else:
                 raise Problem.from_key("economy.err.setbal_action")
-            wallet.balance = new_balance
-            wallet.wallet = new_balance
+            delta = new_balance - previous
+            set_wallet_cash(wallet, new_balance)
+            if delta != 0:
+                await tx.log_economy_ledger(
+                    guild,
+                    user,
+                    delta=delta,
+                    account="wallet",
+                    reason=f"setbal:{action}",
+                    balance_after=wallet.wallet,
+                    ts=now,
+                )
             await tx.put(wallet)
-            return previous, new_balance - previous, new_balance
+            return previous, delta, new_balance
 
         return await self.repo.mutate(guild, (user,), update)

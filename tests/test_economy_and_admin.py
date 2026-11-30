@@ -63,7 +63,11 @@ class ModelTests(unittest.TestCase):
         self.assertGreaterEqual(u.streak, 0)
 
     def test_level_formula(self):
-        self.assertEqual(UserEconomy(1, 1, xp=400).level, 2)
+        from bot.services.progression import gain
+
+        u = UserEconomy(1, 1)
+        gain(u, 400)
+        self.assertEqual((u.level, u.xp), (3, 25))
 
     def test_bot_settings(self):
         s = BotSettings(0, bot_admin_ids=[1, 1, 2])

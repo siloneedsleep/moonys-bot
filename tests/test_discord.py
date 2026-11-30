@@ -4033,7 +4033,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             (await self.bot.db.get(UserEconomy, guild.id, member_b.id)).balance, 0
         )
-        self.assertIn("-1,250", sb3.send.await_args.kwargs["embed"].description)
+        self.assertIn("-1,250", extract_v2_text(sb3.send.await_args.kwargs["view"]))
 
         # 3. Giveaway multi-template presets: pre-seeded, switch, save custom, delete, autocomplete & /gcreate
         init_cfg = await self.bot.db.config(guild.id)

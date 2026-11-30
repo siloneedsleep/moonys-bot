@@ -1,5 +1,4 @@
 from dataclasses import dataclass, field, fields
-from math import isqrt
 from typing import Any, ClassVar, Literal
 
 from bot.utils.i18n import DEFAULT_LANGUAGE, normalize_lang
@@ -724,11 +723,31 @@ class UserEconomy(Record):
     balance: int = 0
     wallet: int = 0
     bank: int = 0
+    essence: int = 0
+    lootboxes: int = 0
+    weapon_crates: int = 0
+    weapon_shards: int = 0
     xp: int = 0
     level: int = 1
+    xp_day_vn: str = ""
+    xp_today: int = 0
+    chat_first_day_vn: str = ""
+    xp_banned_until: int = 0
+    last_xp_at: float = 0.0
+    last_say_at: float = 0.0
+    daily_day_vn: str = ""
+    daily_streak: int = 0
+    hunt_boxes_day_vn: str = ""
+    hunt_boxes_today: int = 0
+    battle_crates_day_vn: str = ""
+    battle_crates_today: int = 0
+    give_day_vn: str = ""
+    give_sent_today: int = 0
+    give_recv_today: int = 0
+    cookies_received: int = 0
+    cookie_sent_day_vn: str = ""
     work_xp: int = 0
     work_level: int = 1
-    daily_streak: int = 0
     luck_points: int = 0
     game_token: str = ""
     cookies: int = 0
@@ -748,27 +767,119 @@ class UserEconomy(Record):
     color_role: int = 0
 
     def __post_init__(self) -> None:
-        for f in ("balance", "wallet", "bank", "xp", "work_xp", "daily_streak", "streak", "luck_points", "daily_given_amount", "daily_received_amount"):
+        for f in (
+            "balance",
+            "wallet",
+            "bank",
+            "essence",
+            "lootboxes",
+            "weapon_crates",
+            "weapon_shards",
+            "xp",
+            "xp_today",
+            "xp_banned_until",
+            "work_xp",
+            "daily_streak",
+            "streak",
+            "hunt_boxes_today",
+            "battle_crates_today",
+            "give_sent_today",
+            "give_recv_today",
+            "cookies_received",
+            "cookies",
+            "luck_points",
+            "daily_given_amount",
+            "daily_received_amount",
+            "jobs",
+        ):
             v = getattr(self, f)
             try:
                 v = int(v)
             except (TypeError, ValueError):
                 v = 0
             setattr(self, f, max(0, v))
-        self.level = max(1, isqrt(self.xp // 100))
-        self.cookies = max(0, self.cookies)
-        self.work_level = max(1, int(self.work_level or 1))
-        self.daily_limit_date = str(self.daily_limit_date or "")
+        try:
+            lvl = int(self.level)
+        except (TypeError, ValueError):
+            lvl = 1
+        self.level = max(1, lvl)
+        try:
+            wlvl = int(self.work_level)
+        except (TypeError, ValueError):
+            wlvl = 1
+        self.work_level = max(1, wlvl)
+        try:
+            self.last_xp_at = max(0.0, float(self.last_xp_at or 0.0))
+        except (TypeError, ValueError):
+            self.last_xp_at = 0.0
+        try:
+            self.last_say_at = max(0.0, float(self.last_say_at or 0.0))
+        except (TypeError, ValueError):
+            self.last_say_at = 0.0
+        for sf in (
+            "xp_day_vn",
+            "chat_first_day_vn",
+            "daily_day_vn",
+            "hunt_boxes_day_vn",
+            "battle_crates_day_vn",
+            "give_day_vn",
+            "cookie_sent_day_vn",
+            "daily_limit_date",
+            "quest_date",
+            "game_token",
+        ):
+            setattr(self, sf, str(getattr(self, sf) or ""))
+
         if self.wallet == 0 and self.balance:
             self.wallet = self.balance
-        if self.balance == 0 and self.wallet:
+        elif self.balance == 0 and self.wallet:
             self.balance = self.wallet
+
         if self.daily_streak == 0 and self.streak:
             self.daily_streak = self.streak
+        elif self.streak == 0 and self.daily_streak:
+            self.streak = self.daily_streak
+
+        if self.cookies_received == 0 and self.cookies:
+            self.cookies_received = self.cookies
+        elif self.cookies == 0 and self.cookies_received:
+            self.cookies = self.cookies_received
+
+        if not self.give_day_vn and self.daily_limit_date:
+            self.give_day_vn = self.daily_limit_date
+        elif not self.daily_limit_date and self.give_day_vn:
+            self.daily_limit_date = self.give_day_vn
+
+        if self.give_sent_today == 0 and self.daily_given_amount:
+            self.give_sent_today = self.daily_given_amount
+        elif self.daily_given_amount == 0 and self.give_sent_today:
+            self.daily_given_amount = self.give_sent_today
+
+        if self.give_recv_today == 0 and self.daily_received_amount:
+            self.give_recv_today = self.daily_received_amount
+        elif self.daily_received_amount == 0 and self.give_recv_today:
+            self.daily_received_amount = self.give_recv_today
+
+        cleaned_inv: dict[str, int] = {}
+        for k, qty in (self.inventory or {}).items():
+            try:
+                iv = int(qty)
+            except (TypeError, ValueError):
+                continue
+            if iv >= 0:
+                cleaned_inv[str(k)] = iv
+        self.inventory = cleaned_inv
+
+    @property
+    def user_id(self) -> int:
+        return self.id
 
     @property
     def rank(self) -> int:
-        return self.balance
+        return self.wallet
+
+
+_USER_ECONOMY_FIELDS = frozenset(f.name for f in fields(UserEconomy))
 
 
 @dataclass(slots=True)
@@ -1041,15 +1152,159 @@ _GUILD_CONFIG_FIELDS = frozenset(f.name for f in fields(GuildConfig))
 
 
 @dataclass(slots=True)
+class UserAnimal:
+    guild_id: int
+    user_id: int
+    animal_id: str
+    rarity: str
+    count: int = 0
+    locked: bool = False
+
+    def __post_init__(self) -> None:
+        self.guild_id = int(self.guild_id)
+        self.user_id = int(self.user_id)
+        self.animal_id = str(self.animal_id).strip().lower()
+        self.rarity = str(self.rarity).strip().lower()
+        try:
+            self.count = max(0, int(self.count))
+        except (TypeError, ValueError):
+            self.count = 0
+        self.locked = bool(self.locked)
+
+
+@dataclass(slots=True)
+class UserInventoryItem:
+    guild_id: int
+    user_id: int
+    item_id: str
+    quantity: int = 0
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self.guild_id = int(self.guild_id)
+        self.user_id = int(self.user_id)
+        self.item_id = str(self.item_id).strip().lower()
+        try:
+            self.quantity = max(0, int(self.quantity))
+        except (TypeError, ValueError):
+            self.quantity = 0
+        if not isinstance(self.metadata, dict):
+            self.metadata = {}
+
+
+@dataclass(slots=True)
+class HuntbotState(Record):
+    bucket: ClassVar[str] = "huntbot_state"
+    efficiency: int = 0
+    duration: int = 0
+    cost: int = 0
+    gain: int = 0
+    experience: int = 0
+    radar: int = 0
+    run_started_at: int = 0
+    run_ends_at: int = 0
+    run_animals: int = 0
+    run_cost_paid: int = 0
+    run_seed: int = 0
+
+    def __post_init__(self) -> None:
+        self.efficiency = min(max(0, int(self.efficiency or 0)), 215)
+        self.duration = min(max(0, int(self.duration or 0)), 235)
+        self.cost = min(max(0, int(self.cost or 0)), 5)
+        self.gain = min(max(0, int(self.gain or 0)), 200)
+        self.experience = min(max(0, int(self.experience or 0)), 200)
+        self.radar = min(max(0, int(self.radar or 0)), 999)
+        for f in ("run_started_at", "run_ends_at", "run_animals", "run_cost_paid", "run_seed"):
+            try:
+                setattr(self, f, max(0, int(getattr(self, f) or 0)))
+            except (TypeError, ValueError):
+                setattr(self, f, 0)
+
+    @property
+    def user_id(self) -> int:
+        return self.id
+
+    @property
+    def rank(self) -> int:
+        return self.run_ends_at
+
+
+@dataclass(slots=True)
+class DailyQuestProgress(Record):
+    bucket: ClassVar[str] = "daily_quest"
+    day_vn: str = ""
+    tasks: list[dict[str, Any]] = field(default_factory=list)
+    checklist_flags: dict[str, bool] = field(
+        default_factory=lambda: {
+            "daily": False,
+            "say": False,
+            "hunt": False,
+            "cookie": False,
+            "quest": False,
+        }
+    )
+    checklist_claimed: bool = False
+
+    def __post_init__(self) -> None:
+        self.day_vn = str(self.day_vn or "")
+        if not isinstance(self.tasks, list):
+            self.tasks = []
+        raw_flags = self.checklist_flags if isinstance(self.checklist_flags, dict) else {}
+        self.checklist_flags = {
+            key: bool(raw_flags.get(key, False))
+            for key in ("daily", "say", "hunt", "cookie", "quest")
+        }
+        self.checklist_claimed = bool(self.checklist_claimed)
+
+    @property
+    def user_id(self) -> int:
+        return self.id
+
+
+@dataclass(slots=True)
+class EconomyLedger(Record):
+    bucket: ClassVar[str] = "economy_ledger"
+    user_id: int = 0
+    delta: int = 0
+    account: Literal["wallet", "bank"] = "wallet"
+    reason: str = ""
+    balance_after: int = 0
+    ts: int = 0
+
+    def __post_init__(self) -> None:
+        self.user_id = int(self.user_id or 0)
+        self.delta = int(self.delta or 0)
+        self.account = "bank" if str(self.account) == "bank" else "wallet"
+        self.reason = str(self.reason or "")[:120]
+        self.balance_after = max(0, int(self.balance_after or 0))
+        self.ts = max(0, int(self.ts or 0))
+
+    @property
+    def rank(self) -> int:
+        return max(1, self.ts)
+
+
+@dataclass(slots=True)
 class LotteryPool(Record):
     bucket: ClassVar[str] = "lottery"
+    round_id: int = 1
     entries: dict[str, int] = field(default_factory=dict)
+    total_pool: int = 0
     closes: int = 0
+    ends_at: int = 0
+    drawn: bool = False
     last_winner: int = 0
     last_prize: int = 0
 
     def __post_init__(self) -> None:
+        self.round_id = max(1, int(self.round_id or 1))
         self.closes = max(0, int(self.closes or 0))
+        self.ends_at = max(0, int(self.ends_at or 0))
+        if self.ends_at == 0 and self.closes > 0:
+            self.ends_at = self.closes
+        elif self.closes == 0 and self.ends_at > 0:
+            self.closes = self.ends_at
+        self.drawn = bool(self.drawn)
         self.last_winner = max(0, int(self.last_winner or 0))
         self.last_prize = max(0, int(self.last_prize or 0))
         cleaned: dict[str, int] = {}
@@ -1061,21 +1316,27 @@ class LotteryPool(Record):
             if val > 0:
                 cleaned[str(uid)] = val
         self.entries = cleaned
+        self.total_pool = sum(cleaned.values())
 
     @property
     def rank(self) -> int:
-        return self.closes
+        return self.closes if not self.drawn else 0
+
+
+LotteryRound = LotteryPool
 
 
 @dataclass(slots=True)
 class UserZooData(Record):
     bucket: ClassVar[str] = "zoo"
     animals: dict[str, int] = field(default_factory=dict)
+    locked_animals: list[str] = field(default_factory=list)
     caught_history: dict[str, int] = field(default_factory=dict)
     zoo_points: int = 0
     essence: int = 0
     lootboxes: int = 0
     weapon_crates: int = 0
+    weapon_shards: int = 0
     weapons: dict[str, int] = field(default_factory=dict)
     equipped: dict[str, str] = field(default_factory=dict)
     next_weapon: int = 1
@@ -1086,9 +1347,35 @@ class UserZooData(Record):
     autohunt_minutes: int = 0
     autohunt_seed: int = 0
 
+    def __post_init__(self) -> None:
+        cleaned_animals: dict[str, int] = {}
+        for k, count in (self.animals or {}).items():
+            try:
+                iv = int(count)
+            except (TypeError, ValueError):
+                continue
+            if iv >= 0:
+                cleaned_animals[str(k)] = iv
+        self.animals = cleaned_animals
+        self.locked_animals = list(
+            dict.fromkeys(str(k).strip().lower() for k in (self.locked_animals or []) if str(k).strip())
+        )
+        for f in ("zoo_points", "essence", "lootboxes", "weapon_crates", "weapon_shards"):
+            try:
+                setattr(self, f, max(0, int(getattr(self, f) or 0)))
+            except (TypeError, ValueError):
+                setattr(self, f, 0)
+
     @property
     def rank(self) -> int:
         return self.zoo_points
+
+
+_LOTTERY_FIELDS = frozenset(f.name for f in fields(LotteryPool))
+_ZOO_FIELDS = frozenset(f.name for f in fields(UserZooData))
+_HUNTBOT_FIELDS = frozenset(f.name for f in fields(HuntbotState))
+_QUEST_FIELDS = frozenset(f.name for f in fields(DailyQuestProgress))
+_LEDGER_FIELDS = frozenset(f.name for f in fields(EconomyLedger))
 
 
 @dataclass(slots=True)

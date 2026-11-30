@@ -12,7 +12,9 @@ from discord.ext import commands, tasks
 from pymongo.errors import AutoReconnect
 
 from bot.database.adapter import Transaction
-from bot.database.models import LotteryPool, UserEconomy
+from bot.database.models import DailyQuestProgress, LotteryPool, UserEconomy
+from bot.economy.config import ECON
+from bot.economy.engine import add_wallet_cash, parse_wager_amount, record_daily_action
 from bot.services.games import (
     SYMBOLS,
     WEIGHTS,
@@ -24,7 +26,7 @@ from bot.services.games import (
     mines_payout,
     slots_payout,
 )
-from bot.services.progression import MAX_ENTRY, parse_bet_amount, record_event
+from bot.services.progression import MAX_ENTRY
 from bot.ui.games_v2 import (
     TABLE_COLOR,
     blackjack_image,
@@ -364,7 +366,9 @@ class Gambling(MoonCog):
         guild = guild_of(ctx)
         lang = await guild_lang(self.bot, guild.id)
         ledger = self.bot.ledger
-        game = await ledger.games.begin(guild.id, ctx.author.id, bet)
+        game = await ledger.games.begin(
+            guild.id, ctx.author.id, bet, kind=kind
+        )
         settled = False
         try:
             view = Table(ledger, game, kind, lang, count, ctx.author.display_name)
@@ -426,9 +430,11 @@ class Gambling(MoonCog):
         guild = guild_of(ctx)
         lang = await guild_lang(self.bot, guild.id)
         ledger = self.bot.ledger
-        game = await ledger.games.begin(guild.id, ctx.author.id, bet)
-        player = discord.utils.escape_markdown(str(ctx.author.display_name))
         kind = "slots" if snail is None else "snailgarden"
+        game = await ledger.games.begin(
+            guild.id, ctx.author.id, bet, kind=kind
+        )
+        player = discord.utils.escape_markdown(str(ctx.author.display_name))
         msg: discord.Message | None = None
         settled = False
         try:
@@ -539,22 +545,43 @@ class Gambling(MoonCog):
             pool = await tx.get(LotteryPool, guild)
             user = await tx.get(UserEconomy, guild, uid)
             try:
-                remaining = MAX_ENTRY - pool.entries.get(str(uid), 0)
-                amt = parse_bet_amount(bet, min(user.balance, remaining))
+                remaining = ECON.LOTTERY_MAX_ENTRY - pool.entries.get(str(uid), 0)
+                amt = parse_wager_amount(
+                    bet,
+                    min(user.wallet, remaining),
+                    min_entry=ECON.MIN_ARCADE_ENTRY,
+                    max_entry=ECON.LOTTERY_MAX_ENTRY,
+                )
             except ValueError as exc:
                 raise Problem.from_key("owo.bet") from exc
             weight = pool.entries.get(str(uid), 0) + amt
-            if weight > MAX_ENTRY:
+            if weight > ECON.LOTTERY_MAX_ENTRY:
                 raise Problem.from_key("owo.bet")
             if pool.closes and now >= pool.closes:
                 raise Problem.from_key("owo.drawing")
             pool.closes = pool.closes or (now // 21600 + 1) * 21600
+            pool.ends_at = pool.closes
+            pool.drawn = False
             pool.entries[str(uid)] = weight
-            user.balance -= amt
-            record_event(user, "game", now)
+            pool.total_pool = sum(pool.entries.values())
+            add_wallet_cash(user, -amt)
+            await tx.log_economy_ledger(
+                guild,
+                uid,
+                delta=-amt,
+                account="wallet",
+                reason="lottery_entry",
+                balance_after=user.wallet,
+                ts=now,
+            )
+            progress = await tx.get(DailyQuestProgress, guild, uid)
+            await record_daily_action(
+                tx, user, progress, "game", now=now, rng=self.bot.ledger.random
+            )
+            await tx.put(progress)
             await tx.put(user)
             await tx.put(pool)
-            total = sum(pool.entries.values())
+            total = pool.total_pool
             detail = t(
                 lang,
                 "game.lottery",
@@ -604,6 +631,7 @@ class Gambling(MoonCog):
                         live = await tx.get(LotteryPool, pool.guild_id)
                         if not live.entries and live.closes == pool.closes:
                             live.closes = 0
+                            live.ends_at = 0
                             await tx.put(live)
 
                     await self.bot.db.mutate(pool.guild_id, (0,), clear_empty)
@@ -626,13 +654,23 @@ class Gambling(MoonCog):
                     ):
                         return
                     user = await tx.get(UserEconomy, pool.guild_id, winner)
-                    live.last_winner, live.last_prize = (
+                    prize = sum(live.entries.values())
+                    live.last_winner, live.last_prize = winner, prize
+                    add_wallet_cash(user, prize)
+                    await tx.log_economy_ledger(
+                        pool.guild_id,
                         winner,
-                        sum(live.entries.values()),
+                        delta=prize,
+                        account="wallet",
+                        reason="lottery_win",
+                        balance_after=user.wallet,
+                        ts=now,
                     )
-                    user.balance += live.last_prize
                     live.entries.clear()
+                    live.total_pool = 0
                     live.closes = 0
+                    live.ends_at = 0
+                    live.round_id += 1
                     await tx.put(live)
                     await tx.put(user)
 

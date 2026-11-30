@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Callable
-from math import isqrt
 from typing import TYPE_CHECKING, Any, Literal
 
 import discord
@@ -13,9 +12,10 @@ from discord.ext import commands
 from bot.cogs.giveaway import validate_image_url
 from bot.database.adapter import Transaction
 from bot.database.models import BotSettings, UserEconomy
+from bot.economy.config import total_xp_for_level, xp_needed_for_level
+from bot.economy.engine import checked_amount, set_wallet_cash
 from bot.services.accounts import accounts, card
 from bot.services.ledger import MAX_ADMIN_AMOUNT
-from bot.services.progression import checked_amount, gain
 from bot.ui.embed_builder_v2 import EmbedBuilderView
 from bot.ui.v2_factory import (
     ComponentV2Factory,
@@ -181,16 +181,54 @@ class Admin(MoonCog):
             raise RankDenied("Bot Admin")
         if user.bot:
             raise Problem.from_key("economy.err.human_member")
-        maximum = isqrt(MAX_ADMIN_AMOUNT // 100) if field == "level" else MAX_ADMIN_AMOUNT
+        maximum = 10_000 if field == "level" else MAX_ADMIN_AMOUNT
         amount = checked_amount(raw, maximum, zero=field != "level")
 
         def change(account: UserEconomy) -> str:
-            before = getattr(account, field)
-            value = {"set": amount, "add": min(maximum, before + amount), "remove": max(0, before - amount)}[op]
-            setattr(account, field, value)
-            if field == "level":
-                account.xp = 100 * value ** 2
-            gain(account, 0)
+            if field == "xp":
+                before = total_xp_for_level(account.level) + account.xp
+                target_total = {
+                    "set": amount,
+                    "add": min(maximum, before + amount),
+                    "remove": max(0, before - amount),
+                }[op]
+                lvl = 1
+                rem = target_total
+                while rem >= xp_needed_for_level(lvl):
+                    rem -= xp_needed_for_level(lvl)
+                    lvl += 1
+                account.level = lvl
+                account.xp = rem
+                value = target_total
+            elif field == "level":
+                before = account.level
+                value = max(1, amount)
+                account.level = value
+                account.xp = 0
+            elif field in ("balance", "wallet"):
+                before = account.wallet
+                value = {
+                    "set": amount,
+                    "add": min(maximum, before + amount),
+                    "remove": max(0, before - amount),
+                }[op]
+                set_wallet_cash(account, value)
+            elif field == "streak":
+                before = account.daily_streak
+                value = {
+                    "set": amount,
+                    "add": min(maximum, before + amount),
+                    "remove": max(0, before - amount),
+                }[op]
+                account.daily_streak = account.streak = value
+            else:
+                before = getattr(account, field)
+                value = {
+                    "set": amount,
+                    "add": min(maximum, before + amount),
+                    "remove": max(0, before - amount),
+                }[op]
+                setattr(account, field, value)
             return f"{ctx.author.mention} · {user.mention} · {field} {before:,} → {value:,}"
 
         result = await accounts(self.bot.db, guild_of(ctx).id, (user.id,), change)
