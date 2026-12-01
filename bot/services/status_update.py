@@ -14,6 +14,7 @@ import discord
 
 from bot.services.gemini_service import GeminiError, clamp
 from bot.ui.v2_factory import V2Palette
+from bot.utils.gemini_pool import GeminiKeyClient, GeminiKeyPool
 
 PLACEHOLDER = "{{NOTIFY_ROLE}}"
 
@@ -90,8 +91,16 @@ async def git_summary() -> str:
         return ""
 
 
-async def generate_status(key: str | None, model: str, notes: str, instruction: str = "") -> Announcement:
-    if not key:
+async def generate_status(
+    key: str | None,
+    model: str,
+    notes: str,
+    instruction: str = "",
+    *,
+    pool: GeminiKeyPool | None = None,
+    fallback_model: str | None = None,
+) -> Announcement:
+    if not key and (pool is None or pool.total_keys == 0):
         raise GeminiError("ask.missing")
     prompt = (
         "Bạn là biên tập viên Moonys BOT. Chỉ dùng dữ kiện được cung cấp; không tự bịa tính năng, ngày hay phiên bản. "
@@ -99,33 +108,82 @@ async def generate_status(key: str | None, model: str, notes: str, instruction: 
         "(top, after_intro hoặc bottom). Có thể đặt {{NOTIFY_ROLE}} trong body. "
         f"Ghi chú:\n{notes[:6000]}\nChỉ dẫn bổ sung:\n{instruction[:500]}"
     )
-    return parse_announcement(await generate_status_text(key, model, prompt))
+    if pool is not None or fallback_model is not None:
+        raw = await generate_status_text(
+            key, model, prompt, pool=pool, fallback_model=fallback_model
+        )
+    else:
+        raw = await generate_status_text(key, model, prompt)
+    return parse_announcement(raw)
 
 
-async def generate_status_text(key: str | None, model: str, prompt: str) -> str:
+async def generate_status_text(
+    key: str | None,
+    model: str,
+    prompt: str,
+    *,
+    pool: GeminiKeyPool | None = None,
+    fallback_model: str | None = None,
+) -> str:
     """Shared non-blocking Gemini request for structured announcement drafts."""
+    contents = [{"role": "user", "parts": [{"text": prompt[:8000]}]}]
+    gen_cfg: dict[str, Any] = {
+        "responseMimeType": "application/json",
+        "maxOutputTokens": 8192,
+    }
+
+    if pool is not None:
+        if pool.total_keys == 0 and not key:
+            raise GeminiError("ask.missing")
+
+        async def _invoke(client: GeminiKeyClient, active_model: str) -> str:
+            data = await client.generate_content(
+                active_model,
+                contents=contents,
+                generation_config=gen_cfg,
+                timeout=30.0,
+            )
+            candidates = data.get("candidates") or []
+            if not candidates:
+                raise GeminiError("ask.empty_response")
+            parts = candidates[0].get("content", {}).get("parts", [])
+            raw = "".join(str(p.get("text", "")) for p in parts if not p.get("thought"))
+            if not raw.strip():
+                raise GeminiError("ask.empty_response")
+            return raw
+
+        return await pool.execute(
+            _invoke,
+            model=model,
+            fallback_model=fallback_model,
+        )
+
     if not key:
         raise GeminiError("ask.missing")
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{quote(model, safe='-._')}:generateContent"
     try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session, session.post(url, headers={"x-goog-api-key": key}, json={
-                "contents": [{"role": "user", "parts": [{"text": prompt[:8000]}]}],
-                "generationConfig": {"responseMimeType": "application/json", "maxOutputTokens": 8192},
-            }) as response:
-                if response.status == 429:
-                    raise GeminiError("ask.quota")
-                if response.status in (401, 403):
-                    raise GeminiError("ask.credentials")
-                if response.status == 404:
-                    raise GeminiError("ask.model_unavailable")
-                if response.status != 200:
-                    raise GeminiError("ask.failed")
-                data: Any = await response.json()
-        parts = data["candidates"][0]["content"]["parts"]
-        raw = "".join(p.get("text", "") for p in parts if not p.get("thought"))
-        if not raw.strip():
+        async with (
+            aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session,
+            session.post(
+                url,
+                headers={"x-goog-api-key": key},
+                json={"contents": contents, "generationConfig": gen_cfg},
+            ) as response,
+        ):
+            if response.status == 429:
+                raise GeminiError("ask.quota")
+            if response.status in (401, 403):
+                raise GeminiError("ask.credentials")
+            if response.status == 404:
+                raise GeminiError("ask.model_unavailable")
+            if response.status != 200:
+                raise GeminiError("ask.failed")
+            data_raw: Any = await response.json()
+        parts_raw = data_raw["candidates"][0]["content"]["parts"]
+        raw_out = "".join(p.get("text", "") for p in parts_raw if not p.get("thought"))
+        if not raw_out.strip():
             raise GeminiError("ask.empty_response")
-        return raw
+        return raw_out
     except TimeoutError as exc:
         raise GeminiError("ask.timeout") from exc
     except (aiohttp.ClientError, ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:

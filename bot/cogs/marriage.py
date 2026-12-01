@@ -6,26 +6,50 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from bot.database.models import UserEconomy
-from bot.services.ledger import has_any_wedding_ring
+from bot.database.models import CoupleData, UserEconomy
+from bot.services.ledger import (
+    HOUSE_TIER_KEYS,
+    MAX_HOUSE_TIER,
+    OWNER_RING_ID,
+    OWNER_RING_NAME,
+    has_any_wedding_ring,
+)
 from bot.ui.marriage_v2 import (
     DivorceV2View,
     HomeV2View,
     ProposalV2View,
     build_couple_bank_v2_card,
     build_marriage_certificate_file,
+    is_owner_couple_record,
     load_couple_for_user,
 )
 from bot.ui.v2_factory import ComponentV2Factory
-from bot.utils.checks import MoonCog, guild_of, hybrid
+from bot.utils.checks import MoonCog, guild_of, hybrid, is_owner_bot_user
 from bot.utils.discord_io import Problem
 from bot.utils.i18n import guild_lang
 
 if TYPE_CHECKING:
     from bot.main import Moonys
 
+__all__ = (
+    "HOUSE_TIER_KEYS",
+    "MAX_HOUSE_TIER",
+    "OWNER_RING_ID",
+    "OWNER_RING_NAME",
+    "Marriage",
+    "setup",
+)
+
 
 class Marriage(MoonCog):
+    async def _is_owner_bot_user(self, user_id: int) -> bool:
+        return await is_owner_bot_user(self.bot, user_id)
+
+    async def _is_owner_couple(self, partner_1: int, partner_2: int) -> bool:
+        return await self._is_owner_bot_user(partner_1) or await self._is_owner_bot_user(
+            partner_2
+        )
+
     @hybrid("MARRIAGE", aliases=["cuoi", "kethon"])
     @app_commands.describe(member="Thành viên bạn muốn gửi lời cầu hôn")
     async def marry(self, ctx: commands.Context, member: discord.Member) -> None:
@@ -36,9 +60,21 @@ class Marriage(MoonCog):
         lang = await guild_lang(self.bot, guild.id)
         wallet = await self.bot.db.get(UserEconomy, guild.id, ctx.author.id)
         partner = await self.bot.db.get(UserEconomy, guild.id, member.id)
-        if wallet.couple or partner.couple or not has_any_wedding_ring(wallet):
+        is_owner_couple = await self._is_owner_couple(ctx.author.id, member.id)
+        if (
+            wallet.couple
+            or partner.couple
+            or (not is_owner_couple and not has_any_wedding_ring(wallet))
+        ):
             raise Problem.from_key("marriage.err.single_and_ring")
-        view = ProposalV2View(self.bot, guild, ctx.author, member, lang=lang)
+        view = ProposalV2View(
+            self.bot,
+            guild,
+            ctx.author,
+            member,
+            is_owner_couple=is_owner_couple,
+            lang=lang,
+        )
         await ComponentV2Factory.send_v2(
             ctx,
             view,
@@ -76,12 +112,16 @@ class Marriage(MoonCog):
         moved, detail = await self.bot.ledger.bank_move(
             guild.id, ctx.author.id, norm_action, amount
         )
+        couple = await load_couple_for_user(self.bot, guild.id, ctx.author.id)
+        is_owner_couple = await is_owner_couple_record(self.bot, couple)
         card = build_couple_bank_v2_card(
             guild,
             ctx.author,
             "deposit" if norm_action == "deposit" else "withdraw",
             moved,
             detail,
+            is_owner_couple=is_owner_couple,
+            ring=couple.ring,
             lang=lang,
         )
         await ComponentV2Factory.send_v2(
@@ -110,11 +150,29 @@ class Marriage(MoonCog):
         lang = await guild_lang(self.bot, guild.id)
         notice: str | None = None
         if action != "view":
+            wallet = await self.bot.db.get(UserEconomy, guild.id, ctx.author.id)
+            existing = (
+                await self.bot.db.find(CoupleData, guild.id, wallet.couple)
+                if wallet.couple
+                else None
+            )
+            owner_privilege = (
+                await is_owner_couple_record(self.bot, existing)
+                if existing is not None
+                else False
+            )
             notice = await self.bot.ledger.household(
-                guild.id, ctx.author.id, action, amount
+                guild.id,
+                ctx.author.id,
+                action,
+                amount,
+                owner_privilege=owner_privilege,
             )
         couple = await load_couple_for_user(self.bot, guild.id, ctx.author.id)
-        cert_file = await build_marriage_certificate_file(guild, couple, lang=lang)
+        is_owner_couple = await is_owner_couple_record(self.bot, couple)
+        cert_file = await build_marriage_certificate_file(
+            guild, couple, is_owner_couple=is_owner_couple, lang=lang
+        )
         view = HomeV2View(
             self.bot,
             guild,
@@ -122,6 +180,7 @@ class Marriage(MoonCog):
             couple,
             notice=notice,
             has_certificate=cert_file is not None,
+            is_owner_couple=is_owner_couple,
             lang=lang,
         )
         await ComponentV2Factory.send_v2(
@@ -140,7 +199,15 @@ class Marriage(MoonCog):
         if not wallet.couple:
             raise Problem.from_key("marriage.err.single")
         couple = await load_couple_for_user(self.bot, guild.id, ctx.author.id)
-        view = DivorceV2View(self.bot, guild, ctx.author, couple, lang=lang)
+        is_owner_couple = await is_owner_couple_record(self.bot, couple)
+        view = DivorceV2View(
+            self.bot,
+            guild,
+            ctx.author,
+            couple,
+            is_owner_couple=is_owner_couple,
+            lang=lang,
+        )
         await ComponentV2Factory.send_v2(ctx, view, action="Gửi thẻ xác nhận ly hôn")
 
 

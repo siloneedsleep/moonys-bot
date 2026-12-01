@@ -10,6 +10,7 @@ from bot.utils.i18n import DEFAULT_LANGUAGE, t
 class Tone(Enum):
     BRAND = 0x6762D4
     LOVE = 0xEF75A6
+    GOLD = 0xF1C40F
     SUCCESS = 0x42966A
     WARN = 0xD89A32
     DANGER = 0xD64550

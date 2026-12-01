@@ -36,6 +36,7 @@ from bot.ui.vote_v2 import VoteEndButton, VoteOptionButton, VoteVotersButton
 from bot.utils.checks import Handled, command_guard
 from bot.utils.command_tree import MoonysTree, sync_global_commands
 from bot.utils.discord_io import Problem, failure
+from bot.utils.gemini_pool import GeminiKeyPool
 from bot.utils.security_helpers import Locks
 
 C = TypeVar("C", bound=commands.Cog)
@@ -60,6 +61,7 @@ def _prefix_variants(prefix: str) -> tuple[str, ...]:
 class Moonys(commands.Bot):
     db: Repository
     ledger: Ledger
+    gemini_pool: GeminiKeyPool
 
     def cog(self, model: type[C]) -> C:
         cog = self.get_cog(model.__cog_name__)
@@ -89,6 +91,10 @@ class Moonys(commands.Bot):
             max_ratelimit_timeout=30.0,
         )
         self.settings = settings
+        self.gemini_pool = GeminiKeyPool(
+            keys_file=settings.gemini_keys_file,
+            env_api_key=settings.gemini_api_key,
+        )
         self._chat_rewards = commands.CooldownMapping.from_cooldown(1, 60, commands.BucketType.member)
         self.locks = Locks()
         self._owns_repository = db is None
@@ -261,6 +267,7 @@ class Moonys(commands.Bot):
         try:
             await super().close()
         finally:
+            await self.gemini_pool.close()
             if self._owns_repository and hasattr(self, "db"):
                 await self.db.close()
                 del self.db

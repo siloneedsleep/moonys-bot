@@ -440,7 +440,7 @@ class Economy(MoonCog):
             "Gán role màu cá nhân", member.add_roles(role, reason="Cửa hàng Moonys")
         )
 
-    @hybrid("ECONOMY", aliases=["inventory"])
+    @hybrid("ECONOMY", aliases=["inventory"], with_app_command=False)
     async def inv(self, ctx: commands.Context) -> None:
         """Xem vật phẩm, hộp và mảnh vũ khí trong túi đồ."""
         guild = guild_of(ctx)
@@ -471,22 +471,7 @@ class Economy(MoonCog):
             "\n".join(lines) or t(lang, "economy.inventory_empty"),
         )
 
-    @hybrid("ECONOMY")
-    @app_commands.choices(
-        item=[
-            app_commands.Choice(name="✨ Bình EXP (xp_booster)", value="xp_booster"),
-            app_commands.Choice(
-                name="🎁 Hộp bí ẩn (mystery_box)", value="mystery_box"
-            ),
-            app_commands.Choice(name="📦 Hộp thú (lootbox)", value="lootbox"),
-            app_commands.Choice(
-                name="🧰 Hộp vũ khí (weapon_crate)", value="weapon_crate"
-            ),
-        ]
-    )
-    @app_commands.describe(
-        item="Vật phẩm muốn sử dụng trong túi đồ (xp_booster / mystery_box / lootbox / weapon_crate)"
-    )
+    @hybrid("ECONOMY", with_app_command=False)
     async def use(self, ctx: commands.Context, item: str) -> None:
         """Sử dụng bình EXP, hộp bí ẩn hoặc hộp OwO trong túi đồ."""
         norm = normalize_item_key(item)
@@ -842,7 +827,7 @@ class Economy(MoonCog):
             await view.refund()
             raise
 
-    @hybrid("ECONOMY")
+    @hybrid("ECONOMY", with_app_command=False)
     async def bank(
         self,
         ctx: commands.Context,

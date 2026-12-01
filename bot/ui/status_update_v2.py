@@ -118,8 +118,14 @@ class RewriteModal(discord.ui.Modal, title="Viết lại thông báo"):
                 await notice(interaction, t(self.parent.lang, "status.closed"))
                 return
             try:
-                draft = await generate_status(self.parent.bot.settings.gemini_api_key, self.parent.bot.settings.gemini_status_model,
-                                              self.parent.notes, str(self.instruction))
+                draft = await generate_status(
+                    self.parent.bot.settings.gemini_api_key,
+                    self.parent.bot.settings.gemini_status_model,
+                    self.parent.notes,
+                    str(self.instruction),
+                    pool=getattr(self.parent.bot, "gemini_pool", None),
+                    fallback_model=self.parent.bot.settings.gemini_model,
+                )
             except GeminiError as exc:
                 await notice(interaction, t(self.parent.lang, exc.key))
                 return

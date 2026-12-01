@@ -170,9 +170,10 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_command_inventory_and_setup_payloads(self) -> None:
-        self.assertEqual(len(self.bot.cogs), 36)
+        self.assertEqual(len(self.bot.cogs), 37)
         self.assertEqual(len(self.bot.tree.get_commands()), 100)
         self.assertIsNone(self.bot.help_command)
+        self.assertIn("bot.cogs.voice_ai", self.bot.extensions)
         self.assertIn("bot.cogs.ticket", self.bot.extensions)
         self.assertIn("bot.cogs.leveling", self.bot.extensions)
         self.assertIn("bot.cogs.audit_logs", self.bot.extensions)
@@ -3288,7 +3289,11 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             ("mcb deposit 10", "couple-bank"),
             ("mnha", "home"),
             ("mlb", "lootbox"),
-            ("mnoi hi", "say"),
+            ("mnoi hi", "noi"),
+            ("mtts hi", "noi"),
+            ("mvai", "voiceai"),
+            ("mhoivoice hi", "askvoice"),
+            ("mbotsay hi", "say"),
             ("<@500> si", "serverinfo"),
         ):
             ctx = await m_bot.get_context(_msg(text))

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
 import discord
@@ -35,6 +37,18 @@ class VoiceStay(MoonCog):
     def __init__(self, bot: Moonys) -> None:
         super().__init__(bot)
         self._reconnecting_guilds: set[int] = set()
+        self._suppressed_guilds: set[int] = set()
+
+    @contextlib.contextmanager
+    def suppress_reconnect(self, guild_id: int) -> Iterator[None]:
+        self._suppressed_guilds.add(guild_id)
+        try:
+            yield
+        finally:
+            self._suppressed_guilds.discard(guild_id)
+
+    def is_reconnect_suppressed(self, guild_id: int) -> bool:
+        return guild_id in self._suppressed_guilds
 
     async def cog_load(self) -> None:
         if not self.voice_watchdog.is_running():
@@ -81,12 +95,14 @@ class VoiceStay(MoonCog):
         *,
         initial_delay: float = RECONNECT_DELAY_SECONDS,
     ) -> bool:
-        if guild.id in self._reconnecting_guilds:
+        if guild.id in self._reconnecting_guilds or guild.id in self._suppressed_guilds:
             return False
         self._reconnecting_guilds.add(guild.id)
         try:
             if initial_delay > 0:
                 await asyncio.sleep(initial_delay)
+            if guild.id in self._suppressed_guilds:
+                return False
             latest = (
                 config
                 if initial_delay == 0 and config is not None
@@ -138,6 +154,15 @@ class VoiceStay(MoonCog):
     async def check_all_guilds(self) -> int:
         reconnected = 0
         for guild in list(self.bot.guilds):
+            if guild.id in self._suppressed_guilds:
+                continue
+            voice_ai = self.bot.get_cog("VoiceAI")
+            if voice_ai is not None and getattr(
+                voice_ai, "is_managing_voice", lambda _gid: False
+            )(guild.id):
+                vc_cur = guild.voice_client
+                if isinstance(vc_cur, discord.VoiceClient) and vc_cur.is_connected():
+                    continue
             config = await self.bot.db.config(guild.id)
             if not config.voice_stay_enabled or not config.voice_stay_channel_id:
                 continue
@@ -179,7 +204,7 @@ class VoiceStay(MoonCog):
     ) -> None:
         if self.bot.user is None or member.id != self.bot.user.id:
             return
-        if after.channel is not None:
+        if after.channel is not None or member.guild.id in self._suppressed_guilds:
             return
         config = await self.bot.db.config(member.guild.id)
         if not config.voice_stay_enabled or not config.voice_stay_channel_id:

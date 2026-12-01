@@ -34,7 +34,13 @@ class StatusUpdate(MoonCog):
         try:
             if not notes:
                 raise GeminiError("status.no_notes")
-            draft = await generate_status(self.bot.settings.gemini_api_key, self.bot.settings.gemini_status_model, notes)
+            draft = await generate_status(
+                self.bot.settings.gemini_api_key,
+                self.bot.settings.gemini_status_model,
+                notes,
+                pool=self.bot.gemini_pool,
+                fallback_model=self.bot.settings.gemini_model,
+            )
         except GeminiError as exc:
             view = ComponentV2Factory.build_card(title=t(lang, "status.title"), sections=[t(lang, exc.key)], accent_color=V2Palette.DANGER)
         else:

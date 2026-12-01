@@ -913,10 +913,29 @@ class CoupleData(Record):
     streak: int = 0
     bank: int = 0
     tier: int = 0
+    ring: str = "ring"
+
+    def __post_init__(self) -> None:
+        raw_ring = str(self.ring or "ring").strip()
+        if raw_ring in ("owner_bot", "👑 Nhẫn Owner BOT"):
+            self.ring = "owner_bot"
+        else:
+            self.ring = raw_ring or "ring"
+
+    @property
+    def house_tier(self) -> int:
+        return self.tier
+
+    @property
+    def love_streak(self) -> int:
+        return self.streak
 
     @property
     def rank(self) -> int:
         return self.love_points
+
+
+_COUPLE_FIELDS = frozenset(f.name for f in fields(CoupleData))
 
 
 @dataclass(slots=True)
@@ -1471,3 +1490,46 @@ class VotePollRecord(Record):
         if self.render_pending:
             return 1
         return max(1, int(self.end_at)) if not self.closed and self.end_at is not None else 0
+
+
+VALID_VOICE_LISTEN_MODES: frozenset[str] = frozenset({"wake_only", "continuous", "tts_only"})
+VALID_VOICE_NAMES: frozenset[str] = frozenset(
+    {"vi-VN-HoaiMyNeural", "vi-VN-NamMinhNeural", "en-US-AriaNeural"}
+)
+VALID_VOICE_PERSONAS: frozenset[str] = frozenset({"friendly", "jarvis", "sarcastic"})
+DEFAULT_WAKE_WORDS: tuple[str, ...] = ("moonys", "mú nì", "mu ni", "trợ lý")
+
+
+@dataclass(slots=True)
+class VoiceAIConfig(Record):
+    bucket: ClassVar[str] = "voice_ai_config"
+    listen_mode: str = "wake_only"
+    voice_name: str = "vi-VN-HoaiMyNeural"
+    persona: str = "friendly"
+    auto_tts_enabled: bool = False
+    transcript_log_enabled: bool = True
+    wake_words: list[str] = field(default_factory=lambda: list(DEFAULT_WAKE_WORDS))
+
+    def __post_init__(self) -> None:
+        self.guild_id = int(self.guild_id)
+        self.id = int(self.id or 0)
+        raw_mode = str(self.listen_mode or "wake_only").strip().lower()
+        self.listen_mode = raw_mode if raw_mode in VALID_VOICE_LISTEN_MODES else "wake_only"
+        raw_voice = str(self.voice_name or "vi-VN-HoaiMyNeural").strip()
+        self.voice_name = (
+            raw_voice if raw_voice in VALID_VOICE_NAMES else "vi-VN-HoaiMyNeural"
+        )
+        raw_persona = str(self.persona or "friendly").strip().lower()
+        self.persona = raw_persona if raw_persona in VALID_VOICE_PERSONAS else "friendly"
+        self.auto_tts_enabled = bool(self.auto_tts_enabled)
+        self.transcript_log_enabled = bool(self.transcript_log_enabled)
+        cleaned_words: list[str] = []
+        if isinstance(self.wake_words, (list, tuple)):
+            for item in self.wake_words:
+                word = str(item or "").strip().lower()[:40]
+                if word and word not in cleaned_words:
+                    cleaned_words.append(word)
+        self.wake_words = cleaned_words[:16] if cleaned_words else list(DEFAULT_WAKE_WORDS)
+
+
+_VOICE_AI_CONFIG_FIELDS = frozenset(f.name for f in fields(VoiceAIConfig))

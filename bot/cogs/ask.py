@@ -54,7 +54,13 @@ class Ask(MoonCog):
             if previous and previous[:3] == (guild.id, ctx.channel.id, ctx.author.id):
                 turns = previous[3]
             try:
-                answer = await generate(self.bot.settings.gemini_api_key, self.bot.settings.gemini_model, question, turns)
+                answer = await generate(
+                    self.bot.settings.gemini_api_key,
+                    self.bot.settings.gemini_model,
+                    question,
+                    turns,
+                    pool=getattr(self.bot, "gemini_pool", None),
+                )
             except GeminiError as exc:
                 await ComponentV2Factory.send_v2(ctx, ComponentV2Factory.build_card(title=t(lang, "ask.title"), sections=[t(lang, exc.key)]), private=private)
                 return

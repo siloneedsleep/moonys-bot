@@ -1,6 +1,9 @@
 .env
 .env.*
 !.env.example
+gemini_keys.txt
+gemini_keys*.txt
+!gemini_keys.example.txt
 .venv/
 __pycache__/
 *.py[cod]

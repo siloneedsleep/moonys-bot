@@ -17,6 +17,7 @@ from bot.ui.v2_factory import (
     V2Palette,
     guild_banner_url,
     guild_icon_url,
+    sanitize_url,
     user_avatar_url,
 )
 from bot.utils.checks import (
@@ -27,10 +28,11 @@ from bot.utils.checks import (
     member_of,
     require_guild_owner,
 )
-from bot.utils.discord_io import Problem, acknowledge, respond
+from bot.utils.discord_io import Problem, acknowledge, api, respond
 from bot.utils.embed_factory import EmbedFactory, Tone
 from bot.utils.guild_guard import is_allowed_guild
 from bot.utils.i18n import guild_lang, t
+from bot.utils.security_helpers import DEFAULT_BOT_OWNER_ID
 from bot.utils.staff_directory import staff_directory
 
 if TYPE_CHECKING:
@@ -48,6 +50,30 @@ BOT_NICK_PACE_SECONDS = 0.35
 BOT_NICK_BOOT_DELAY_SECONDS = 5.0
 BOT_NICK_JOIN_DELAY_SECONDS = 1.0
 BOT_NICK_LOCK_COOLDOWN = 3.0
+
+OWNER_WEBSITE_URL = "https://siloneedsleep.xyz"
+MOONYS_WEB_URL = "https://moonys.siloneedsleep.xyz"
+MOONYS_COMMUNITY_URL = "https://discord.gg/moonys"
+OWNER_USER_CACHE_TTL = 300.0
+
+
+class OwnerInfoLinksView(discord.ui.View):
+    def __init__(self, *, lang: str) -> None:
+        super().__init__(timeout=None)
+        self.add_item(
+            discord.ui.Button(
+                style=discord.ButtonStyle.link,
+                label=t(lang, "ownerinfo.btn.website")[:80],
+                url=OWNER_WEBSITE_URL,
+            )
+        )
+        self.add_item(
+            discord.ui.Button(
+                style=discord.ButtonStyle.link,
+                label=t(lang, "ownerinfo.btn.community")[:80],
+                url=MOONYS_COMMUNITY_URL,
+            )
+        )
 
 
 def _can_edit_nickname(member: discord.Member) -> bool:
@@ -144,6 +170,7 @@ class Utility(MoonCog):
         super().__init__(bot)
         self._afk_reply_cooldown: dict[tuple[int, int], float] = {}
         self._bot_nick_cooldown: dict[tuple[int, int], float] = {}
+        self._owner_user_cache: dict[int, tuple[float, discord.User | discord.Member]] = {}
         self._boot_nick_sync_started: bool = False
         self._boot_nick_task: asyncio.Task[None] | None = None
         self._boot_nick_delay: float = BOT_NICK_BOOT_DELAY_SECONDS
@@ -428,6 +455,151 @@ class Utility(MoonCog):
         )
         await ComponentV2Factory.send_v2(
             ctx, view, allowed_mentions=discord.AllowedMentions.none()
+        )
+
+    def _resolve_owner_id(self) -> int:
+        configured = getattr(self.bot.settings, "owner_id", None)
+        if isinstance(configured, int) and configured > 0:
+            return configured
+        application = getattr(self.bot, "application", None)
+        app_owner = getattr(application, "owner", None)
+        app_owner_id = getattr(app_owner, "id", None)
+        if isinstance(app_owner_id, int) and app_owner_id > 0:
+            return app_owner_id
+        return DEFAULT_BOT_OWNER_ID
+
+    async def _fetch_owner_user(
+        self, owner_id: int, guild: discord.Guild
+    ) -> discord.User | discord.Member:
+        now = monotonic()
+        cached = self._owner_user_cache.get(owner_id)
+        if cached is not None and (now - cached[0]) < OWNER_USER_CACHE_TTL:
+            return cached[1]
+        fetched: discord.User | discord.Member | None = None
+        try:
+            fetched = await self.bot.fetch_user(owner_id)
+        except (discord.HTTPException, discord.NotFound, AttributeError, RuntimeError):
+            fetched = guild.get_member(owner_id) or self.bot.get_user(owner_id)
+        if fetched is None:
+            raise Problem.from_key("ownerinfo.err.unavailable")
+        self._owner_user_cache[owner_id] = (now, fetched)
+        return fetched
+
+    @staticmethod
+    def _presence_badge(member: discord.Member | None, lang: str) -> str:
+        status = getattr(member, "status", discord.Status.offline)
+        if status is discord.Status.online:
+            return t(lang, "ownerinfo.status.online")
+        if status is discord.Status.idle:
+            return t(lang, "ownerinfo.status.idle")
+        if status in (discord.Status.dnd, discord.Status.do_not_disturb):
+            return t(lang, "ownerinfo.status.dnd")
+        return t(lang, "ownerinfo.status.offline")
+
+    @hybrid(name="ownerinfo", aliases=["oi", "owner", "dev", "tacgia"])
+    async def ownerinfo(self, ctx: commands.Context[Any]) -> None:
+        """Xem thông tin giới thiệu Owner BOT và hệ sinh thái siloneedsleep.xyz."""
+        guild = guild_of(ctx)
+        lang = await guild_lang(self.bot, guild.id)
+        owner_id = self._resolve_owner_id()
+        owner_user = await self._fetch_owner_user(owner_id, guild)
+        owner_member = guild.get_member(owner_id)
+
+        embed = EmbedFactory.build(
+            t(lang, "ownerinfo.title", name=owner_user.display_name),
+            t(
+                lang,
+                "ownerinfo.description",
+                name=owner_user.display_name,
+                website=OWNER_WEBSITE_URL,
+                community=MOONYS_COMMUNITY_URL,
+            ),
+            Tone.GOLD,
+            lang=lang,
+        )
+        embed.url = OWNER_WEBSITE_URL
+
+        bot_icon = user_avatar_url(self.bot.user)
+        if bot_icon:
+            embed.set_author(
+                name=t(lang, "ownerinfo.author"),
+                url=OWNER_WEBSITE_URL,
+                icon_url=bot_icon,
+            )
+        else:
+            embed.set_author(
+                name=t(lang, "ownerinfo.author"),
+                url=OWNER_WEBSITE_URL,
+            )
+
+        owner_avatar = user_avatar_url(owner_user)
+        if owner_avatar:
+            embed.set_thumbnail(url=owner_avatar)
+
+        owner_banner = sanitize_url(
+            getattr(getattr(owner_user, "banner", None), "url", None)
+        )
+        banner_url = owner_banner or guild_banner_url(guild)
+        if banner_url:
+            embed.set_image(url=banner_url)
+
+        created_ts = int(owner_user.created_at.timestamp())
+        embed.add_field(
+            name=t(lang, "ownerinfo.field.account"),
+            value=f"<@{owner_id}> (`{owner_user.name}`)",
+            inline=True,
+        )
+        embed.add_field(
+            name=t(lang, "ownerinfo.field.id"),
+            value=f"`{owner_id}`",
+            inline=True,
+        )
+        embed.add_field(
+            name=t(lang, "ownerinfo.field.status"),
+            value=self._presence_badge(owner_member, lang),
+            inline=True,
+        )
+        embed.add_field(
+            name=t(lang, "ownerinfo.field.created"),
+            value=f"<t:{created_ts}:D> (<t:{created_ts}:R>)",
+            inline=False,
+        )
+        embed.add_field(
+            name=t(lang, "ownerinfo.field.ecosystem"),
+            value=t(
+                lang,
+                "ownerinfo.ecosystem_value",
+                website=OWNER_WEBSITE_URL,
+                moonys_web=MOONYS_WEB_URL,
+                community=MOONYS_COMMUNITY_URL,
+            ),
+            inline=False,
+        )
+        embed.add_field(
+            name=t(lang, "ownerinfo.field.contact"),
+            value=t(lang, "ownerinfo.contact_value"),
+            inline=False,
+        )
+
+        requester_icon = user_avatar_url(ctx.author)
+        if requester_icon:
+            embed.set_footer(
+                text=t(lang, "ownerinfo.footer", user=ctx.author.display_name),
+                icon_url=requester_icon,
+            )
+        else:
+            embed.set_footer(
+                text=t(lang, "ownerinfo.footer", user=ctx.author.display_name)
+            )
+
+        view = OwnerInfoLinksView(lang=lang)
+        await api(
+            "Gửi thông tin Owner BOT",
+            ctx.send(
+                embed=embed,
+                view=view,
+                allowed_mentions=discord.AllowedMentions.none(),
+            ),
         )
 
     @hybrid(name="serverinfo", aliases=["si", "sv", "server", "svinfo"])

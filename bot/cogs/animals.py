@@ -267,7 +267,7 @@ class Animals(MoonCog):
 
         await card(ctx, "Zoo", await self.bot.db.mutate(guild_id, (uid,), update))
 
-    @hybrid("ECONOMY", aliases=["lb"])
+    @hybrid("ECONOMY", aliases=["lb"], with_app_command=False)
     async def lootbox(
         self, ctx: commands.Context, amount: str = "1"
     ) -> None:
@@ -381,7 +381,7 @@ class Animals(MoonCog):
 
         await card(ctx, "Zoo", await self.change(ctx, do_rename))
 
-    @hybrid("ECONOMY", aliases=["bt"])
+    @hybrid("ECONOMY", aliases=["bt"], with_app_command=False)
     async def battle(
         self, ctx: commands.Context, user: discord.Member | None = None
     ) -> None:

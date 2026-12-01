@@ -12,7 +12,21 @@ from bot.utils.i18n import t
 
 log = logging.getLogger(__name__)
 
-MEMBER_V2_COMMANDS = frozenset({"booster", "boosters", "rank", "rankcard", "levels", "levelconfig", "leveladmin"})
+MEMBER_V2_COMMANDS = frozenset(
+    {
+        "booster",
+        "boosters",
+        "rank",
+        "rankcard",
+        "levels",
+        "levelconfig",
+        "leveladmin",
+        "voiceai",
+        "noi",
+        "askvoice",
+        "geminikeys",
+    }
+)
 
 
 async def member_command_error(target: commands.Context[Any] | discord.Interaction, error: Exception) -> None:

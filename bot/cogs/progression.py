@@ -161,16 +161,20 @@ class Progression(MoonCog):
     ) -> Any:
         rows = await self.ranks(guild_of(ctx).id, key)
         if key == "couples":
-            couples = {
-                row["id"]: row.get("partners", [])
+            from bot.services.ledger import ring_display_name
+
+            couples_meta = {
+                row["id"]: (row.get("partners", []), row.get("ring"))
                 for row in await self.bot.db.ranked(
                     CoupleData, guild_of(ctx).id, None
                 )
             }
-            lines = [
-                f"**{i}.** {' 💞 '.join(f'<@{uid}>' for uid in couples.get(pair, []))} · {value:,}"
-                for i, (pair, value) in enumerate(rows[:10], 1)
-            ]
+            lines = []
+            for i, (pair, value) in enumerate(rows[:10], 1):
+                partner_ids, ring_id = couples_meta.get(pair, ([], None))
+                who = " 💞 ".join(f"<@{uid}>" for uid in partner_ids)
+                ring_suffix = f" · {ring_display_name(ring_id, lang)}" if ring_id else ""
+                lines.append(f"**{i}.** {who} · {value:,}{ring_suffix}")
         else:
             lines = [
                 f"**{i}.** <@{uid}> · {value:,}"

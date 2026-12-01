@@ -1,0 +1,16 @@
+# ============================================================================
+# DANH SÁCH GEMINI API KEY XOAY VÒNG CHO MOONYS BOT (GEMINI KEY POOL)
+# ============================================================================
+# Hướng dẫn sử dụng:
+# 1. Sao chép tệp này thành `gemini_keys.txt` ở thư mục gốc của bot.
+#    (Tệp `gemini_keys.txt` và `gemini_keys*.txt` đã được khóa trong .gitignore,
+#    TUYỆT ĐỐI không bao giờ bị đẩy lên GitHub).
+# 2. Nhập mỗi dòng 1 khóa API Gemini (bắt đầu bằng AIza...).
+# 3. Dòng trống và dòng bắt đầu bằng dấu `#` sẽ tự động được bỏ qua.
+# 4. Có thể thêm khóa mới trực tiếp trên host rồi bấm [🔄 Nạp lại file key]
+#    trong lệnh `/geminikeys` (`mgkeys`) mà không cần khởi động lại bot.
+# ============================================================================
+
+# AIzaSyExampleKeyNumberOne0000000000001
+# AIzaSyExampleKeyNumberTwo0000000000002
+# AIzaSyExampleKeyNumberThree00000000003

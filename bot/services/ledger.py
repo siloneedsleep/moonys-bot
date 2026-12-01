@@ -55,6 +55,27 @@ RING_TIERS: tuple[tuple[str, int], ...] = (
     ("diamond_ring", 500),
 )
 
+OWNER_RING_ID = "owner_bot"
+OWNER_RING_NAME = "👑 Nhẫn Owner BOT"
+OWNER_MIN_LOVE_POINTS = 999_999
+OWNER_MIN_LOVE_STREAK = 365
+MAX_HOUSE_TIER = 5
+HOUSE_TIER_KEYS: tuple[str, ...] = (
+    "marriage.house_tier.0",
+    "marriage.house_tier.1",
+    "marriage.house_tier.2",
+    "marriage.house_tier.3",
+    "marriage.house_tier.4",
+    "marriage.house_tier.5",
+)
+RING_PRESTIGE_RANK: dict[str, int] = {
+    "ring": 1,
+    "silver_ring": 2,
+    "gold_ring": 3,
+    "diamond_ring": 4,
+    OWNER_RING_ID: 99,
+}
+
 MAX_AMOUNT = 1_000_000_000
 MAX_ADMIN_AMOUNT = 100_000_000_000
 JOB_KEYS = ("economy.job.0", "economy.job.1", "economy.job.2", "economy.job.3")
@@ -71,6 +92,39 @@ def r_bal(row: dict[str, Any]) -> int:
 
 def has_any_wedding_ring(wallet: UserEconomy) -> bool:
     return any(wallet.inventory.get(key, 0) > 0 for key, _ in RING_TIERS)
+
+
+def ring_display_name(ring: str | None, lang: str = DEFAULT_LANGUAGE) -> str:
+    raw = str(ring or "").strip()
+    if raw in (OWNER_RING_ID, OWNER_RING_NAME):
+        return OWNER_RING_NAME
+    if raw in CATALOG:
+        return t(lang, f"economy.item_name.{raw}")
+    if raw:
+        return raw
+    return t(lang, "economy.item_name.ring")
+
+
+def house_tier_name(tier: int, lang: str = DEFAULT_LANGUAGE) -> str:
+    clamped = max(0, min(MAX_HOUSE_TIER, int(tier)))
+    return t(lang, HOUSE_TIER_KEYS[clamped])
+
+
+def apply_owner_couple_defaults(couple: CoupleData) -> bool:
+    changed = False
+    if couple.ring != OWNER_RING_ID:
+        couple.ring = OWNER_RING_ID
+        changed = True
+    if couple.tier < MAX_HOUSE_TIER:
+        couple.tier = MAX_HOUSE_TIER
+        changed = True
+    if couple.love_points < OWNER_MIN_LOVE_POINTS:
+        couple.love_points = OWNER_MIN_LOVE_POINTS
+        changed = True
+    if couple.streak < OWNER_MIN_LOVE_STREAK:
+        couple.streak = OWNER_MIN_LOVE_STREAK
+        changed = True
+    return changed
 
 
 def amount_ok(amount: int) -> None:
@@ -428,7 +482,13 @@ class Ledger:
         return await self.repo.mutate(guild, (user,), update)
 
     async def marry(
-        self, guild: int, first: int, second: int, certificate: int
+        self,
+        guild: int,
+        first: int,
+        second: int,
+        certificate: int,
+        *,
+        owner_privilege: bool = False,
     ) -> CoupleData:
         if first == second:
             raise Problem.from_key("marriage.err.different_partner")
@@ -439,24 +499,37 @@ class Ledger:
             ]
             if any(w.couple for w in wallets):
                 raise Problem.from_key("marriage.err.already_married")
-            chosen_ring = next(
-                (
-                    (r_key, r_love)
-                    for r_key, r_love in RING_TIERS
-                    if wallets[0].inventory.get(r_key, 0) > 0
-                ),
-                None,
-            )
-            if chosen_ring is None:
-                raise Problem.from_key("economy.err.need_item", item="ring")
-            consume(wallets[0], chosen_ring[0])
-            couple = CoupleData(
-                guild,
-                certificate,
-                partners=[first, second],
-                married_at=int(self.clock()),
-                love_points=chosen_ring[1],
-            )
+            if owner_privilege:
+                couple = CoupleData(
+                    guild,
+                    certificate,
+                    partners=[first, second],
+                    married_at=int(self.clock()),
+                    love_points=OWNER_MIN_LOVE_POINTS,
+                    streak=OWNER_MIN_LOVE_STREAK,
+                    tier=MAX_HOUSE_TIER,
+                    ring=OWNER_RING_ID,
+                )
+            else:
+                chosen_ring = next(
+                    (
+                        (r_key, r_love)
+                        for r_key, r_love in reversed(RING_TIERS)
+                        if wallets[0].inventory.get(r_key, 0) > 0
+                    ),
+                    None,
+                )
+                if chosen_ring is None:
+                    raise Problem.from_key("economy.err.need_item", item="ring")
+                consume(wallets[0], chosen_ring[0])
+                couple = CoupleData(
+                    guild,
+                    certificate,
+                    partners=[first, second],
+                    married_at=int(self.clock()),
+                    love_points=chosen_ring[1],
+                    ring=chosen_ring[0],
+                )
             for wallet in wallets:
                 wallet.couple = certificate
                 await tx.put(wallet)
@@ -464,6 +537,19 @@ class Ledger:
             return couple
 
         return await self.repo.mutate(guild, (first, second), update)
+
+    async def sync_owner_couple(
+        self, guild: int, couple_id: int
+    ) -> CoupleData | None:
+        async def update(tx: Transaction) -> CoupleData | None:
+            couple = await tx.find(CoupleData, guild, couple_id)
+            if couple is None:
+                return None
+            if apply_owner_couple_defaults(couple):
+                await tx.put(couple)
+            return couple
+
+        return await self.repo.run(update)
 
     async def household(
         self,
@@ -473,6 +559,7 @@ class Ledger:
         amount: int | str = 0,
         *,
         expected: int = 0,
+        owner_privilege: bool = False,
     ) -> str:
         if action in ("deposit", "withdraw"):
             return (await self.bank_move(guild, user, action, str(amount)))[1]
@@ -488,7 +575,15 @@ class Ledger:
                 or (expected and expected != couple.id)
             ):
                 raise Problem.from_key("marriage.err.not_active")
+            is_owner = owner_privilege or couple.ring == OWNER_RING_ID
+            owner_synced = (
+                apply_owner_couple_defaults(couple)
+                if is_owner and action != "divorce"
+                else False
+            )
             if action == "view":
+                if owner_synced:
+                    await tx.put(couple)
                 return t(
                     lang,
                     "marriage.home_view",
@@ -502,9 +597,25 @@ class Ledger:
                 day = int(now) // 86400
                 if couple.last_love == day:
                     raise Problem.from_key("marriage.err.love_today")
-                couple.streak = couple.streak + 1 if couple.last_love == day - 1 else 1
-                couple.last_love = day
-                couple.love_points += 10 + min(10, couple.streak - 1)
+                if is_owner:
+                    next_streak = (
+                        couple.streak + 1
+                        if couple.last_love == day - 1
+                        else couple.streak
+                    )
+                    couple.streak = max(OWNER_MIN_LOVE_STREAK, next_streak)
+                    couple.last_love = day
+                    couple.love_points = max(
+                        OWNER_MIN_LOVE_POINTS,
+                        couple.love_points + 10 + min(10, couple.streak - 1),
+                    )
+                    apply_owner_couple_defaults(couple)
+                else:
+                    couple.streak = (
+                        couple.streak + 1 if couple.last_love == day - 1 else 1
+                    )
+                    couple.last_love = day
+                    couple.love_points += 10 + min(10, couple.streak - 1)
                 result = t(
                     lang,
                     "marriage.love_result",
@@ -513,7 +624,7 @@ class Ledger:
                 )
             elif action == "upgrade":
                 cost = (couple.tier + 1) * 500
-                if couple.tier >= 5:
+                if couple.tier >= MAX_HOUSE_TIER:
                     raise Problem.from_key("marriage.err.home_max")
                 if couple.bank < cost:
                     raise Problem.from_key("marriage.err.home_cost", cost=cost)
@@ -526,7 +637,7 @@ class Ledger:
                     bonus=couple.tier * 5,
                 )
             elif action == "divorce" and expected:
-                fee = (couple.bank + 4) // 5
+                fee = 0 if is_owner else (couple.bank + 4) // 5
                 share, extra = divmod(couple.bank - fee, 2)
                 for index, partner in enumerate(sorted(couple.partners)):
                     account = await tx.get(UserEconomy, guild, partner)
@@ -579,7 +690,11 @@ class Ledger:
                 else f"<@{row['id']}>"
             )
             value = row["love_points"] if couples else (row.get("wallet", row.get("balance", 0)) + row.get("bank", 0))
-            lines.append(f"**{index}.** {who} • {value:,} {unit}")
+            if couples and row.get("ring"):
+                ring_label = ring_display_name(row.get("ring"), lang)
+                lines.append(f"**{index}.** {who} • {value:,} {unit} • {ring_label}")
+            else:
+                lines.append(f"**{index}.** {who} • {value:,} {unit}")
         return "\n".join(lines) or t(lang, "economy.leaderboard_empty")
 
     async def ranking_data(

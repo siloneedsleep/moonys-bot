@@ -103,7 +103,16 @@ class UpdateDraftModal(discord.ui.Modal, title="Soạn cập nhật Moonys"):
         await interaction.response.defer(ephemeral=True, thinking=True)
         lang = await guild_lang(self.cog.bot, interaction.guild.id)
         try:
-            draft = await generate_release(self.cog.bot.settings.gemini_api_key, (self.cog.bot.settings.gemini_update_model or self.cog.bot.settings.gemini_status_model), str(self.version), notes, str(self.impact))
+            draft = await generate_release(
+                self.cog.bot.settings.gemini_api_key,
+                self.cog.bot.settings.gemini_update_model
+                or self.cog.bot.settings.gemini_status_model,
+                str(self.version),
+                notes,
+                str(self.impact),
+                pool=getattr(self.cog.bot, "gemini_pool", None),
+                fallback_model=self.cog.bot.settings.gemini_model,
+            )
         except GeminiError as exc:
             await notice(interaction, t(lang, exc.key), danger=True)
             return
@@ -199,7 +208,16 @@ class UpdateAction(discord.ui.Button["UpdatePreview"]):
                 return
             if self.action == "rewrite":
                 try:
-                    view.draft = await generate_release(view.bot.settings.gemini_api_key, (view.bot.settings.gemini_update_model or view.bot.settings.gemini_status_model), view.version, view.notes, view.impact)
+                    view.draft = await generate_release(
+                        view.bot.settings.gemini_api_key,
+                        view.bot.settings.gemini_update_model
+                        or view.bot.settings.gemini_status_model,
+                        view.version,
+                        view.notes,
+                        view.impact,
+                        pool=getattr(view.bot, "gemini_pool", None),
+                        fallback_model=view.bot.settings.gemini_model,
+                    )
                 except GeminiError as exc:
                     await notice(interaction, t(view.lang, exc.key), danger=True)
                     return

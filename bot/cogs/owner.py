@@ -9,6 +9,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from bot.database.models import BotPresenceConfig
+from bot.ui.gemini_keys_v2 import GeminiKeysPanelView
 from bot.ui.presence_v2 import (
     ACTIVITY_KEYS,
     ACTIVITY_MAP,
@@ -25,6 +26,7 @@ from bot.ui.presence_v2 import (
     render_presence_preview,
     validate_stream_url,
 )
+from bot.ui.v2_factory import ComponentV2Factory
 from bot.utils.checks import MoonCog, guild_of, hybrid, is_bot_owner, require_bot_owner
 from bot.utils.discord_io import acknowledge, api, lang_of, respond
 from bot.utils.embed_factory import Tone
@@ -273,6 +275,31 @@ class Owner(MoonCog):
             Tone.SUCCESS,
             private=True,
             lang=lang,
+        )
+
+    @hybrid(name="geminikeys", aliases=["gkeys"])
+    @is_bot_owner()
+    async def geminikeys(self, ctx: commands.Context[Any]) -> None:
+        """Xem trạng thái xoay vòng Gemini API Key, nạp lại tệp khóa hoặc xóa lỗi."""
+        await require_bot_owner(self.bot, ctx.author, ctx.guild)
+        lang = await lang_of(ctx)
+        if ctx.interaction is not None and not ctx.interaction.response.is_done():
+            await ctx.defer(ephemeral=True)
+        snapshot = await self.bot.gemini_pool.snapshot()
+        view = GeminiKeysPanelView(
+            self.bot,
+            ctx.guild,
+            ctx.author.id,
+            self.bot.gemini_pool,
+            snapshot,
+            lang=lang,
+        )
+        await ComponentV2Factory.send_v2(
+            ctx,
+            view,
+            private=ctx.interaction is not None,
+            allowed_mentions=discord.AllowedMentions.none(),
+            action="Mở bảng quản lý khóa Gemini",
         )
 
 

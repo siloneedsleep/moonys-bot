@@ -41,7 +41,7 @@ class BotCommandsLockedError(Handled, app_commands.CheckFailure):
         super().__init__(reason)
 
 
-async def _is_bot_owner_only(
+async def is_owner_bot_user(
     bot: Moonys, user: discord.abc.Snowflake | int
 ) -> bool:
     uid = user if isinstance(user, int) else getattr(user, "id", None)
@@ -54,6 +54,9 @@ async def _is_bot_owner_only(
         return bool(await bot.is_owner(target))  # type: ignore[arg-type]
     except (discord.HTTPException, AttributeError, RuntimeError, TypeError):
         return False
+
+
+_is_bot_owner_only = is_owner_bot_user
 
 
 async def is_owner_equivalent(

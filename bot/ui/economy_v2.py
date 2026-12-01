@@ -26,7 +26,7 @@ from bot.economy.config import (
 from bot.economy.engine import refresh_give_quota, transfer_give
 from bot.services.accounts import is_give_limit_exempt
 from bot.services.games import Round
-from bot.services.ledger import CATALOG, JOB_KEYS
+from bot.services.ledger import CATALOG, JOB_KEYS, ring_display_name
 from bot.ui.games_v2 import game_container, result_status
 from bot.ui.v2_factory import (
     BaseV2LayoutView,
@@ -316,7 +316,11 @@ class LeaderboardV2View(BaseV2LayoutView):
                 if self.couples
                 else int(row.get("wallet", row.get("balance", 0))) + int(row.get("bank", 0))
             )
-            lines.append(f"{badge} {who} • `{value:,}` {unit}")
+            if self.couples and row.get("ring"):
+                ring_label = ring_display_name(row.get("ring"), self.lang)
+                lines.append(f"{badge} {who} • `{value:,}` {unit} • {ring_label}")
+            else:
+                lines.append(f"{badge} {who} • `{value:,}` {unit}")
 
         body = "\n".join(lines) if lines else t(self.lang, "economy.leaderboard_empty")
         footer = (

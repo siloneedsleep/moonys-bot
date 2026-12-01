@@ -21,12 +21,14 @@ from pymongo.errors import ServerSelectionTimeoutError
 
 from bot.config import Settings
 from bot.database.models import (
+    _COUPLE_FIELDS,
     _GUILD_CONFIG_FIELDS,
     _HUNTBOT_FIELDS,
     _LEDGER_FIELDS,
     _LOTTERY_FIELDS,
     _QUEST_FIELDS,
     _USER_ECONOMY_FIELDS,
+    _VOICE_AI_CONFIG_FIELDS,
     _ZOO_FIELDS,
     AutoResponderRule,
     AutoResponderStore,
@@ -36,6 +38,7 @@ from bot.database.models import (
     ConfessionConfig,
     ConfessionEntry,
     ConfessionReply,
+    CoupleData,
     DailyQuestProgress,
     EconomyLedger,
     GiveawayTemplateConfig,
@@ -58,6 +61,7 @@ from bot.database.models import (
     UserInventoryItem,
     UserNotes,
     UserZooData,
+    VoiceAIConfig,
     VotePollRecord,
 )
 from bot.utils.i18n import normalize_lang
@@ -138,11 +142,13 @@ def record_body(item: Record) -> Document:
 _MODEL_FIELD_FILTERS: dict[type[Record], frozenset[str]] = {
     GuildConfig: _GUILD_CONFIG_FIELDS,
     UserEconomy: _USER_ECONOMY_FIELDS,
+    CoupleData: _COUPLE_FIELDS,
     LotteryPool: _LOTTERY_FIELDS,
     UserZooData: _ZOO_FIELDS,
     HuntbotState: _HUNTBOT_FIELDS,
     DailyQuestProgress: _QUEST_FIELDS,
     EconomyLedger: _LEDGER_FIELDS,
+    VoiceAIConfig: _VOICE_AI_CONFIG_FIELDS,
 }
 
 
@@ -286,6 +292,7 @@ class Repository(ABC):
         self._config_writer = asyncio.Lock()
         self._presence_writer = asyncio.Lock()
         self._autoresponder_writer = asyncio.Lock()
+        self._voice_ai_writer = asyncio.Lock()
 
     async def mutate(self, guild: int, users: tuple[int, ...], operation: Callable[[Transaction], Awaitable[T]]) -> T:
         async with AsyncExitStack() as stack:
@@ -402,6 +409,30 @@ class Repository(ABC):
 
     async def get_temp_voice_config(self, guild_id: int) -> TempVoiceConfig:
         return await self.get(TempVoiceConfig, guild_id)
+
+    async def get_voice_ai_config(self, guild_id: int) -> VoiceAIConfig:
+        return await self.get(VoiceAIConfig, guild_id)
+
+    async def upsert_voice_ai_config(self, config: VoiceAIConfig) -> VoiceAIConfig:
+        config.__post_init__()
+        async with self._voice_ai_writer:
+            await self.save(config)
+            return deepcopy(config)
+
+    async def update_voice_ai_config(
+        self, guild_id: int, **changes: Any
+    ) -> VoiceAIConfig:
+        async def update(tx: Transaction) -> VoiceAIConfig:
+            current = await tx.get(VoiceAIConfig, guild_id)
+            for name, value in changes.items():
+                if name in _VOICE_AI_CONFIG_FIELDS and name not in ("guild_id", "id"):
+                    setattr(current, name, value)
+            current.__post_init__()
+            await tx.put(current)
+            return current
+
+        async with self._voice_ai_writer:
+            return deepcopy(await self.run(update))
 
     async def get_confession_config(self, guild_id: int) -> ConfessionConfig:
         return await self.get(ConfessionConfig, guild_id)

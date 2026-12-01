@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Self
+from typing import Any, Self
 from urllib.parse import quote
 
 import aiohttp
@@ -36,9 +36,16 @@ def clamp(text: str, limit: int) -> str:
 
 
 async def generate(
-    key: str | None, model: str, question: str, history: list[tuple[str, str]]
+    key: str | None,
+    model: str,
+    question: str,
+    history: list[tuple[str, str]],
+    *,
+    pool: Any = None,
 ) -> str:
-    if not key:
+    if pool is None and not key:
+        raise GeminiError("ask.missing")
+    if pool is not None and getattr(pool, "total_keys", 0) == 0 and not key:
         raise GeminiError("ask.missing")
     contents = []
     for q, a in history[-3:]:
@@ -51,6 +58,41 @@ async def generate(
     contents.append(
         {"role": "user", "parts": [{"text": clamp(question, QUESTION_LIMIT)}]}
     )
+    if pool is not None:
+        used_model = model
+
+        async def _invoke_pool(client: Any, active_model: str) -> str:
+            nonlocal used_model
+            used_model = active_model
+            data = await client.generate_content(
+                active_model,
+                contents=contents,
+                system_instruction=SYSTEM,
+                generation_config={"maxOutputTokens": 8192},
+                timeout=25.0,
+            )
+            candidates = data.get("candidates") or []
+            if not candidates:
+                if data.get("promptFeedback", {}).get("blockReason"):
+                    raise GeminiError("ask.blocked")
+                raise GeminiError("ask.empty_response")
+            first = candidates[0]
+            parts = first.get("content", {}).get("parts", [])
+            answer = "".join(p.get("text", "") for p in parts if not p.get("thought"))
+            if not answer.strip():
+                reason = first.get("finishReason", "UNKNOWN")
+                if reason in {"SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT"}:
+                    raise GeminiError("ask.blocked")
+                raise GeminiError("ask.empty_response")
+            return answer
+
+        fallback = DEFAULT_GEMINI_MODEL if model != DEFAULT_GEMINI_MODEL else None
+        reply_text: str = await pool.execute(
+            _invoke_pool, model=model, fallback_model=fallback
+        )
+        return GeminiReply(clamp(reply_text, ANSWER_LIMIT), used_model)
+    if not key:
+        raise GeminiError("ask.missing")
     try:
         async with aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(total=25)

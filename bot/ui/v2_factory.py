@@ -30,6 +30,7 @@ class V2Palette(IntEnum):
 _TONE_TO_PALETTE: dict[Tone, V2Palette] = {
     Tone.BRAND: V2Palette.BRAND,
     Tone.LOVE: V2Palette.LOVE,
+    Tone.GOLD: V2Palette.WARNING,
     Tone.SUCCESS: V2Palette.SUCCESS,
     Tone.WARN: V2Palette.WARNING,
     Tone.DANGER: V2Palette.DANGER,
@@ -227,6 +228,8 @@ class BaseV2LayoutView(discord.ui.LayoutView):
 
 
 class ComponentV2Factory:
+    GOLD: int = 0xF1C40F
+
     @staticmethod
     def separator(
         *, large: bool = False, visible: bool = True

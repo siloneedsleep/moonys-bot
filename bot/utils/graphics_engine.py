@@ -219,14 +219,43 @@ def render_marriage_certificate(
     streak: int = 0,
     home_tier: int = 0,
     guild_name: str = "Moonys Community",
+    ring_name: str | None = None,
+    is_royal_gold: bool = False,
     lang: str = "vi",
 ) -> bytes:
     """Render a 1000x420 marriage certificate PNG synchronously; run via asyncio.to_thread."""
-    image = Image.new("RGB", (1000, 420), "#120E1A")
+    if is_royal_gold:
+        bg_outer = "#16120A"
+        card_outer = "#1E180D"
+        card_inner = "#261E10"
+        accent_primary = "#F1C40F"
+        accent_secondary = "#FFD700"
+        title_color = "#FFE680"
+        sub_color = "#F3D98B"
+        emblem_fill = "#332812"
+        stats_bg = "#302612"
+        stats_color = "#FFF2B2"
+    else:
+        bg_outer = "#120E1A"
+        card_outer = "#1B1526"
+        card_inner = "#1F182C"
+        accent_primary = "#FF6B8B"
+        accent_secondary = "#F5B041"
+        title_color = "#FFD1DC"
+        sub_color = "#D6C2E8"
+        emblem_fill = "#2D1E3E"
+        stats_bg = "#261D36"
+        stats_color = "#F8DDE6"
+
+    image = Image.new("RGB", (1000, 420), bg_outer)
     draw = ImageDraw.Draw(image)
 
-    draw.rounded_rectangle((10, 10, 989, 409), radius=26, fill="#1B1526", outline="#FF6B8B", width=3)
-    draw.rounded_rectangle((22, 22, 977, 397), radius=20, fill="#1F182C", outline="#F5B041", width=1)
+    draw.rounded_rectangle(
+        (10, 10, 989, 409), radius=26, fill=card_outer, outline=accent_primary, width=3
+    )
+    draw.rounded_rectangle(
+        (22, 22, 977, 397), radius=20, fill=card_inner, outline=accent_secondary, width=1
+    )
 
     f_header = _load_font(30)
     f_sub = _load_font(18)
@@ -237,19 +266,30 @@ def render_marriage_certificate(
         "GIẤY CHỨNG NHẬN KẾT HÔN" if lang == "vi" else "MARRIAGE CERTIFICATE"
     )
     hw = draw.textlength(header_title, font=f_header)
-    draw.text(((1000 - hw) / 2, 38), header_title, font=f_header, fill="#FFD1DC")
+    draw.text(((1000 - hw) / 2, 38), header_title, font=f_header, fill=title_color)
 
-    sub_text = f"{guild_name}  •  #{cert_id}" if cert_id else guild_name
-    sub_fit = _fit_text(draw, sub_text, f_sub, 760)
+    sub_parts = [guild_name]
+    if cert_id:
+        sub_parts.append(f"#{cert_id}")
+    if is_royal_gold:
+        sub_parts.append(
+            "★ Đặc Quyền Owner BOT" if lang == "vi" else "★ Owner BOT Exclusive"
+        )
+    elif ring_name:
+        clean_ring = ring_name.lstrip("💍🥈🥇💎👑 ").strip()
+        if clean_ring:
+            sub_parts.append(clean_ring)
+    sub_text = "  •  ".join(sub_parts)
+    sub_fit = _fit_text(draw, sub_text, f_sub, 840)
     sw = draw.textlength(sub_fit, font=f_sub)
-    draw.text(((1000 - sw) / 2, 78), sub_fit, font=f_sub, fill="#D6C2E8")
+    draw.text(((1000 - sw) / 2, 78), sub_fit, font=f_sub, fill=sub_color)
 
     _paste_circular_avatar(
         image,
         draw,
         avatar_a,
         (170, 122, 318, 270),
-        ring_color="#FF6B8B",
+        ring_color=accent_primary,
         ring_width=5,
         fallback_initial=partner_a_name,
     )
@@ -258,18 +298,17 @@ def render_marriage_certificate(
         draw,
         avatar_b,
         (682, 122, 830, 270),
-        ring_color="#FF6B8B",
+        ring_color=accent_primary,
         ring_width=5,
         fallback_initial=partner_b_name,
     )
 
-    # Central heart emblem between the two portraits
-    draw.line((345, 196, 452, 196), fill="#F5B041", width=2)
-    draw.line((548, 196, 655, 196), fill="#F5B041", width=2)
-    draw.ellipse((460, 156, 540, 236), fill="#2D1E3E", outline="#FF6B8B", width=3)
-    draw.ellipse((480, 178, 502, 200), fill="#FF6B8B")
-    draw.ellipse((498, 178, 520, 200), fill="#FF6B8B")
-    draw.polygon([(480, 192), (520, 192), (500, 217)], fill="#FF6B8B")
+    draw.line((345, 196, 452, 196), fill=accent_secondary, width=2)
+    draw.line((548, 196, 655, 196), fill=accent_secondary, width=2)
+    draw.ellipse((460, 156, 540, 236), fill=emblem_fill, outline=accent_primary, width=3)
+    draw.ellipse((480, 178, 502, 200), fill=accent_primary)
+    draw.ellipse((498, 178, 520, 200), fill=accent_primary)
+    draw.polygon([(480, 192), (520, 192), (500, 217)], fill=accent_primary)
 
     name_a = _fit_text(draw, partner_a_name, f_name, 340)
     name_b = _fit_text(draw, partner_b_name, f_name, 340)
@@ -295,8 +334,8 @@ def render_marriage_certificate(
         )
     stats_fit = _fit_text(draw, stats_text, f_meta, 900)
     stw = draw.textlength(stats_fit, font=f_meta)
-    draw.rounded_rectangle((60, 336, 940, 378), radius=14, fill="#261D36")
-    draw.text(((1000 - stw) / 2, 346), stats_fit, font=f_meta, fill="#F8DDE6")
+    draw.rounded_rectangle((60, 336, 940, 378), radius=14, fill=stats_bg)
+    draw.text(((1000 - stw) / 2, 346), stats_fit, font=f_meta, fill=stats_color)
 
     out = BytesIO()
     image.save(out, format="PNG")

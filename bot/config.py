@@ -6,6 +6,9 @@ from dotenv import load_dotenv
 
 DEFAULT_PREFIX = "m!"
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_VOICE_AI_MODEL = "gemini-2.5-flash"
+DEFAULT_VOICE_AI_FALLBACK_MODEL = "gemini-2.5-flash-lite"
+DEFAULT_GEMINI_KEYS_FILE = "gemini_keys.txt"
 ALLOWED_GUILD_ID = 1363104385135153192
 DEFAULT_TARGET_GUILD_ID = ALLOWED_GUILD_ID
 ALLOWED_GUILD_IDS: frozenset[int] = frozenset({ALLOWED_GUILD_ID})
@@ -25,6 +28,9 @@ class Settings:
     gemini_status_model: str = "gemini-3.1-pro-preview"
     gemini_update_model: str | None = None
     vote_anonymous_secret: str | None = field(default=None, repr=False)
+    voice_ai_model: str = DEFAULT_VOICE_AI_MODEL
+    voice_ai_fallback_model: str = DEFAULT_VOICE_AI_FALLBACK_MODEL
+    gemini_keys_file: Path = field(default_factory=lambda: Path(DEFAULT_GEMINI_KEYS_FILE))
 
     @property
     def dev_guild_id(self) -> int | None:
@@ -65,4 +71,8 @@ class Settings:
             os.getenv("GEMINI_STATUS_MODEL", "").strip() or "gemini-3.1-pro-preview",
             os.getenv("GEMINI_UPDATE_MODEL", "").strip() or None,
             os.getenv("VOTE_ANONYMOUS_SECRET", "").strip() or None,
+            os.getenv("VOICE_AI_MODEL", "").strip() or DEFAULT_VOICE_AI_MODEL,
+            os.getenv("VOICE_AI_FALLBACK_MODEL", "").strip()
+            or DEFAULT_VOICE_AI_FALLBACK_MODEL,
+            Path(os.getenv("GEMINI_KEYS_FILE", "").strip() or DEFAULT_GEMINI_KEYS_FILE),
         )

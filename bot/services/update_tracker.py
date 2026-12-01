@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import discord
 
@@ -11,6 +12,9 @@ from bot.services.gemini_service import clamp
 from bot.services.status_update import generate_status_text
 from bot.utils.discord_io import Problem
 from bot.utils.time_parser import parse_duration
+
+if TYPE_CHECKING:
+    from bot.utils.gemini_pool import GeminiKeyPool
 
 MAX_UPDATE_SECONDS = 7 * 86400
 _DURATION = re.compile(r"(?:\d+\s*[smhd]\s*)+", re.IGNORECASE)
@@ -75,7 +79,16 @@ def parse_release_draft(raw: str, version: str = "") -> ReleaseDraft:
         return ReleaseDraft(clamp(default_title, 180), "", [], [clamp(line, 200) for line in lines[:10]], [], "")
 
 
-async def generate_release(key: str | None, model: str, version: str, notes: str, impact: str) -> ReleaseDraft:
+async def generate_release(
+    key: str | None,
+    model: str,
+    version: str,
+    notes: str,
+    impact: str,
+    *,
+    pool: GeminiKeyPool | None = None,
+    fallback_model: str | None = None,
+) -> ReleaseDraft:
     prompt = (
         "Bạn là biên tập viên Moonys BOT. Chỉ dùng dữ kiện trong ghi chú, không bịa tính năng hay tác động. "
         "Viết tiếng Việt rõ ràng, ngắn gọn; nếu thiếu tên phiên bản, có thể tạo codename Moonys. "
@@ -83,7 +96,13 @@ async def generate_release(key: str | None, model: str, version: str, notes: str
         "ba mục giữa là danh sách chuỗi. Không thêm @everyone hay đề cập người dùng.\n"
         f"Gợi ý tên: {version[:180]}\nThay đổi: {notes[:3000]}\nẢnh hưởng: {impact[:1000]}"
     )
-    return parse_release_draft(await generate_status_text(key, model, prompt), version)
+    if pool is not None or fallback_model is not None:
+        raw = await generate_status_text(
+            key, model, prompt, pool=pool, fallback_model=fallback_model
+        )
+    else:
+        raw = await generate_status_text(key, model, prompt)
+    return parse_release_draft(raw, version)
 
 
 def progress_percent(record: UpdateProgressRecord, now: float) -> int:
