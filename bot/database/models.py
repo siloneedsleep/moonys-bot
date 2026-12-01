@@ -1461,6 +1461,56 @@ class UpdateProgressRecord(Record):
 
 
 @dataclass(slots=True)
+class UpdateDraft(Record):
+    """A restart-safe /update draft keyed by an 8-hex draft_id."""
+
+    bucket: ClassVar[str] = "update_draft"
+    draft_id: str = ""
+    owner_id: int = 0
+    version_title: str = ""
+    raw_changes: str = ""
+    notes: str = ""
+    manual_body: str | None = None
+    duration_seconds: int = 60
+    target_channel_id: int | None = None
+    ping_role_id: int | None = None
+    banner_url: str | None = None
+    created_at: float = 0.0
+
+    def __post_init__(self) -> None:
+        self.guild_id = int(self.guild_id)
+        cleaned_id = str(self.draft_id or "").strip().lower()
+        if len(cleaned_id) == 8 and all(ch in "0123456789abcdef" for ch in cleaned_id):
+            self.draft_id = cleaned_id
+            if not self.id:
+                self.id = int(cleaned_id, 16)
+        else:
+            self.id = int(self.id or 0) & 0xFFFFFFFF
+            self.draft_id = f"{self.id:08x}"
+        self.owner_id = int(self.owner_id or 0)
+        self.version_title = str(self.version_title or "")[:180]
+        self.raw_changes = str(self.raw_changes or "")[:2600]
+        self.notes = str(self.notes or "")[:1000]
+        self.manual_body = (
+            str(self.manual_body)[:2600] if self.manual_body is not None else None
+        )
+        self.duration_seconds = max(15, int(self.duration_seconds or 60))
+        self.target_channel_id = (
+            int(self.target_channel_id) if self.target_channel_id else None
+        )
+        self.ping_role_id = int(self.ping_role_id) if self.ping_role_id else None
+        self.banner_url = str(self.banner_url) if self.banner_url else None
+        self.created_at = float(self.created_at or 0.0)
+
+    @property
+    def rank(self) -> int:
+        return max(1, int(self.created_at))
+
+
+_UPDATE_DRAFT_FIELDS = frozenset(f.name for f in fields(UpdateDraft))
+
+
+@dataclass(slots=True)
 class VotePollRecord(Record):
     """Votes retain voter IDs privately to enforce one ballot per member."""
 

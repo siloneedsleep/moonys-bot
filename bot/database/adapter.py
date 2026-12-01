@@ -27,6 +27,7 @@ from bot.database.models import (
     _LEDGER_FIELDS,
     _LOTTERY_FIELDS,
     _QUEST_FIELDS,
+    _UPDATE_DRAFT_FIELDS,
     _USER_ECONOMY_FIELDS,
     _VOICE_AI_CONFIG_FIELDS,
     _ZOO_FIELDS,
@@ -54,6 +55,7 @@ from bot.database.models import (
     TempVoiceUserPreset,
     TicketConfig,
     TicketRecord,
+    UpdateDraft,
     UpdateProgressRecord,
     UserAnimal,
     UserBirthday,
@@ -148,6 +150,7 @@ _MODEL_FIELD_FILTERS: dict[type[Record], frozenset[str]] = {
     HuntbotState: _HUNTBOT_FIELDS,
     DailyQuestProgress: _QUEST_FIELDS,
     EconomyLedger: _LEDGER_FIELDS,
+    UpdateDraft: _UPDATE_DRAFT_FIELDS,
     VoiceAIConfig: _VOICE_AI_CONFIG_FIELDS,
 }
 
@@ -345,6 +348,59 @@ class Repository(ABC):
         if len(value) != 10 or any(ch not in "0123456789abcdef" for ch in value):
             return None
         return int(value, 16)
+
+    @staticmethod
+    def _draft_record_key(value: str) -> int | None:
+        cleaned = value.strip().lower()
+        if len(cleaned) != 8 or any(ch not in "0123456789abcdef" for ch in cleaned):
+            return None
+        return int(cleaned, 16)
+
+    async def create_update_draft(self, item: UpdateDraft) -> None:
+        item.__post_init__()
+
+        async def create(tx: Transaction) -> None:
+            if await tx.find(UpdateDraft, item.guild_id, item.id) is not None:
+                raise ValueError("duplicate update draft")
+            cutoff = item.created_at - (7 * 86400)
+            if cutoff > 0:
+                for row in await tx.ranked(UpdateDraft.bucket, item.guild_id, None):
+                    if float(row.get("created_at", 0) or 0) < cutoff:
+                        stale_key = int(row.get("id", 0) or 0)
+                        await tx.delete(UpdateDraft(guild_id=item.guild_id, id=stale_key))
+            await tx.put(item)
+
+        await self.run(create)
+
+    async def get_update_draft(self, guild: int, draft_id: str) -> UpdateDraft | None:
+        key = self._draft_record_key(draft_id)
+        if key is None:
+            return None
+        return await self.find(UpdateDraft, guild, key)
+
+    async def update_update_draft(self, item: UpdateDraft) -> None:
+        item.__post_init__()
+
+        async def update(tx: Transaction) -> None:
+            if await tx.find(UpdateDraft, item.guild_id, item.id) is None:
+                raise ValueError("unknown update draft")
+            await tx.put(item)
+
+        await self.run(update)
+
+    async def delete_update_draft(self, guild: int, draft_id: str) -> bool:
+        key = self._draft_record_key(draft_id)
+        if key is None:
+            return False
+
+        async def remove(tx: Transaction) -> bool:
+            existing = await tx.find(UpdateDraft, guild, key)
+            if existing is None:
+                return False
+            await tx.delete(existing)
+            return True
+
+        return await self.run(remove)
 
     async def create_update_progress(self, item: UpdateProgressRecord) -> None:
         async def create(tx: Transaction) -> None:

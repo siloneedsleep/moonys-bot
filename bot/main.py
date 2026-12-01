@@ -26,6 +26,13 @@ from bot.ui.confession_v2 import ConfessionButton
 from bot.ui.pick_role_v2 import PickRoleButton, PickRoleSelect
 from bot.ui.temp_voice_v2 import TempVoiceButton
 from bot.ui.ticket_v2 import TicketButton, TicketOpenSelect, TicketRateButton
+from bot.ui.update_tracker_v2 import (
+    UpdateDraftCancelButton,
+    UpdateDraftChannelSelect,
+    UpdateDraftEditButton,
+    UpdateDraftRoleSelect,
+    UpdateDraftRunButton,
+)
 from bot.ui.views import (
     GiveawayJoinButton,
     GiveawayListButton,
@@ -139,6 +146,11 @@ class Moonys(commands.Bot):
             TicketOpenSelect,
             TicketButton,
             TicketRateButton,
+            UpdateDraftChannelSelect,
+            UpdateDraftRoleSelect,
+            UpdateDraftRunButton,
+            UpdateDraftEditButton,
+            UpdateDraftCancelButton,
             VoteOptionButton,
             VoteVotersButton,
             VoteEndButton,

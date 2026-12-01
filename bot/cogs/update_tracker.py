@@ -11,8 +11,12 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from bot.database.models import UpdateProgressRecord
-from bot.services.update_tracker import parse_update_duration, progress_interval
+from bot.database.models import UpdateDraft, UpdateProgressRecord
+from bot.services.update_tracker import (
+    build_manual_release,
+    parse_update_duration,
+    progress_interval,
+)
 from bot.ui.command_errors_v2 import locked_launcher
 from bot.ui.update_tracker_v2 import (
     OpenUpdateButton,
@@ -136,23 +140,56 @@ class UpdateTracker(MoonCog):
                     delay = min(delay, max(0.1, record.end_at - self.clock()))
             await asyncio.sleep(delay)
 
-    async def publish(self, preview: UpdatePreview) -> tuple[UpdateProgressRecord, discord.Message]:
-        channel = preview.guild.get_channel(preview.channel_id)
+    async def publish_draft(
+        self,
+        draft: UpdateDraft,
+        guild: discord.Guild,
+        *,
+        fallback_channel_id: int | None = None,
+    ) -> tuple[UpdateProgressRecord, discord.Message]:
+        resolved_channel_id = draft.target_channel_id or fallback_channel_id or 0
+        channel: Any = (
+            guild.get_channel(resolved_channel_id) if resolved_channel_id else None
+        )
+        if channel is None and resolved_channel_id:
+            try:
+                channel = await guild.fetch_channel(resolved_channel_id)
+            except (discord.NotFound, discord.Forbidden) as exc:
+                raise TypeError("Kênh không hợp lệ") from exc
         if not isinstance(channel, discord.TextChannel):
             raise TypeError("Kênh không hợp lệ")
-        role = preview.guild.get_role(preview.role_id) if preview.role_id else None
-        if preview.role_id and (role is None or role.id == preview.guild.id):
+        role = guild.get_role(draft.ping_role_id) if draft.ping_role_id else None
+        if draft.ping_role_id and (role is None or role.id == guild.id):
             raise ValueError("Role không hợp lệ")
+        release = build_manual_release(
+            draft.version_title, draft.raw_changes, draft.notes
+        )
         now = self.clock()
-        record = UpdateProgressRecord(preview.guild.id, int(uuid4().hex[:10], 16), channel_id=channel.id,
-            creator_id=preview.owner_id, release_name=preview.draft.release_name,
-            body_markdown=preview.manual_body or preview.draft.body(), banner_url=preview.banner,
-            notify_role_id=role.id if role else None, started_at=now, end_at=now + preview.duration, status="publishing")
+        record = UpdateProgressRecord(
+            guild.id,
+            int(uuid4().hex[:10], 16),
+            channel_id=channel.id,
+            creator_id=draft.owner_id,
+            release_name=release.release_name,
+            body_markdown=draft.manual_body or release.body(),
+            banner_url=draft.banner_url,
+            notify_role_id=role.id if role else None,
+            started_at=now,
+            end_at=now + draft.duration_seconds,
+            status="publishing",
+        )
         await self.bot.db.create_update_progress(record)
         try:
             record.status = "running"
-            sent = await channel.send(view=update_card(record, preview.guild, now, ping=True),
-                allowed_mentions=discord.AllowedMentions(everyone=False, users=False, roles=[role] if role else [], replied_user=False))
+            sent = await channel.send(
+                view=update_card(record, guild, now, ping=True),
+                allowed_mentions=discord.AllowedMentions(
+                    everyone=False,
+                    users=False,
+                    roles=[role] if role else [],
+                    replied_user=False,
+                ),
+            )
         except BaseException:
             await self.bot.db.delete_update_progress(record)
             raise
@@ -167,6 +204,9 @@ class UpdateTracker(MoonCog):
             raise
         self.start_task(record, initial_delay=True)
         return record, sent
+
+    async def publish(self, preview: UpdatePreview) -> tuple[UpdateProgressRecord, discord.Message]:
+        return await self.publish_draft(preview.to_draft_record(), preview.guild)
 
     async def open_draft(self, ctx: commands.Context[Any], duration: str | None, channel: discord.TextChannel | None, notify_role: discord.Role | None, banner_url: str | None) -> None:
         guild = guild_of(ctx)
