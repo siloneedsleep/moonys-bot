@@ -7,10 +7,9 @@ from typing import TYPE_CHECKING, Any
 import discord
 
 from bot.database.models import UpdateProgressRecord
-from bot.services.gemini_service import GeminiError
 from bot.services.update_tracker import (
     ReleaseDraft,
-    generate_release,
+    build_manual_release,
     parse_update_duration,
     progress_percent,
     render_update_progress_block,
@@ -22,7 +21,7 @@ from bot.ui.v2_factory import (
     guild_icon_url,
 )
 from bot.utils.checks import _is_bot_owner_only
-from bot.utils.i18n import guild_lang, t
+from bot.utils.i18n import guild_lang
 
 if TYPE_CHECKING:
     from bot.cogs.update_tracker import UpdateTracker
@@ -78,9 +77,9 @@ class UpdateDraftModal(discord.ui.Modal, title="Soạn cập nhật Moonys"):
         super().__init__(timeout=600)
         self.cog, self.owner_id, self.channel_id = cog, owner_id, channel_id
         self.role_id, self.banner, self.duration = role_id, banner, duration
-        self.version: discord.ui.TextInput[Any] = discord.ui.TextInput(label="Phiên bản / gợi ý tên", required=False, max_length=180)
-        self.notes: discord.ui.TextInput[Any] = discord.ui.TextInput(label="Danh sách thay đổi thô", style=discord.TextStyle.paragraph, max_length=3000)
-        self.impact: discord.ui.TextInput[Any] = discord.ui.TextInput(label="Ghi chú & ảnh hưởng hệ thống", required=False, style=discord.TextStyle.paragraph, max_length=1000)
+        self.version: discord.ui.TextInput[Any] = discord.ui.TextInput(label="Tiêu đề / Phiên bản", required=False, max_length=180)
+        self.notes: discord.ui.TextInput[Any] = discord.ui.TextInput(label="Nội dung cập nhật", style=discord.TextStyle.paragraph, max_length=2500)
+        self.impact: discord.ui.TextInput[Any] = discord.ui.TextInput(label="Ghi chú & ảnh hưởng (tùy chọn)", required=False, style=discord.TextStyle.paragraph, max_length=800)
         self.when: discord.ui.TextInput[Any] = discord.ui.TextInput(label="Thời gian tiến trình (15m, 1h30m)", required=duration is None, max_length=100)
         for item in (self.version, self.notes, self.impact, self.when):
             self.add_item(item)
@@ -100,22 +99,9 @@ class UpdateDraftModal(discord.ui.Modal, title="Soạn cập nhật Moonys"):
         except ValueError as exc:
             await notice(interaction, str(exc), danger=True)
             return
-        await interaction.response.defer(ephemeral=True, thinking=True)
+        await interaction.response.defer(ephemeral=True)
         lang = await guild_lang(self.cog.bot, interaction.guild.id)
-        try:
-            draft = await generate_release(
-                self.cog.bot.settings.gemini_api_key,
-                self.cog.bot.settings.gemini_update_model
-                or self.cog.bot.settings.gemini_status_model,
-                str(self.version),
-                notes,
-                str(self.impact),
-                pool=getattr(self.cog.bot, "gemini_pool", None),
-                fallback_model=self.cog.bot.settings.gemini_model,
-            )
-        except GeminiError as exc:
-            await notice(interaction, t(lang, exc.key), danger=True)
-            return
+        draft = build_manual_release(str(self.version), notes, str(self.impact))
         view = UpdatePreview(self.cog, interaction.guild, self.owner_id, self.channel_id, self.role_id, self.banner, duration, draft, str(self.version), notes, str(self.impact), lang)
         message = await interaction.followup.send(view=view, ephemeral=True, wait=True, allowed_mentions=discord.AllowedMentions.none())
         view.message = message
@@ -206,25 +192,6 @@ class UpdateAction(discord.ui.Button["UpdatePreview"]):
             if view.done:
                 await notice(interaction, "Bản nháp đã đóng.", danger=True)
                 return
-            if self.action == "rewrite":
-                try:
-                    view.draft = await generate_release(
-                        view.bot.settings.gemini_api_key,
-                        view.bot.settings.gemini_update_model
-                        or view.bot.settings.gemini_status_model,
-                        view.version,
-                        view.notes,
-                        view.impact,
-                        pool=getattr(view.bot, "gemini_pool", None),
-                        fallback_model=view.bot.settings.gemini_model,
-                    )
-                except GeminiError as exc:
-                    await notice(interaction, t(view.lang, exc.key), danger=True)
-                    return
-                view.manual_body = None
-                view.build()
-                await interaction.edit_original_response(view=view, allowed_mentions=discord.AllowedMentions.none())
-                return
             if self.action == "publish":
                 try:
                     record, message = await view.cog.publish(view)
@@ -279,7 +246,6 @@ class UpdatePreview(BaseV2LayoutView):
                 discord.ui.ActionRow(UpdateRoleSelect()),
                 discord.ui.ActionRow(
                     UpdateAction("publish", "🚀 Đăng & chạy", discord.ButtonStyle.success),
-                    UpdateAction("rewrite", "🔄 Viết lại", discord.ButtonStyle.primary),
                     UpdateAction("edit", "✏️ Sửa", discord.ButtonStyle.secondary),
                     UpdateAction("cancel", "❌ Hủy", discord.ButtonStyle.danger),
                 ),

@@ -13,9 +13,8 @@ from bot.cogs.update_tracker import UpdateTracker
 from bot.config import Settings
 from bot.database.adapter import open_repository
 from bot.database.models import UpdateProgressRecord
-from bot.services.gemini_service import GeminiError
 from bot.services.update_tracker import (
-    generate_release,
+    build_manual_release,
     parse_release_draft,
     parse_update_duration,
     progress_interval,
@@ -78,15 +77,15 @@ class UpdateFlowTests(unittest.IsolatedAsyncioTestCase):
         self.cog = UpdateTracker(self.bot)
         self.cog.clock = lambda: 200.0
 
-    async def test_gemini_failures_and_prompt(self) -> None:
-        result = json.dumps({"release_name": "Moonys X", "new_features": ["Tính năng"]}, ensure_ascii=False)
-        with patch("bot.services.update_tracker.generate_status_text", AsyncMock(return_value=result)) as call:
-            draft = await generate_release("key", "gemini-3.1-pro-preview", "", "ghi chú", "")
-        self.assertEqual(draft.release_name, "Moonys X")
-        self.assertIn("ghi chú", call.await_args.args[2])
-        with patch("bot.services.update_tracker.generate_status_text", AsyncMock(side_effect=GeminiError("ask.quota"))), self.assertRaises(GeminiError) as error:
-            await generate_release("key", "model", "", "ghi chú", "")
-        self.assertEqual(error.exception.key, "ask.quota")
+    async def test_manual_release_uses_owner_input_directly(self) -> None:
+        draft = build_manual_release("🌙 Moonys v3.5", "Thêm @everyone tính năng mới", "Bảo trì 5 phút")
+        self.assertEqual(draft.release_name, "🌙 Moonys v3.5")
+        body = draft.body()
+        self.assertIn("Thêm", body)
+        self.assertNotIn("@everyone", body)
+        self.assertIn("Bảo trì 5 phút", body)
+        default_title = build_manual_release("", "Chỉ ghi chú")
+        self.assertEqual(default_title.release_name, "🌙 Cập nhật Moonys")
 
     async def test_sqlite_roundtrip_and_recovery_final_edit(self) -> None:
         record = UpdateProgressRecord(100, 123, channel_id=201, message_id=301, creator_id=1234,
@@ -150,11 +149,14 @@ class UpdateFlowTests(unittest.IsolatedAsyncioTestCase):
         interaction.user = MagicMock(spec=discord.Member, id=1234)
         interaction.response.defer = AsyncMock()
         interaction.followup.send = AsyncMock(return_value=self.message)
-        with patch("bot.ui.update_tracker_v2.generate_release", AsyncMock(return_value=parse_release_draft("Nội dung"))) as generate, patch("bot.ui.update_tracker_v2.guild_lang", AsyncMock(return_value="vi")):
+        with patch("bot.ui.update_tracker_v2.guild_lang", AsyncMock(return_value="vi")):
             await modal.on_submit(interaction)
-        self.assertEqual(generate.await_args.args[2], "v2")
         self.assertTrue(interaction.followup.send.await_args.kwargs["ephemeral"])
-        self.assertIsInstance(interaction.followup.send.await_args.kwargs["view"], UpdatePreview)
+        preview = interaction.followup.send.await_args.kwargs["view"]
+        self.assertIsInstance(preview, UpdatePreview)
+        self.assertEqual(preview.draft.release_name, "v2")
+        self.assertIn("Sửa lỗi và thêm chức năng", preview.draft.body())
+        self.assertNotIn("Viết lại", extract_v2_text(preview))
 
     async def test_transient_final_edit_is_retryable(self) -> None:
         record = UpdateProgressRecord(100, 888, channel_id=201, message_id=301, release_name="A", body_markdown="B", started_at=100, end_at=200, status="completed", render_pending=True)
