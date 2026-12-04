@@ -25,6 +25,21 @@ MEMBER_V2_COMMANDS = frozenset(
         "noi",
         "askvoice",
         "geminikeys",
+        "winter",
+        "giftbox",
+        "snowball",
+        "snowman",
+        "wintertop",
+        "winterconfig",
+        "wintershop",
+        "secretsanta",
+        "quests",
+        "report",
+        "baucua",
+        "lixi",
+        "gieoque",
+        "tettop",
+        "tetconfig",
     }
 )
 

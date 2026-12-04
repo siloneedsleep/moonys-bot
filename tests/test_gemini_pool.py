@@ -239,7 +239,7 @@ class GeminiKeyPoolTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(bot.gemini_pool.total_keys, 1)
             self.assertIsNotNone(bot.get_command("geminikeys"))
             self.assertIs(bot.get_command("gkeys"), bot.get_command("geminikeys"))
-            self.assertIsNotNone(bot.tree.get_command("geminikeys"))
+            self.assertIsNone(bot.tree.get_command("geminikeys"))
 
             # Append second key on host and bump mtime -> automatic hot-reload picks it up!
             key_file.write_text(f"{k1}\n{k2}\n", encoding="utf-8")

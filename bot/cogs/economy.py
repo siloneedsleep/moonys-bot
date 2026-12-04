@@ -759,7 +759,7 @@ class Economy(MoonCog):
             action="Gửi kết quả điều chỉnh số dư",
         )
 
-    @hybrid("ECONOMY", aliases=["pay", "chuyentien"])
+    @hybrid("ECONOMY", aliases=["pay", "chuyentien"], with_app_command=False)
     @app_commands.describe(
         member="Thành viên nhận MoonCoin",
         amount="Số MoonCoin muốn chuyển (vd: 5k, 10,000, all, half)",

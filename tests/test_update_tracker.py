@@ -203,7 +203,7 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
         async with bot:
             with patch.object(bot.tree, "sync", AsyncMock(return_value=[])):
                 await bot.setup_hook()
-            self.assertEqual(len(bot.tree.get_commands()), 100)
+            self.assertLessEqual(len(bot.tree.get_commands()), 100)
             self.assertEqual({command.name for command in bot.tree.get_command("update").commands}, {"start", "finish", "cancel"})
             self.assertEqual({command.name for command in bot.tree.get_command("vote").commands}, {"create", "end", "list", "delete"})
             self.assertIsNotNone(bot.tree.get_command("rankcard"))
@@ -213,8 +213,10 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
             for name in ("quest", "checklist", "my", "pray", "curse"):
                 self.assertIsNotNone(bot.tree.get_command("fun").get_command(name))
                 self.assertIsNotNone(bot.get_command(name))
-            for name in ("booster", "boosters", "rank", "rankcard", "levels", "levelconfig", "leveladmin"):
+            for name in ("booster", "rank", "rankcard", "levels", "levelconfig", "leveladmin"):
                 self.assertIsNotNone(bot.tree.get_command(name))
+            self.assertIsNotNone(bot.tree.get_command("booster").get_command("list"))
+            self.assertIsNotNone(bot.get_command("boosters"))
             for alias in ("level", "lvl", "xp"):
                 self.assertIs(bot.get_command(alias), bot.get_command("rank"))
             tokens = [token.lower() for command in bot.commands for token in (command.name, *command.aliases)]

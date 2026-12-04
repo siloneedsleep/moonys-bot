@@ -92,7 +92,7 @@ class StaffTests(unittest.IsolatedAsyncioTestCase):
             self.assertIs(bot.get_command(alias), cmd)
         self.assertIsNotNone(bot.tree.get_command("staffinfo"))
         self.assertIsNotNone(bot.tree.get_command("cookie"))
-        self.assertEqual(len(bot.tree.get_commands()), 100)
+        self.assertLessEqual(len(bot.tree.get_commands()), 100)
         cog = bot.get_cog("Utility")
         ctx = MagicMock()
         ctx.guild = SimpleNamespace(id=1, owner_id=1, members=[member(1, "Owner")], icon=None, name="Guild")

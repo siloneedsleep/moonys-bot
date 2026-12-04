@@ -12,6 +12,7 @@ import discord
 from discord.ext import commands, tasks
 
 from bot.config import ALLOWED_GUILD_ID
+from bot.database.adapter import get_user_tet_buff
 from bot.database.models import LevelingConfig, UserLevelData
 from bot.services.leveling import (
     calculate_level_progress,
@@ -75,7 +76,11 @@ class Leveling(MoonCog):
                     await tx.put(user)
                     return None
                 user.last_message_at = now
-            levels = gain_xp(user, round(max(0, amount) * multiplier(config, member)))
+            tet_pct = await get_user_tet_buff(tx, guild.id, member.id, "xp_boost", now)
+            tet_mult = 1.0 + (tet_pct / 100.0) if tet_pct > 0 else 1.0
+            levels = gain_xp(
+                user, round(max(0, amount) * multiplier(config, member) * tet_mult)
+            )
             await tx.put(user)
             return levels
 
@@ -178,9 +183,32 @@ class Leveling(MoonCog):
         rank = next((i for i, row in enumerate(rows, 1) if row.get("id") == member.id), len(rows) + 1)
         user.level, current, needed = calculate_level_progress(user.xp)
         lang = await guild_lang(self.bot, guild.id)
+        get_tet = getattr(self.bot.db, "get_tet_config", None)
+        tet_cfg = await get_tet(guild.id) if callable(get_tet) else None
+        use_tet = bool(getattr(tet_cfg, "tet_theme_enabled", False))
+        get_winter = getattr(self.bot.db, "get_winter_config", None)
+        winter_cfg = await get_winter(guild.id) if callable(get_winter) else None
+        use_winter = bool(getattr(winter_cfg, "winter_theme_enabled", False))
+        seasonal_theme: Literal["none", "winter", "tet"] = (
+            "tet" if use_tet else ("winter" if use_winter else "none")
+        )
+        card_accent = (
+            V2Palette.TET_RED
+            if use_tet
+            else (V2Palette.WINTER if use_winter else V2Palette.BRAND)
+        )
+        get_u_winter = getattr(self.bot.db, "get_user_winter_data", None)
+        u_winter = (
+            await get_u_winter(guild.id, member.id)
+            if callable(get_u_winter)
+            else None
+        )
+        has_vip_frost = bool(getattr(u_winter, "vip_frost_frame", False))
         view = ComponentV2Factory.build_card(title=t(lang, "rank.title"), sections=[
             f"**{discord.utils.escape_mentions(member.display_name)}** · #{rank} · {t(lang, 'rank.card_level', level=user.level)}",
-            f"{rank_progress_bar(current, needed)} {current:,}/{needed:,} XP\n" + t(lang, "rank.card_activity", messages=f"{user.total_messages:,}", hours=f"{user.voice_minutes / 60:.1f}")], thumbnail_url=user_avatar_url(member))
+            f"{rank_progress_bar(current, needed)} {current:,}/{needed:,} XP\n" + t(lang, "rank.card_activity", messages=f"{user.total_messages:,}", hours=f"{user.voice_minutes / 60:.1f}")],
+            thumbnail_url=user_avatar_url(member),
+            accent_color=card_accent)
         try:
             avatar = await asyncio.wait_for(member.display_avatar.read(), 5)
         except (OSError, TimeoutError, discord.HTTPException):
@@ -189,7 +217,10 @@ class Leveling(MoonCog):
             png = await asyncio.to_thread(render_rank_card, member.display_name, avatar, rank, user.level,
                                           current, needed, user.total_messages, user.voice_minutes,
                                           user.card_accent_hex, str(member.status), lang,
-                                          booster=getattr(member, "premium_since", None) is not None)
+                                          booster=getattr(member, "premium_since", None) is not None,
+                                          winter_theme=use_winter,
+                                          vip_frost_frame=has_vip_frost,
+                                          seasonal_theme=seasonal_theme)
             files = [discord.File(io.BytesIO(png), filename="rank.png")]
             container = view.children[0]
             if isinstance(container, discord.ui.Container):

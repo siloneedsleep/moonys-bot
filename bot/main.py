@@ -17,6 +17,7 @@ from bot.database.adapter import MongoRepository, Repository, open_repository
 from bot.economy.engine import gain_chat_xp, process_say_trigger
 from bot.services.dashboard_sync import dashboard_sync
 from bot.services.ledger import Ledger
+from bot.ui.bug_report_v2 import BugReportAcceptButton, BugReportRejectButton
 from bot.ui.command_errors_v2 import (
     MEMBER_V2_COMMANDS,
     announcement_command_error,
@@ -25,6 +26,7 @@ from bot.ui.command_errors_v2 import (
 from bot.ui.confession_v2 import ConfessionButton
 from bot.ui.pick_role_v2 import PickRoleButton, PickRoleSelect
 from bot.ui.temp_voice_v2 import TempVoiceButton
+from bot.ui.tet_v2 import LixiClaimButton
 from bot.ui.ticket_v2 import TicketButton, TicketOpenSelect, TicketRateButton
 from bot.ui.update_tracker_v2 import (
     UpdateDraftCancelButton,
@@ -143,6 +145,8 @@ class Moonys(commands.Bot):
             PickRoleSelect,
             TempVoiceButton,
             ConfessionButton,
+            BugReportAcceptButton,
+            BugReportRejectButton,
             TicketOpenSelect,
             TicketButton,
             TicketRateButton,
@@ -154,6 +158,7 @@ class Moonys(commands.Bot):
             VoteOptionButton,
             VoteVotersButton,
             VoteEndButton,
+            LixiClaimButton,
         )
         if isinstance(self.db, MongoRepository):
             self._dashboard_sync_task = asyncio.create_task(dashboard_sync(self))

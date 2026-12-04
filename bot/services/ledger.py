@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from bot.database.adapter import Repository, Transaction
+from bot.database.adapter import Repository, Transaction, get_user_tet_buff
 from bot.database.models import CoupleData, UserEconomy, UserZooData
 from bot.economy.config import ECON
 from bot.economy.engine import (
@@ -276,7 +276,10 @@ class Ledger:
             tier = min(len(JOB_KEYS) - 1, wallet.jobs // 5)
             payout = self.random.randint(55, 85) + 35 * tier
             wallet.jobs += 1
-            bonus = payout * 5 * couple.tier // 100 if couple else 0
+            couple_bonus = payout * 5 * couple.tier // 100 if couple else 0
+            tet_pct = await get_user_tet_buff(tx, guild, user, "work_boost", now)
+            tet_bonus = payout * tet_pct // 100 if tet_pct > 0 else 0
+            bonus = couple_bonus + tet_bonus
             total = payout + bonus
             add_wallet_cash(wallet, total)
             await tx.log_economy_ledger(

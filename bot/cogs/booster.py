@@ -123,9 +123,17 @@ class Booster(MoonCog):
         view = BoosterDashboard(self.bot, guild, ctx.author.id, await self.bot.db.get(BoosterConfig, guild.id))
         await ComponentV2Factory.send_v2(ctx, view, private=True, allowed_mentions=discord.AllowedMentions.none())
 
-    @hybrid("UTILITY")
+    @booster_command(booster, "list")
+    async def booster_list(self, ctx: commands.Context[Any]) -> None:
+        """Xem danh sách thành viên đang boost server."""
+        await self._send_boosters_list(ctx)
+
+    @hybrid("UTILITY", with_app_command=False)
     async def boosters(self, ctx: commands.Context[Any]) -> None:
         """Xem các thành viên đang boost server."""
+        await self._send_boosters_list(ctx)
+
+    async def _send_boosters_list(self, ctx: commands.Context[Any]) -> None:
         guild = guild_of(ctx)
         lang = await guild_lang(self.bot, guild.id)
         members = sorted(guild.premium_subscribers, key=lambda member: member.premium_since or discord.utils.utcnow())

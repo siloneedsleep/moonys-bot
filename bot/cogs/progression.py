@@ -78,7 +78,7 @@ class Progression(MoonCog):
         lang = await guild_lang(self.bot, guild_id)
         return user, progress, bonus, reset_ts, lang
 
-    @hybrid("ECONOMY", aliases=["q"], with_app_command=False)
+    @hybrid("ECONOMY", aliases=["dailyquest"], with_app_command=False)
     async def quest(self, ctx: commands.Context) -> None:
         """Xem ba nhiệm vụ hằng ngày (UTC+7) và tiến độ nhận thưởng."""
         _, progress, _, reset, lang = await self._load_daily_progress(ctx)

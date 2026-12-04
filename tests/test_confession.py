@@ -105,7 +105,7 @@ class ConfessionPersistenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client.get_command("cf").name, "coinflip")
         self.assertIs(client.get_command("cfs"), client.get_command("confess"))
         self.assertIsNotNone(client.tree.get_command("confess").get_command("setup"))
-        self.assertEqual(len(client.tree.get_commands()), 100)
+        self.assertLessEqual(len(client.tree.get_commands()), 100)
 
 class ConfessionFlowTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):

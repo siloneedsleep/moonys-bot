@@ -8,6 +8,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
+from bot.database.adapter import get_user_tet_buff
 from bot.database.models import (
     CoupleData,
     DailyQuestProgress,
@@ -134,6 +135,46 @@ DEFAULT_KNOWN_COMMANDS: frozenset[str] = frozenset(
         "setbal",
         "confess",
         "cfs",
+        "quests",
+        "nhiemvu",
+        "nv",
+        "dailyquest",
+        "play",
+        "p",
+        "nhac",
+        "skip",
+        "stop",
+        "queue",
+        "hangcho",
+        "winter",
+        "wintershop",
+        "wshop",
+        "shopmuadong",
+        "secretsanta",
+        "noelbimat",
+        "santa",
+        "wrapped",
+        "wrapped2026",
+        "tongket",
+        "countdown",
+        "giaothua",
+        "newyear",
+        "wish",
+        "uocnguyen",
+        "dieuuoc",
+        "baucua",
+        "bc",
+        "lắc",
+        "lixi",
+        "baolixi",
+        "redpacket",
+        "gieoque",
+        "xinxam",
+        "fortune",
+        "tettop",
+        "ttop",
+        "bxhtet",
+        "tetconfig",
     }
 )
 
@@ -341,12 +382,20 @@ async def apply_xp_gain(
         if preserve_first_chat and user.chat_first_day_vn != today_vn:
             user.chat_first_day_vn = f"pending:{today_vn}"
 
+    base_xp = max(0, int(raw_xp))
+    if base_xp > 0:
+        tet_pct = await get_user_tet_buff(
+            tx, user.guild_id, user.id, "xp_boost", now
+        )
+        if tet_pct > 0:
+            base_xp = round(base_xp * (1.0 + tet_pct / 100.0))
+
     if clamp_daily:
         remaining = max(0, ECON.DAILY_XP_CAP - user.xp_today)
-        xp_added = min(max(0, int(raw_xp)), remaining)
+        xp_added = min(base_xp, remaining)
         user.xp_today += xp_added
     else:
-        xp_added = max(0, int(raw_xp))
+        xp_added = base_xp
 
     old_level = user.level
     levels_gained: list[int] = []

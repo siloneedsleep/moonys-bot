@@ -74,6 +74,44 @@ def built_in_giveaway_presets() -> dict[str, GiveawayTemplateConfig]:
             list_button_label="Danh sách",
             customized=True,
         ),
+        "winter": GiveawayTemplateConfig(
+            outside_text_active="❄️ **WINTER GIVEAWAY** ❄️",
+            outside_text_ended="☃️ **WINTER GIVEAWAY ĐÃ KẾT THÚC** ☃️",
+            embed_color="#74C0FC",
+            title_active="❄️ WINTER GIVEAWAY ❄️",
+            title_ended="❄️ Winter Giveaway đã kết thúc ❄️",
+            prize_template="🎁 **{prize}** 🎁",
+            host_line="❅ **Tổ chức bởi:** {host}",
+            ends_line="❅ **Kết thúc:** {time}",
+            entrants_line="❅ **Người tham gia:** {count}",
+            winners_line="❅ **Người chiến thắng:** {winners}",
+            requirements_line="❅ **Điều kiện:** {req}",
+            footer_template="❄️ Winter Wonderland • {winners_count} người thắng",
+            join_button_emoji="❄️",
+            join_button_label="Tham gia ngay",
+            list_button_emoji="📋",
+            list_button_label="Danh sách",
+            customized=True,
+        ),
+        "tet": GiveawayTemplateConfig(
+            outside_text_active="🧧 **TẾT GIVEAWAY 2027** 🧧",
+            outside_text_ended="🌸 **TẾT GIVEAWAY 2027 ĐÃ KẾT THÚC** 🌸",
+            embed_color="#D92B2B",
+            title_active="🧧 TẾT GIVEAWAY 2027 🧧",
+            title_ended="🧧 Tết Giveaway 2027 đã kết thúc 🧧",
+            prize_template="🌸 **{prize}** 🌸",
+            host_line="🏮 **Tổ chức bởi:** {host}",
+            ends_line="🏮 **Kết thúc:** {time}",
+            entrants_line="🏮 **Người tham gia:** {count}",
+            winners_line="🏮 **Chủ nhân lộc xuân:** {winners}",
+            requirements_line="🏮 **Điều kiện:** {req}",
+            footer_template="🧧 Xuân Đinh Mùi 2027 • {winners_count} người thắng",
+            join_button_emoji="🧧",
+            join_button_label="Nhận Lộc Xuân",
+            list_button_emoji="🏮",
+            list_button_label="Danh sách",
+            customized=True,
+        ),
     }
 
 
@@ -591,6 +629,7 @@ class GuildConfig(Record):
     )
     giveaway_presets: dict[str, GiveawayTemplateConfig] = field(default_factory=dict)
     active_giveaway_preset: str = "default"
+    winter_preset_seeded: bool = False
     greeter: GreeterConfig = field(default_factory=GreeterConfig)
     birthday: BirthdayConfig = field(default_factory=BirthdayConfig)
     voice_stay_enabled: bool = False
@@ -636,6 +675,7 @@ class GuildConfig(Record):
             if self.giveaway_template.customized:
                 presets["default"] = self.giveaway_template
             self.giveaway_presets = presets
+            self.winter_preset_seeded = True
         else:
             coerced: dict[str, GiveawayTemplateConfig] = {}
             for key, val in raw_presets.items():
@@ -644,6 +684,9 @@ class GuildConfig(Record):
                     coerced[name] = _coerce_giveaway_template(val)
             if "default" not in coerced:
                 coerced["default"] = self.giveaway_template
+            if not self.winter_preset_seeded:
+                coerced.setdefault("winter", built_in_giveaway_presets()["winter"])
+                self.winter_preset_seeded = True
             self.giveaway_presets = coerced
         active = str(self.active_giveaway_preset or "default").strip().lower()
         self.active_giveaway_preset = (
@@ -1583,3 +1626,456 @@ class VoiceAIConfig(Record):
 
 
 _VOICE_AI_CONFIG_FIELDS = frozenset(f.name for f in fields(VoiceAIConfig))
+
+
+@dataclass(slots=True)
+class WinterConfig(Record):
+    bucket: ClassVar[str] = "winter_config"
+    enabled: bool = True
+    winter_theme_enabled: bool = True
+    announcement_channel_id: int | None = None
+    event_role_id: int | None = None
+    snowman_snowflakes: int = 0
+    snowman_level: int = 1
+    season_closed: bool = False
+
+    def __post_init__(self) -> None:
+        self.guild_id = int(self.guild_id)
+        self.id = int(self.id or 0)
+        self.enabled = bool(self.enabled)
+        self.winter_theme_enabled = bool(self.winter_theme_enabled)
+        self.season_closed = bool(self.season_closed)
+        self.announcement_channel_id = (
+            int(self.announcement_channel_id)
+            if self.announcement_channel_id
+            else None
+        )
+        self.event_role_id = int(self.event_role_id) if self.event_role_id else None
+        try:
+            snowflakes = int(self.snowman_snowflakes or 0)
+        except (TypeError, ValueError):
+            snowflakes = 0
+        self.snowman_snowflakes = max(0, snowflakes)
+        try:
+            level = int(self.snowman_level or 1)
+        except (TypeError, ValueError):
+            level = 1
+        self.snowman_level = min(10, max(1, level))
+
+
+@dataclass(slots=True)
+class UserWinterData(Record):
+    bucket: ClassVar[str] = "user_winter_data"
+    snowflakes: int = 0
+    snowflakes_donated: int = 0
+    snowballs_thrown: int = 0
+    snowballs_hit: int = 0
+    snowballs_received: int = 0
+    giftbox_streak: int = 0
+    last_giftbox_at: float | None = None
+    vip_frost_frame: bool = False
+    winter_luck_charms: int = 0
+    bought_event_role: bool = False
+
+    def __post_init__(self) -> None:
+        self.guild_id = int(self.guild_id)
+        self.id = int(self.id or 0)
+        for attr in (
+            "snowflakes",
+            "snowflakes_donated",
+            "snowballs_thrown",
+            "snowballs_hit",
+            "snowballs_received",
+            "giftbox_streak",
+            "winter_luck_charms",
+        ):
+            try:
+                val = int(getattr(self, attr) or 0)
+            except (TypeError, ValueError):
+                val = 0
+            setattr(self, attr, max(0, val))
+        self.vip_frost_frame = bool(self.vip_frost_frame)
+        self.bought_event_role = bool(self.bought_event_role)
+        if self.last_giftbox_at is not None:
+            try:
+                self.last_giftbox_at = float(self.last_giftbox_at)
+            except (TypeError, ValueError):
+                self.last_giftbox_at = None
+
+    @property
+    def user_id(self) -> int:
+        return self.id
+
+    @property
+    def rank(self) -> int:
+        return max(0, (self.snowflakes_donated * 10_000) + self.snowballs_hit)
+
+
+_WINTER_CONFIG_FIELDS = frozenset(f.name for f in fields(WinterConfig))
+_USER_WINTER_FIELDS = frozenset(f.name for f in fields(UserWinterData))
+
+VALID_BUG_REPORT_STATUSES: frozenset[str] = frozenset({"pending", "accepted", "rejected"})
+
+
+@dataclass(slots=True)
+class BugReport(Record):
+    bucket: ClassVar[str] = "bug_report"
+    report_id: str = ""
+    guild_name: str = ""
+    origin_channel_id: int = 0
+    reporter_id: int = 0
+    reporter_name: str = ""
+    reporter_avatar_url: str | None = None
+    target: str = ""
+    description: str = ""
+    screenshot_url: str | None = None
+    status: str = "pending"
+    owner_note: str | None = None
+    created_at: float = 0.0
+    resolved_at: float | None = None
+
+    def __post_init__(self) -> None:
+        self.guild_id = int(self.guild_id)
+        raw_rid = str(self.report_id or "").strip().upper()
+        hex_part = raw_rid.removeprefix("BUG-")
+        if len(hex_part) == 6 and all(ch in "0123456789ABCDEF" for ch in hex_part):
+            parsed_id = int(hex_part, 16)
+            if not self.id:
+                self.id = parsed_id
+            self.report_id = f"BUG-{hex_part}"
+        else:
+            self.id = int(self.id or 0) & 0xFFFFFF
+            self.report_id = f"BUG-{self.id:06X}"
+        self.guild_name = str(self.guild_name or "")[:120]
+        self.origin_channel_id = int(self.origin_channel_id or 0)
+        self.reporter_id = int(self.reporter_id or 0)
+        self.reporter_name = str(self.reporter_name or "")[:100]
+        self.reporter_avatar_url = (
+            str(self.reporter_avatar_url).strip() if self.reporter_avatar_url else None
+        )
+        self.target = str(self.target or "").strip()[:100]
+        self.description = str(self.description or "").strip()[:1500]
+        self.screenshot_url = (
+            str(self.screenshot_url).strip() if self.screenshot_url else None
+        )
+        norm_status = str(self.status or "pending").strip().lower()
+        self.status = (
+            norm_status if norm_status in VALID_BUG_REPORT_STATUSES else "pending"
+        )
+        self.owner_note = (
+            str(self.owner_note).strip()[:500]
+            if self.owner_note is not None and str(self.owner_note).strip()
+            else None
+        )
+        self.created_at = float(self.created_at or 0.0)
+        if self.resolved_at is not None:
+            try:
+                self.resolved_at = float(self.resolved_at)
+            except (TypeError, ValueError):
+                self.resolved_at = None
+
+    @property
+    def rank(self) -> int:
+        return max(1, int(self.created_at))
+
+
+_BUG_REPORT_FIELDS = frozenset(f.name for f in fields(BugReport))
+
+
+@dataclass(slots=True)
+class SecretSantaConfig(Record):
+    bucket: ClassVar[str] = "secret_santa_config"
+    drawn: bool = False
+    drawn_at: float | None = None
+    round_id: int = 1
+
+    def __post_init__(self) -> None:
+        self.guild_id = int(self.guild_id)
+        self.id = int(self.id or 0)
+        self.drawn = bool(self.drawn)
+        self.round_id = max(1, int(self.round_id or 1))
+        if self.drawn_at is not None:
+            try:
+                self.drawn_at = float(self.drawn_at)
+            except (TypeError, ValueError):
+                self.drawn_at = None
+
+
+@dataclass(slots=True)
+class SecretSantaEntry(Record):
+    bucket: ClassVar[str] = "secret_santa_entry"
+    wish_note: str = ""
+    gift_amount: int = 0
+    matched_receiver_id: int | None = None
+    delivered: bool = False
+    created_at: float = 0.0
+
+    def __post_init__(self) -> None:
+        self.guild_id = int(self.guild_id)
+        self.id = int(self.id or 0)
+        self.wish_note = str(self.wish_note or "").strip()[:300]
+        try:
+            amt = int(self.gift_amount or 0)
+        except (TypeError, ValueError):
+            amt = 0
+        self.gift_amount = max(0, amt)
+        self.matched_receiver_id = (
+            int(self.matched_receiver_id) if self.matched_receiver_id else None
+        )
+        self.delivered = bool(self.delivered)
+        self.created_at = float(self.created_at or 0.0)
+
+    @property
+    def user_id(self) -> int:
+        return self.id
+
+    @property
+    def rank(self) -> int:
+        return max(1, int(self.created_at or 1))
+
+
+@dataclass(slots=True)
+class UserQuestTracker(Record):
+    bucket: ClassVar[str] = "user_quests_v2"
+    day_vn: str = ""
+    objectives: list[dict[str, Any]] = field(default_factory=list)
+    last_voice_bucket: int = -1
+
+    def __post_init__(self) -> None:
+        self.guild_id = int(self.guild_id)
+        self.id = int(self.id or 0)
+        self.day_vn = str(self.day_vn or "")
+        if not isinstance(self.objectives, list):
+            self.objectives = []
+        try:
+            self.last_voice_bucket = int(self.last_voice_bucket)
+        except (TypeError, ValueError):
+            self.last_voice_bucket = -1
+
+    @property
+    def user_id(self) -> int:
+        return self.id
+
+
+@dataclass(slots=True)
+class NewYearConfig(Record):
+    bucket: ClassVar[str] = "new_year_config"
+    announce_channel_id: int | None = None
+    wish_channel_id: int | None = None
+    pioneer_role_id: int | None = None
+    chest_active_until: float = 0.0
+    chest_message_id: int | None = None
+    auto_dropped_2027: bool = False
+    claimed_user_ids: list[int] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        self.guild_id = int(self.guild_id)
+        self.id = int(self.id or 0)
+        self.announce_channel_id = (
+            int(self.announce_channel_id) if self.announce_channel_id else None
+        )
+        self.wish_channel_id = (
+            int(self.wish_channel_id) if self.wish_channel_id else None
+        )
+        self.pioneer_role_id = (
+            int(self.pioneer_role_id) if self.pioneer_role_id else None
+        )
+        try:
+            self.chest_active_until = max(0.0, float(self.chest_active_until or 0.0))
+        except (TypeError, ValueError):
+            self.chest_active_until = 0.0
+        self.chest_message_id = (
+            int(self.chest_message_id) if self.chest_message_id else None
+        )
+        self.auto_dropped_2027 = bool(self.auto_dropped_2027)
+        self.claimed_user_ids = list(
+            dict.fromkeys(int(uid) for uid in (self.claimed_user_ids or []) if uid)
+        )
+
+    @property
+    def rank(self) -> int:
+        return 1 if (self.announce_channel_id and not self.auto_dropped_2027) else 0
+
+
+@dataclass(slots=True)
+class NewYearWish(Record):
+    bucket: ClassVar[str] = "new_year_wish"
+    content: str = ""
+    visibility: str = "public"
+    created_at: float = 0.0
+
+    def __post_init__(self) -> None:
+        self.guild_id = int(self.guild_id)
+        self.id = int(self.id or 0)
+        self.content = str(self.content or "").strip()[:800]
+        vis = str(self.visibility or "public").strip().lower()
+        self.visibility = "private" if vis == "private" else "public"
+        self.created_at = float(self.created_at or 0.0)
+
+    @property
+    def user_id(self) -> int:
+        return self.id
+
+    @property
+    def rank(self) -> int:
+        return max(1, int(self.created_at or 1))
+
+
+_SECRET_SANTA_CONFIG_FIELDS = frozenset(f.name for f in fields(SecretSantaConfig))
+_SECRET_SANTA_ENTRY_FIELDS = frozenset(f.name for f in fields(SecretSantaEntry))
+_USER_QUEST_TRACKER_FIELDS = frozenset(f.name for f in fields(UserQuestTracker))
+_NEW_YEAR_CONFIG_FIELDS = frozenset(f.name for f in fields(NewYearConfig))
+_NEW_YEAR_WISH_FIELDS = frozenset(f.name for f in fields(NewYearWish))
+
+VALID_TET_BUFF_TYPES: frozenset[str] = frozenset({"xp_boost", "work_boost"})
+
+
+@dataclass(slots=True)
+class TetConfig(Record):
+    bucket: ClassVar[str] = "tet_config"
+    enabled: bool = True
+    tet_theme_enabled: bool = False
+    announcement_channel_id: int | None = None
+    baucua_min_bet: int = 100
+    baucua_max_bet: int = 50_000
+
+    def __post_init__(self) -> None:
+        self.guild_id = int(self.guild_id)
+        self.id = int(self.id or 0)
+        self.enabled = bool(self.enabled)
+        self.tet_theme_enabled = bool(self.tet_theme_enabled)
+        self.announcement_channel_id = (
+            int(self.announcement_channel_id)
+            if self.announcement_channel_id
+            else None
+        )
+        try:
+            min_bet = int(self.baucua_min_bet)
+        except (TypeError, ValueError):
+            min_bet = 100
+        try:
+            max_bet = int(self.baucua_max_bet)
+        except (TypeError, ValueError):
+            max_bet = 50_000
+        self.baucua_min_bet = max(1, min_bet)
+        self.baucua_max_bet = max(self.baucua_min_bet, max_bet)
+
+
+@dataclass(slots=True)
+class UserTetData(Record):
+    bucket: ClassVar[str] = "user_tet_data"
+    last_fortune_date: str | None = None
+    active_buff_type: str | None = None
+    active_buff_percent: int = 0
+    active_buff_until: float | None = None
+    lixi_sent_total: int = 0
+    lixi_received_total: int = 0
+    baucua_wins: int = 0
+    baucua_net_profit: int = 0
+
+    def __post_init__(self) -> None:
+        self.guild_id = int(self.guild_id)
+        self.id = int(self.id or 0)
+        raw_date = str(self.last_fortune_date or "").strip()
+        self.last_fortune_date = raw_date or None
+        raw_buff = str(self.active_buff_type or "").strip().lower()
+        self.active_buff_type = (
+            raw_buff if raw_buff in VALID_TET_BUFF_TYPES else None
+        )
+        try:
+            pct = int(self.active_buff_percent or 0)
+        except (TypeError, ValueError):
+            pct = 0
+        self.active_buff_percent = (
+            min(25, max(10, pct)) if self.active_buff_type is not None and pct > 0 else 0
+        )
+        if self.active_buff_percent == 0:
+            self.active_buff_type = None
+        if self.active_buff_until is not None and self.active_buff_type is not None:
+            try:
+                self.active_buff_until = float(self.active_buff_until)
+            except (TypeError, ValueError):
+                self.active_buff_until = None
+                self.active_buff_type = None
+                self.active_buff_percent = 0
+        else:
+            self.active_buff_until = None
+
+        for non_neg in ("lixi_sent_total", "lixi_received_total", "baucua_wins"):
+            try:
+                val = int(getattr(self, non_neg) or 0)
+            except (TypeError, ValueError):
+                val = 0
+            setattr(self, non_neg, max(0, val))
+        try:
+            self.baucua_net_profit = int(self.baucua_net_profit or 0)
+        except (TypeError, ValueError):
+            self.baucua_net_profit = 0
+
+    @property
+    def user_id(self) -> int:
+        return self.id
+
+    @property
+    def rank(self) -> int:
+        return max(0, self.lixi_sent_total + max(0, self.baucua_net_profit))
+
+
+@dataclass(slots=True)
+class LixiEnvelope(Record):
+    bucket: ClassVar[str] = "lixi_envelope"
+    envelope_id: str = ""
+    channel_id: int = 0
+    message_id: int | None = None
+    sender_id: int = 0
+    total_amount: int = 0
+    remaining_amount: int = 0
+    max_claims: int = 1
+    note: str = ""
+    claimed_by: dict[str, int] = field(default_factory=dict)
+    expires_at: float = 0.0
+    closed: bool = False
+
+    def __post_init__(self) -> None:
+        self.guild_id = int(self.guild_id)
+        cleaned_id = str(self.envelope_id or "").strip().lower()
+        if len(cleaned_id) == 10 and all(c in "0123456789abcdef" for c in cleaned_id):
+            parsed_key = int(cleaned_id, 16)
+            if not self.id:
+                self.id = parsed_key
+            self.envelope_id = cleaned_id
+        else:
+            self.id = int(self.id or 0) & 0xFFFFFFFFFF
+            self.envelope_id = f"{self.id:010x}"
+        self.channel_id = int(self.channel_id or 0)
+        self.message_id = int(self.message_id) if self.message_id else None
+        self.sender_id = int(self.sender_id or 0)
+        self.total_amount = max(0, int(self.total_amount or 0))
+        self.remaining_amount = max(0, int(self.remaining_amount or 0))
+        self.max_claims = max(1, int(self.max_claims or 1))
+        self.note = str(self.note or "").strip()[:300]
+        cleaned_claims: dict[str, int] = {}
+        for uid_raw, amt_raw in (self.claimed_by or {}).items():
+            try:
+                amt_val = int(amt_raw)
+            except (TypeError, ValueError):
+                continue
+            if amt_val > 0:
+                cleaned_claims[str(uid_raw)] = amt_val
+        self.claimed_by = cleaned_claims
+        try:
+            self.expires_at = max(0.0, float(self.expires_at or 0.0))
+        except (TypeError, ValueError):
+            self.expires_at = 0.0
+        self.closed = bool(self.closed)
+
+    @property
+    def rank(self) -> int:
+        if self.closed or self.remaining_amount <= 0 or self.expires_at <= 0:
+            return 0
+        return max(1, int(self.expires_at))
+
+
+_TET_CONFIG_FIELDS = frozenset(f.name for f in fields(TetConfig))
+_USER_TET_FIELDS = frozenset(f.name for f in fields(UserTetData))
+_LIXI_ENVELOPE_FIELDS = frozenset(f.name for f in fields(LixiEnvelope))

@@ -735,7 +735,7 @@ class Utility(MoonCog):
         )
         await ComponentV2Factory.send_v2(ctx, card, action="Gửi thông tin máy chủ")
 
-    @hybrid(name="botnick", aliases=["syncbotnick", "botname"])
+    @hybrid(name="botnick", aliases=["syncbotnick", "botname"], with_app_command=False)
     @is_guild_owner()
     @app_commands.describe(
         nickname="Biệt danh muốn đồng bộ cho toàn bộ Bot (mặc định: .gg/moonys)"

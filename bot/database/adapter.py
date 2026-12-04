@@ -21,21 +21,33 @@ from pymongo.errors import ServerSelectionTimeoutError
 
 from bot.config import Settings
 from bot.database.models import (
+    _BUG_REPORT_FIELDS,
     _COUPLE_FIELDS,
     _GUILD_CONFIG_FIELDS,
     _HUNTBOT_FIELDS,
     _LEDGER_FIELDS,
+    _LIXI_ENVELOPE_FIELDS,
     _LOTTERY_FIELDS,
+    _NEW_YEAR_CONFIG_FIELDS,
+    _NEW_YEAR_WISH_FIELDS,
     _QUEST_FIELDS,
+    _SECRET_SANTA_CONFIG_FIELDS,
+    _SECRET_SANTA_ENTRY_FIELDS,
+    _TET_CONFIG_FIELDS,
     _UPDATE_DRAFT_FIELDS,
     _USER_ECONOMY_FIELDS,
+    _USER_QUEST_TRACKER_FIELDS,
+    _USER_TET_FIELDS,
+    _USER_WINTER_FIELDS,
     _VOICE_AI_CONFIG_FIELDS,
+    _WINTER_CONFIG_FIELDS,
     _ZOO_FIELDS,
     AutoResponderRule,
     AutoResponderStore,
     BirthdayConfig,
     BoosterConfig,
     BotPresenceConfig,
+    BugReport,
     ConfessionConfig,
     ConfessionEntry,
     ConfessionReply,
@@ -47,12 +59,18 @@ from bot.database.models import (
     GuildConfig,
     HuntbotState,
     LevelingConfig,
+    LixiEnvelope,
     LotteryPool,
+    NewYearConfig,
+    NewYearWish,
     NoteReminder,
     Record,
+    SecretSantaConfig,
+    SecretSantaEntry,
     TempVoiceConfig,
     TempVoiceRoom,
     TempVoiceUserPreset,
+    TetConfig,
     TicketConfig,
     TicketRecord,
     UpdateDraft,
@@ -62,9 +80,13 @@ from bot.database.models import (
     UserEconomy,
     UserInventoryItem,
     UserNotes,
+    UserQuestTracker,
+    UserTetData,
+    UserWinterData,
     UserZooData,
     VoiceAIConfig,
     VotePollRecord,
+    WinterConfig,
 )
 from bot.utils.i18n import normalize_lang
 
@@ -142,6 +164,7 @@ def record_body(item: Record) -> Document:
 
 
 _MODEL_FIELD_FILTERS: dict[type[Record], frozenset[str]] = {
+    BugReport: _BUG_REPORT_FIELDS,
     GuildConfig: _GUILD_CONFIG_FIELDS,
     UserEconomy: _USER_ECONOMY_FIELDS,
     CoupleData: _COUPLE_FIELDS,
@@ -150,9 +173,46 @@ _MODEL_FIELD_FILTERS: dict[type[Record], frozenset[str]] = {
     HuntbotState: _HUNTBOT_FIELDS,
     DailyQuestProgress: _QUEST_FIELDS,
     EconomyLedger: _LEDGER_FIELDS,
+    LixiEnvelope: _LIXI_ENVELOPE_FIELDS,
+    NewYearConfig: _NEW_YEAR_CONFIG_FIELDS,
+    NewYearWish: _NEW_YEAR_WISH_FIELDS,
+    SecretSantaConfig: _SECRET_SANTA_CONFIG_FIELDS,
+    SecretSantaEntry: _SECRET_SANTA_ENTRY_FIELDS,
+    TetConfig: _TET_CONFIG_FIELDS,
     UpdateDraft: _UPDATE_DRAFT_FIELDS,
+    UserQuestTracker: _USER_QUEST_TRACKER_FIELDS,
+    UserTetData: _USER_TET_FIELDS,
+    UserWinterData: _USER_WINTER_FIELDS,
     VoiceAIConfig: _VOICE_AI_CONFIG_FIELDS,
+    WinterConfig: _WINTER_CONFIG_FIELDS,
 }
+
+
+async def get_user_tet_buff(
+    target: Any,
+    guild_id: int,
+    user_id: int,
+    buff_type: Literal["xp_boost", "work_boost"],
+    now: float | None = None,
+) -> int:
+    stamp = time.time() if now is None else float(now)
+    data: UserTetData | None = None
+    find_fn = getattr(target, "find", None)
+    if callable(find_fn):
+        data = await find_fn(UserTetData, guild_id, user_id)
+    else:
+        getter = getattr(target, "get_user_tet_data", None)
+        if callable(getter):
+            data = await getter(guild_id, user_id)
+    if (
+        data is None
+        or data.active_buff_type != buff_type
+        or data.active_buff_percent <= 0
+        or data.active_buff_until is None
+        or stamp >= data.active_buff_until
+    ):
+        return 0
+    return int(data.active_buff_percent)
 
 
 class Transaction(ABC):
@@ -166,6 +226,10 @@ class Transaction(ABC):
 
     @abstractmethod
     async def read(self, bucket: str, guild: int, key: int) -> Document | None:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def read_by_key(self, bucket: str, key: int) -> Document | None:
         raise NotImplementedError
 
     @abstractmethod
@@ -296,6 +360,10 @@ class Repository(ABC):
         self._presence_writer = asyncio.Lock()
         self._autoresponder_writer = asyncio.Lock()
         self._voice_ai_writer = asyncio.Lock()
+        self._winter_writer = asyncio.Lock()
+        self._santa_writer = asyncio.Lock()
+        self._new_year_writer = asyncio.Lock()
+        self._tet_writer = asyncio.Lock()
 
     async def mutate(self, guild: int, users: tuple[int, ...], operation: Callable[[Transaction], Awaitable[T]]) -> T:
         async with AsyncExitStack() as stack:
@@ -489,6 +557,643 @@ class Repository(ABC):
 
         async with self._voice_ai_writer:
             return deepcopy(await self.run(update))
+
+    async def get_winter_config(self, guild_id: int) -> WinterConfig:
+        return await self.get(WinterConfig, guild_id)
+
+    async def upsert_winter_config(self, config: WinterConfig) -> WinterConfig:
+        config.__post_init__()
+        async with self._winter_writer:
+            await self.save(config)
+            return deepcopy(config)
+
+    async def update_winter_config(
+        self, guild_id: int, **changes: Any
+    ) -> WinterConfig:
+        async def update(tx: Transaction) -> WinterConfig:
+            current = await tx.get(WinterConfig, guild_id)
+            for name, value in changes.items():
+                if name in _WINTER_CONFIG_FIELDS and name not in ("guild_id", "id"):
+                    setattr(current, name, value)
+            current.__post_init__()
+            await tx.put(current)
+            return current
+
+        async with self._winter_writer:
+            return deepcopy(await self.run(update))
+
+    async def get_user_winter_data(
+        self, guild_id: int, user_id: int
+    ) -> UserWinterData:
+        return await self.get(UserWinterData, guild_id, user_id)
+
+    async def upsert_user_winter_data(
+        self, data: UserWinterData
+    ) -> UserWinterData:
+        data.__post_init__()
+        await self.mutate(data.guild_id, (data.id,), lambda tx: tx.put(data))
+        return deepcopy(data)
+
+    async def list_user_winter_data(self, guild_id: int) -> list[UserWinterData]:
+        rows = await self.ranked(UserWinterData, guild_id, None)
+        return [
+            UserWinterData(
+                **{k: v for k, v in row.items() if k in _USER_WINTER_FIELDS}
+            )
+            for row in rows
+        ]
+
+    async def reset_winter_season(self, guild_id: int) -> WinterConfig:
+        async def reset_all(tx: Transaction) -> WinterConfig:
+            cfg = await tx.get(WinterConfig, guild_id)
+            cfg.snowman_snowflakes = 0
+            cfg.snowman_level = 1
+            cfg.season_closed = False
+            await tx.put(cfg)
+            for row in await tx.ranked(UserWinterData.bucket, guild_id, None):
+                uid = int(row.get("id", 0) or 0)
+                await tx.delete(UserWinterData(guild_id=guild_id, id=uid))
+            return cfg
+
+        async with self._winter_writer:
+            return deepcopy(await self.run(reset_all))
+
+    async def closeout_winter_season(
+        self,
+        guild_id: int,
+        *,
+        rate: int = 15,
+        now: float | None = None,
+    ) -> tuple[WinterConfig, int, int]:
+        coin_rate = max(1, int(rate))
+        stamp = time.time() if now is None else float(now)
+
+        async def closeout(tx: Transaction) -> tuple[WinterConfig, int, int]:
+            cfg = await tx.get(WinterConfig, guild_id)
+            if cfg.season_closed:
+                return cfg, 0, 0
+            cfg.winter_theme_enabled = False
+            cfg.enabled = False
+            cfg.season_closed = True
+            converted_users = 0
+            total_coins = 0
+            for row in await tx.ranked(UserWinterData.bucket, guild_id, None):
+                u_win = UserWinterData(
+                    **{k: v for k, v in row.items() if k in _USER_WINTER_FIELDS}
+                )
+                if u_win.snowflakes <= 0:
+                    continue
+                payout = u_win.snowflakes * coin_rate
+                eco = await tx.get(UserEconomy, guild_id, u_win.id)
+                eco.wallet += payout
+                eco.balance = eco.wallet
+                await tx.log_economy_ledger(
+                    guild_id,
+                    u_win.id,
+                    delta=payout,
+                    account="wallet",
+                    reason="winter_closeout",
+                    balance_after=eco.wallet,
+                    ts=stamp,
+                )
+                await tx.put(eco)
+                u_win.snowflakes = 0
+                await tx.put(u_win)
+                converted_users += 1
+                total_coins += payout
+            await tx.put(cfg)
+            return cfg, converted_users, total_coins
+
+        async with self._winter_writer:
+            cfg, users, coins = await self.run(closeout)
+            return deepcopy(cfg), users, coins
+
+    async def exchange_winter_snowflakes(
+        self,
+        guild_id: int,
+        user_id: int,
+        amount: int,
+        *,
+        rate: int = 15,
+        now: float | None = None,
+    ) -> tuple[str, UserWinterData, int, int]:
+        qty = max(1, int(amount))
+        coin_rate = max(1, int(rate))
+        stamp = time.time() if now is None else float(now)
+
+        async def exchange(tx: Transaction) -> tuple[str, UserWinterData, int, int]:
+            u_win = await tx.get(UserWinterData, guild_id, user_id)
+            if u_win.snowflakes < qty:
+                return "insufficient_snowflakes", u_win, 0, 0
+            u_win.snowflakes -= qty
+            payout = qty * coin_rate
+            eco = await tx.get(UserEconomy, guild_id, user_id)
+            eco.wallet += payout
+            eco.balance = eco.wallet
+            await tx.log_economy_ledger(
+                guild_id,
+                user_id,
+                delta=payout,
+                account="wallet",
+                reason="winter_shop_exchange",
+                balance_after=eco.wallet,
+                ts=stamp,
+            )
+            await tx.put(u_win)
+            await tx.put(eco)
+            return "ok", u_win, payout, eco.wallet
+
+        status, updated, payout, wallet_after = await self.mutate(
+            guild_id, (user_id,), exchange
+        )
+        return status, deepcopy(updated), payout, wallet_after
+
+    async def buy_winter_shop_item(
+        self,
+        guild_id: int,
+        user_id: int,
+        item_key: str,
+        cost: int,
+    ) -> tuple[str, UserWinterData]:
+        price = max(1, int(cost))
+
+        async def purchase(tx: Transaction) -> tuple[str, UserWinterData]:
+            u_win = await tx.get(UserWinterData, guild_id, user_id)
+            if item_key == "vip_frame" and u_win.vip_frost_frame:
+                return "already_owned", u_win
+            if item_key == "event_role" and u_win.bought_event_role:
+                return "already_owned", u_win
+            if u_win.snowflakes < price:
+                return "insufficient_snowflakes", u_win
+            u_win.snowflakes -= price
+            if item_key == "vip_frame":
+                u_win.vip_frost_frame = True
+            elif item_key == "luck_charm":
+                u_win.winter_luck_charms += 1
+                eco = await tx.get(UserEconomy, guild_id, user_id)
+                eco.inventory["charm"] = eco.inventory.get("charm", 0) + 1
+                eco.luck_points += 15
+                await tx.put(eco)
+            elif item_key == "event_role":
+                u_win.bought_event_role = True
+            else:
+                return "unknown_item", u_win
+            await tx.put(u_win)
+            return "ok", u_win
+
+        status, updated = await self.mutate(guild_id, (user_id,), purchase)
+        return status, deepcopy(updated)
+
+    async def get_secret_santa_config(self, guild_id: int) -> SecretSantaConfig:
+        return await self.get(SecretSantaConfig, guild_id)
+
+    async def get_secret_santa_entry(
+        self, guild_id: int, user_id: int
+    ) -> SecretSantaEntry | None:
+        return await self.find(SecretSantaEntry, guild_id, user_id)
+
+    async def list_secret_santa_entries(self, guild_id: int) -> list[SecretSantaEntry]:
+        rows = await self.ranked(SecretSantaEntry, guild_id, None)
+        entries = [
+            SecretSantaEntry(
+                **{k: v for k, v in row.items() if k in _SECRET_SANTA_ENTRY_FIELDS}
+            )
+            for row in rows
+        ]
+        entries.sort(key=lambda item: (item.created_at, item.id))
+        return entries
+
+    async def register_secret_santa(
+        self,
+        guild_id: int,
+        user_id: int,
+        *,
+        wish_note: str,
+        gift_amount: int,
+        now: float | None = None,
+    ) -> tuple[str, SecretSantaEntry | None, int]:
+        amount = max(0, int(gift_amount))
+        stamp = time.time() if now is None else float(now)
+
+        async def register(
+            tx: Transaction,
+        ) -> tuple[str, SecretSantaEntry | None, int]:
+            cfg = await tx.get(SecretSantaConfig, guild_id)
+            if cfg.drawn:
+                return "already_drawn", None, 0
+            if await tx.find(SecretSantaEntry, guild_id, user_id) is not None:
+                return "already_registered", None, 0
+            eco = await tx.get(UserEconomy, guild_id, user_id)
+            if amount > 0:
+                if eco.wallet < amount:
+                    return "insufficient_funds", None, eco.wallet
+                eco.wallet -= amount
+                eco.balance = eco.wallet
+                await tx.log_economy_ledger(
+                    guild_id,
+                    user_id,
+                    delta=-amount,
+                    account="wallet",
+                    reason="secret_santa_register",
+                    balance_after=eco.wallet,
+                    ts=stamp,
+                )
+                await tx.put(eco)
+            entry = SecretSantaEntry(
+                guild_id=guild_id,
+                id=user_id,
+                wish_note=wish_note,
+                gift_amount=amount,
+                created_at=stamp,
+            )
+            await tx.put(entry)
+            return "ok", entry, eco.wallet
+
+        async with self._santa_writer:
+            status, entry, wallet_after = await self.mutate(
+                guild_id, (user_id,), register
+            )
+            return status, deepcopy(entry), wallet_after
+
+    async def cancel_secret_santa(
+        self,
+        guild_id: int,
+        user_id: int,
+        *,
+        now: float | None = None,
+    ) -> tuple[str, int, int]:
+        stamp = time.time() if now is None else float(now)
+
+        async def cancel(tx: Transaction) -> tuple[str, int, int]:
+            cfg = await tx.get(SecretSantaConfig, guild_id)
+            if cfg.drawn:
+                return "already_drawn", 0, 0
+            entry = await tx.find(SecretSantaEntry, guild_id, user_id)
+            if entry is None:
+                return "not_registered", 0, 0
+            eco = await tx.get(UserEconomy, guild_id, user_id)
+            refund = entry.gift_amount
+            if refund > 0:
+                eco.wallet += refund
+                eco.balance = eco.wallet
+                await tx.log_economy_ledger(
+                    guild_id,
+                    user_id,
+                    delta=refund,
+                    account="wallet",
+                    reason="secret_santa_refund",
+                    balance_after=eco.wallet,
+                    ts=stamp,
+                )
+                await tx.put(eco)
+            await tx.delete(entry)
+            return "ok", refund, eco.wallet
+
+        async with self._santa_writer:
+            return await self.mutate(guild_id, (user_id,), cancel)
+
+    async def draw_secret_santa(
+        self,
+        guild_id: int,
+        pairings: dict[int, int],
+        *,
+        now: float | None = None,
+    ) -> tuple[str, list[SecretSantaEntry]]:
+        stamp = time.time() if now is None else float(now)
+        participants = tuple(sorted(set(pairings.keys()) | set(pairings.values())))
+
+        async def draw(tx: Transaction) -> tuple[str, list[SecretSantaEntry]]:
+            cfg = await tx.get(SecretSantaConfig, guild_id)
+            if cfg.drawn:
+                return "already_drawn", []
+            updated: list[SecretSantaEntry] = []
+            for sender_id, receiver_id in pairings.items():
+                entry = await tx.find(SecretSantaEntry, guild_id, sender_id)
+                if entry is None:
+                    return "stale_entries", []
+                entry.matched_receiver_id = receiver_id
+                entry.delivered = True
+                await tx.put(entry)
+                if entry.gift_amount > 0:
+                    recv_eco = await tx.get(UserEconomy, guild_id, receiver_id)
+                    recv_eco.wallet += entry.gift_amount
+                    recv_eco.balance = recv_eco.wallet
+                    await tx.log_economy_ledger(
+                        guild_id,
+                        receiver_id,
+                        delta=entry.gift_amount,
+                        account="wallet",
+                        reason="secret_santa_gift",
+                        balance_after=recv_eco.wallet,
+                        ts=stamp,
+                    )
+                    await tx.put(recv_eco)
+                updated.append(entry)
+            cfg.drawn = True
+            cfg.drawn_at = stamp
+            await tx.put(cfg)
+            return "ok", updated
+
+        async with self._santa_writer:
+            status, entries = await self.mutate(guild_id, participants, draw)
+            return status, deepcopy(entries)
+
+    async def reset_secret_santa_round(
+        self, guild_id: int, *, now: float | None = None
+    ) -> SecretSantaConfig:
+        stamp = time.time() if now is None else float(now)
+
+        async def reset_round(tx: Transaction) -> SecretSantaConfig:
+            cfg = await tx.get(SecretSantaConfig, guild_id)
+            was_drawn = cfg.drawn
+            for row in await tx.ranked(SecretSantaEntry.bucket, guild_id, None):
+                entry = SecretSantaEntry(
+                    **{k: v for k, v in row.items() if k in _SECRET_SANTA_ENTRY_FIELDS}
+                )
+                if not was_drawn and entry.gift_amount > 0:
+                    eco = await tx.get(UserEconomy, guild_id, entry.id)
+                    eco.wallet += entry.gift_amount
+                    eco.balance = eco.wallet
+                    await tx.log_economy_ledger(
+                        guild_id,
+                        entry.id,
+                        delta=entry.gift_amount,
+                        account="wallet",
+                        reason="secret_santa_refund",
+                        balance_after=eco.wallet,
+                        ts=stamp,
+                    )
+                    await tx.put(eco)
+                await tx.delete(entry)
+            cfg.drawn = False
+            cfg.drawn_at = None
+            cfg.round_id += 1
+            await tx.put(cfg)
+            return cfg
+
+        async with self._santa_writer:
+            return deepcopy(await self.run(reset_round))
+
+    async def get_user_quest_tracker(
+        self, guild_id: int, user_id: int
+    ) -> UserQuestTracker:
+        return await self.get(UserQuestTracker, guild_id, user_id)
+
+    async def upsert_user_quest_tracker(
+        self, tracker: UserQuestTracker
+    ) -> UserQuestTracker:
+        tracker.__post_init__()
+        await self.mutate(tracker.guild_id, (tracker.id,), lambda tx: tx.put(tracker))
+        return deepcopy(tracker)
+
+    async def get_new_year_config(self, guild_id: int) -> NewYearConfig:
+        return await self.get(NewYearConfig, guild_id)
+
+    async def update_new_year_config(
+        self, guild_id: int, **changes: Any
+    ) -> NewYearConfig:
+        async def update(tx: Transaction) -> NewYearConfig:
+            current = await tx.get(NewYearConfig, guild_id)
+            for name, value in changes.items():
+                if name in _NEW_YEAR_CONFIG_FIELDS and name not in ("guild_id", "id"):
+                    setattr(current, name, value)
+            current.__post_init__()
+            await tx.put(current)
+            return current
+
+        async with self._new_year_writer:
+            return deepcopy(await self.run(update))
+
+    async def list_pending_new_year_configs(self) -> list[NewYearConfig]:
+        rows = await self.due(NewYearConfig, 1)
+        return [
+            NewYearConfig(
+                **{k: v for k, v in row.items() if k in _NEW_YEAR_CONFIG_FIELDS}
+            )
+            for row in rows
+        ]
+
+    async def claim_new_year_chest(
+        self,
+        guild_id: int,
+        user_id: int,
+        *,
+        reward_coins: int = 2027,
+        now: float | None = None,
+    ) -> tuple[str, int]:
+        stamp = time.time() if now is None else float(now)
+        coins = max(1, int(reward_coins))
+
+        async def claim(tx: Transaction) -> tuple[str, int]:
+            cfg = await tx.get(NewYearConfig, guild_id)
+            if cfg.chest_active_until <= 0 or stamp > cfg.chest_active_until:
+                return "expired", 0
+            if user_id in cfg.claimed_user_ids:
+                return "already_claimed", 0
+            cfg.claimed_user_ids.append(user_id)
+            cfg.__post_init__()
+            await tx.put(cfg)
+            eco = await tx.get(UserEconomy, guild_id, user_id)
+            eco.wallet += coins
+            eco.balance = eco.wallet
+            await tx.log_economy_ledger(
+                guild_id,
+                user_id,
+                delta=coins,
+                account="wallet",
+                reason="new_year_2027_chest",
+                balance_after=eco.wallet,
+                ts=stamp,
+            )
+            await tx.put(eco)
+            return "ok", eco.wallet
+
+        async with self._new_year_writer:
+            return await self.mutate(guild_id, (user_id,), claim)
+
+    async def get_new_year_wish(
+        self, guild_id: int, user_id: int
+    ) -> NewYearWish | None:
+        return await self.find(NewYearWish, guild_id, user_id)
+
+    async def upsert_new_year_wish(self, wish: NewYearWish) -> NewYearWish:
+        wish.__post_init__()
+        await self.mutate(wish.guild_id, (wish.id,), lambda tx: tx.put(wish))
+        return deepcopy(wish)
+
+    async def list_new_year_wishes(
+        self,
+        guild_id: int,
+        *,
+        visibility: str | None = None,
+        limit: int | None = 50,
+    ) -> list[NewYearWish]:
+        rows = await self.ranked(NewYearWish, guild_id, limit)
+        wishes = [
+            NewYearWish(
+                **{k: v for k, v in row.items() if k in _NEW_YEAR_WISH_FIELDS}
+            )
+            for row in rows
+        ]
+        if visibility is not None:
+            wishes = [w for w in wishes if w.visibility == visibility]
+        return wishes
+
+    async def get_tet_config(self, guild_id: int) -> TetConfig:
+        return await self.get(TetConfig, guild_id)
+
+    async def upsert_tet_config(self, config: TetConfig) -> TetConfig:
+        config.__post_init__()
+        async with self._tet_writer:
+            await self.run(lambda tx: tx.put(config))
+            return deepcopy(config)
+
+    async def update_tet_config(
+        self, guild_id: int, **changes: Any
+    ) -> TetConfig:
+        async def update(tx: Transaction) -> TetConfig:
+            current = await tx.get(TetConfig, guild_id)
+            for name, value in changes.items():
+                if name in _TET_CONFIG_FIELDS and name not in ("guild_id", "id"):
+                    setattr(current, name, value)
+            current.__post_init__()
+            await tx.put(current)
+            return current
+
+        async with self._tet_writer:
+            return deepcopy(await self.run(update))
+
+    async def get_user_tet_data(
+        self, guild_id: int, user_id: int
+    ) -> UserTetData:
+        return await self.get(UserTetData, guild_id, user_id)
+
+    async def upsert_user_tet_data(self, data: UserTetData) -> UserTetData:
+        data.__post_init__()
+        await self.mutate(data.guild_id, (data.id,), lambda tx: tx.put(data))
+        return deepcopy(data)
+
+    async def list_user_tet_data(
+        self, guild_id: int, *, limit: int | None = None
+    ) -> list[UserTetData]:
+        rows = await self.ranked(UserTetData, guild_id, limit)
+        return [
+            UserTetData(**{k: v for k, v in row.items() if k in _USER_TET_FIELDS})
+            for row in rows
+        ]
+
+    async def create_lixi_envelope(self, env: LixiEnvelope) -> LixiEnvelope:
+        env.__post_init__()
+
+        async def create(tx: Transaction) -> LixiEnvelope:
+            if await tx.read_by_key(LixiEnvelope.bucket, env.id) is not None:
+                raise ValueError("duplicate lixi envelope id")
+            await tx.put(env)
+            return env
+
+        return deepcopy(await self.run(create))
+
+    async def upsert_lixi_envelope(self, env: LixiEnvelope) -> LixiEnvelope:
+        env.__post_init__()
+        await self.run(lambda tx: tx.put(env))
+        return deepcopy(env)
+
+    async def get_lixi_envelope(
+        self, guild_id: int, envelope_id: str
+    ) -> LixiEnvelope | None:
+        key = self._short_record_key(envelope_id.strip().lower())
+        if key is None:
+            return None
+        return await self.find(LixiEnvelope, guild_id, key)
+
+    async def find_lixi_envelope_by_id(
+        self, envelope_id: str
+    ) -> LixiEnvelope | None:
+        key = self._short_record_key(envelope_id.strip().lower())
+        if key is None:
+            return None
+
+        async def load(tx: Transaction) -> LixiEnvelope | None:
+            raw = await tx.read_by_key(LixiEnvelope.bucket, key)
+            if raw is None:
+                return None
+            return LixiEnvelope(
+                **{k: v for k, v in raw.items() if k in _LIXI_ENVELOPE_FIELDS}
+            )
+
+        return await self.run(load)
+
+    async def due_lixi_envelopes(self, cutoff: float) -> list[LixiEnvelope]:
+        rows = await self.due(LixiEnvelope, int(cutoff))
+        return [
+            LixiEnvelope(
+                **{k: v for k, v in row.items() if k in _LIXI_ENVELOPE_FIELDS}
+            )
+            for row in rows
+            if not row.get("closed")
+            and float(row.get("expires_at", 0) or 0) <= cutoff
+            and int(row.get("remaining_amount", 0) or 0) > 0
+        ]
+
+    @staticmethod
+    def _bug_report_key(report_id: str) -> int | None:
+        cleaned = report_id.strip().upper()
+        hex_part = cleaned.removeprefix("BUG-")
+        if len(hex_part) != 6 or any(ch not in "0123456789ABCDEF" for ch in hex_part):
+            return None
+        return int(hex_part, 16)
+
+    async def create_bug_report(self, report: BugReport) -> BugReport:
+        report.__post_init__()
+
+        async def create(tx: Transaction) -> BugReport:
+            if await tx.read_by_key(BugReport.bucket, report.id) is not None:
+                raise ValueError("duplicate bug report id")
+            await tx.put(report)
+            return report
+
+        return deepcopy(await self.run(create))
+
+    async def get_bug_report(self, report_id: str) -> BugReport | None:
+        key = self._bug_report_key(report_id)
+        if key is None:
+            return None
+
+        async def load(tx: Transaction) -> BugReport | None:
+            raw = await tx.read_by_key(BugReport.bucket, key)
+            if raw is None:
+                return None
+            filtered = {k: v for k, v in raw.items() if k in _BUG_REPORT_FIELDS}
+            return BugReport(**filtered)
+
+        return await self.run(load)
+
+    async def update_bug_report_status(
+        self,
+        report_id: str,
+        status: str,
+        *,
+        owner_note: str | None = None,
+        resolved_at: float | None = None,
+    ) -> BugReport | None:
+        key = self._bug_report_key(report_id)
+        if key is None:
+            return None
+
+        async def update(tx: Transaction) -> BugReport | None:
+            raw = await tx.read_by_key(BugReport.bucket, key)
+            if raw is None:
+                return None
+            filtered = {k: v for k, v in raw.items() if k in _BUG_REPORT_FIELDS}
+            report = BugReport(**filtered)
+            report.status = status
+            report.owner_note = owner_note
+            report.resolved_at = time.time() if resolved_at is None else resolved_at
+            report.__post_init__()
+            await tx.put(report)
+            return report
+
+        return deepcopy(await self.run(update))
 
     async def get_confession_config(self, guild_id: int) -> ConfessionConfig:
         return await self.get(ConfessionConfig, guild_id)
@@ -933,6 +1638,14 @@ class SQLiteTransaction(Transaction):
             row = await cursor.fetchone()
         return json.loads(row[0]) if row else None
 
+    async def read_by_key(self, bucket: str, key: int) -> Document | None:
+        async with self.connection.execute(
+            "SELECT body FROM records WHERE bucket=? AND id=? LIMIT 1",
+            (bucket, key),
+        ) as cursor:
+            row = await cursor.fetchone()
+        return json.loads(row[0]) if row else None
+
     async def _put_raw(self, item: Record) -> None:
         await self.connection.execute(
             "INSERT INTO records VALUES (?,?,?,?,?) ON CONFLICT(bucket,guild,id) "
@@ -1003,6 +1716,13 @@ class MongoTransaction(Transaction):
     async def read(self, bucket: str, guild: int, key: int) -> Document | None:
         doc = await self.collection.find_one(
             {"_id": self.identity(bucket, guild, key)},
+            session=self.session,
+        )
+        return doc["body"] if doc else None
+
+    async def read_by_key(self, bucket: str, key: int) -> Document | None:
+        doc = await self.collection.find_one(
+            {"bucket": bucket, "key": key},
             session=self.session,
         )
         return doc["body"] if doc else None

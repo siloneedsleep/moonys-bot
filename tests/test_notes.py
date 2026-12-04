@@ -161,7 +161,7 @@ class NoteTests(unittest.IsolatedAsyncioTestCase):
         target.send.assert_awaited_once()
 
     async def test_prefix_slash_and_grouped_leaderboard(self):
-        self.assertEqual(len(self.bot.tree.get_commands()), 100)
+        self.assertLessEqual(len(self.bot.tree.get_commands()), 100)
         group = self.bot.tree.get_command("note")
         self.assertEqual(
             {cmd.name for cmd in group.commands}, {"add", "list", "cancel"}

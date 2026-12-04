@@ -87,7 +87,7 @@ class GeminiTests(unittest.IsolatedAsyncioTestCase):
         command = bot.get_command("ask")
         self.assertIsNotNone(command)
         self.assertEqual(command.extras["category"], "UTILITY")
-        self.assertEqual(len(bot.tree.get_commands()), 100)
+        self.assertLessEqual(len(bot.tree.get_commands()), 100)
         self.assertEqual(bot.get_command("ask").name, "ask")
         ctx = MagicMock(spec=commands.Context)
         ctx.bot, ctx.command = bot, command

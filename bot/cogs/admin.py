@@ -135,11 +135,13 @@ def parse_reply_target(raw: str) -> tuple[int | None, int | None, int]:
     raise Problem.from_key("say.err.reply_id")
 
 
-def admin_group(callback: Callable[..., Any]) -> commands.HybridGroup:
-    return commands.hybrid_group(name="admin", invoke_without_command=True)(callback)
+def admin_group(callback: Callable[..., Any]) -> commands.Group[Any, ..., Any]:
+    return commands.group(name="admin", invoke_without_command=True)(callback)
 
 
-def subcommand(group: commands.HybridGroup, name: str) -> Callable[..., commands.HybridCommand]:
+def subcommand(
+    group: commands.Group[Any, ..., Any], name: str
+) -> Callable[..., commands.Command[Any, ..., Any]]:
     return group.command(name=name)
 
 
@@ -331,23 +333,6 @@ class Admin(MoonCog):
     ) -> None:
         """Chuyển đổi ngôn ngữ server giữa Tiếng Việt (vi) và English (en)."""
         await self._apply_language(ctx, lang)
-
-    @app_commands.command(
-        name="lang",
-        description="Lệnh tắt chuyển đổi ngôn ngữ server giữa Tiếng Việt (vi) và English (en).",
-    )
-    @app_commands.guild_only()
-    @is_guild_owner()
-    @app_commands.choices(lang=LANG_CHOICES)
-    @app_commands.describe(
-        lang="Chọn vi (Tiếng Việt) hoặc en (English); bỏ trống để đảo ngôn ngữ"
-    )
-    async def lang_slash(
-        self,
-        interaction: discord.Interaction,
-        lang: str | None = None,
-    ) -> None:
-        await self._apply_language(interaction, lang)
 
     async def _simulate_typing(
         self,

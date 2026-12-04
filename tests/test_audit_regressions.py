@@ -34,7 +34,7 @@ class AuditRegressionTests(unittest.TestCase):
 
     def test_owner_commands_are_not_hidden_by_discord_admin_permission(self) -> None:
         self.assertIsNone(Owner.presence.default_permissions)
-        self.assertIsNone(Owner.sync.app_command.default_permissions)
+        self.assertIsNone(Owner.sync.app_command)
         self.assertIsNone(Admin.say.default_permissions)
         self.assertTrue(Owner.presence.checks)
         self.assertTrue(Owner.sync.checks)

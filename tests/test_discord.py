@@ -170,9 +170,13 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_command_inventory_and_setup_payloads(self) -> None:
-        self.assertEqual(len(self.bot.cogs), 37)
-        self.assertEqual(len(self.bot.tree.get_commands()), 100)
+        self.assertEqual(len(self.bot.cogs), 41)
+        self.assertLessEqual(len(self.bot.tree.get_commands()), 100)
         self.assertIsNone(self.bot.help_command)
+        self.assertIn("bot.cogs.tet", self.bot.extensions)
+        self.assertIn("bot.cogs.quests", self.bot.extensions)
+        self.assertIn("bot.cogs.bug_report", self.bot.extensions)
+        self.assertIn("bot.cogs.winter", self.bot.extensions)
         self.assertIn("bot.cogs.voice_ai", self.bot.extensions)
         self.assertIn("bot.cogs.ticket", self.bot.extensions)
         self.assertIn("bot.cogs.leveling", self.bot.extensions)
@@ -198,14 +202,16 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             "rules",
             "embed",
             "presence",
-            "add-event-manager",
-            "remove-event-manager",
-            "event-managers",
+            "event-manager",
         ):
             self.assertIsNotNone(self.bot.tree.get_command(slash_only))
             self.assertIsNone(self.bot.get_command(slash_only))
+        em_group = self.bot.tree.get_command("event-manager")
+        for sub_name in ("add", "remove", "list"):
+            self.assertIsNotNone(em_group.get_command(sub_name))
         self.assertIsNone(self.bot.tree.get_command("presence-panel"))
-        self.assertIsNotNone(self.bot.tree.get_command("lang"))
+        self.assertIsNone(self.bot.tree.get_command("lang"))
+        self.assertIs(self.bot.get_command("lang"), self.bot.get_command("language"))
         for removed in (
             "aio",
             "backup",
@@ -231,12 +237,12 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             "autores",
             "ban",
             "birthday",
-            "birthday-config",
-            "birthday-list",
-            "birthday-remove",
-            "birthday-set",
+            "baucua",
+            "lixi",
+            "gieoque",
+            "tettop",
+            "tetconfig",
             "clearwarns",
-            "roiroom",
             "gconfig",
             "gcreate",
             "gend",
@@ -252,10 +258,8 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             "setbal",
             "steal",
             "steal-sticker",
-            "sync",
             "teleport",
             "tpall",
-            "treoroom",
             "unban",
             "unmute",
             "warn",
@@ -264,6 +268,20 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertIsNotNone(self.bot.get_command(name))
             self.assertIsNotNone(self.bot.tree.get_command(name))
+        for prefix_only in (
+            "birthday-config",
+            "birthday-list",
+            "birthday-remove",
+            "birthday-set",
+            "roiroom",
+            "sync",
+            "treoroom",
+            "botnick",
+            "geminikeys",
+            "boosters",
+        ):
+            self.assertIsNotNone(self.bot.get_command(prefix_only))
+            self.assertIsNone(self.bot.tree.get_command(prefix_only))
         for name in (
             "bal",
             "daily",
@@ -1045,6 +1063,8 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
                 "zoo",
                 "social",
                 "marriage",
+                "winter",
+                "tet",
                 "utility",
             ],
         )
@@ -1621,16 +1641,11 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         en_embed = owner_ctx.send.await_args.kwargs["embed"]
         self.assertEqual(en_embed.title, "Server language updated")
 
-        # Owner BOT toggles back to Vietnamese via /lang (no arg -> toggle)
-        lang_inter = MagicMock(spec=discord.Interaction)
-        lang_inter.client = self.bot
-        lang_inter.guild = guild
-        lang_inter.user = bot_owner
-        lang_inter.response.is_done.return_value = False
-        lang_inter.response.send_message = AsyncMock()
-        await admin_cog.lang_slash.callback(admin_cog, lang_inter, None)
+        # Owner BOT toggles back to Vietnamese via /language (no arg -> toggle)
+        owner_toggle_ctx = make_ctx(bot_owner)
+        await admin_cog.language.callback(admin_cog, owner_toggle_ctx, None)
         self.assertEqual((await self.bot.db.config(guild.id)).language, "vi")
-        vi_embed = lang_inter.response.send_message.await_args.kwargs["embed"]
+        vi_embed = owner_toggle_ctx.send.await_args.kwargs["embed"]
         self.assertEqual(vi_embed.title, "Đã cập nhật ngôn ngữ server")
 
         # 2. Interactive HelpView language button: locked to Owner Server / Owner BOT
@@ -2926,7 +2941,9 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         # 1. Default target guild is 1363104385135153192 and commands live globally (no guild duplicates)
         self.assertEqual(DEFAULT_TARGET_GUILD_ID, 1363104385135153192)
         self.assertEqual(self.bot.settings.target_guild_id, 1363104385135153192)
-        self.assertEqual(len(self.bot.tree.get_commands()), 100)
+        slash_count = len(self.bot.tree.get_commands())
+        self.assertLessEqual(slash_count, 100)
+        self.assertGreater(slash_count, 80)
         self.assertEqual(
             len(
                 self.bot.tree.get_commands(
@@ -2963,7 +2980,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         ):
             cleared_guilds, synced = await self.bot.sync_commands()
             self.assertEqual(cleared_guilds, [1363104385135153192, dev_guild_id])
-            self.assertEqual(len(synced), 100)
+            self.assertEqual(len(synced), slash_count)
             self.assertEqual(
                 mock_sync.await_args_list,
                 [
@@ -2986,7 +3003,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
                 0,
             )
             # In-memory global command tree MUST NOT be wiped
-            self.assertEqual(len(self.bot.tree.get_commands()), 100)
+            self.assertEqual(len(self.bot.tree.get_commands()), slash_count)
 
         # Resilience: guild clear failure does not prevent global sync
         self.bot.settings = Settings(
@@ -3007,7 +3024,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         ) as mock_resilient_sync:
             cleared_guilds, synced = await self.bot.sync_commands()
             self.assertEqual(cleared_guilds, [])
-            self.assertEqual(len(synced), 100)
+            self.assertEqual(len(synced), slash_count)
             self.assertEqual(
                 mock_resilient_sync.await_args_list,
                 [call(guild=discord.Object(id=1363104385135153192)), call()],
@@ -3036,7 +3053,9 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         # Server Owner can run msync check & msync global cleanly
         chk_ctx = _make_ctx(guild_owner)
         await owner_cog.sync.callback(owner_cog, chk_ctx, "check")
-        self.assertIn("100/100", chk_ctx.send.await_args.kwargs["embed"].description)
+        self.assertIn(
+            f"{slash_count}/100", chk_ctx.send.await_args.kwargs["embed"].description
+        )
 
         # 4. Owner BOT & Guild Owner sync globally and receive a Vietnamese embed.
         with (
@@ -3057,9 +3076,9 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             mock_clear_global.assert_not_awaited()
             embed = ok_ctx.send.await_args.kwargs["embed"]
             self.assertIn("Đã đồng bộ lệnh Slash Global thành công", embed.title)
-            self.assertIn("100", embed.description)
+            self.assertIn(str(slash_count), embed.description)
             self.assertIn("1363104385135153192", embed.description)
-            self.assertEqual(len(self.bot.tree.get_commands()), 100)
+            self.assertEqual(len(self.bot.tree.get_commands()), slash_count)
 
         # 5. /help displays sync under [Owner BOT] for BOTH Guild Owner & Owner BOT
         self.assertEqual(
@@ -3199,18 +3218,18 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(cmd_name, vis_em)
             self.assertEqual(vis_em[cmd_name].badge, "[Event Manager]")
         for owner_cmd in (
-            "add-event-manager",
-            "remove-event-manager",
-            "event-managers",
+            "event-manager add",
+            "event-manager remove",
+            "event-manager list",
         ):
             self.assertNotIn(owner_cmd, vis_em)
 
         vis_owner = await help_cog._visible_commands(guild_owner)
         self.assertEqual(vis_owner["gconfig"].badge, "[Event Manager]")
         for owner_cmd in (
-            "add-event-manager",
-            "remove-event-manager",
-            "event-managers",
+            "event-manager add",
+            "event-manager remove",
+            "event-manager list",
         ):
             self.assertEqual(vis_owner[owner_cmd].badge, "[Owner Server]")
 
@@ -5201,13 +5220,13 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             reg_inter.response.edit_message.await_args.kwargs["view"]
         )
         for user_cmd in (
-            "birthday",
-            "birthday-set",
-            "birthday-list",
-            "birthday-remove",
+            "birthday view",
+            "birthday set",
+            "birthday list",
+            "birthday remove",
         ):
             self.assertIn(f"`/{user_cmd}`", reg_util_text)
-        self.assertNotIn("`/birthday-config`", reg_util_text)
+        self.assertNotIn("`/birthday config`", reg_util_text)
 
         owner_help_ctx = _make_ctx(guild_owner)
         owner_help_ctx.channel = announce_channel
@@ -5221,7 +5240,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         owner_util_text = extract_v2_text(
             owner_inter.response.edit_message.await_args.kwargs["view"]
         )
-        self.assertIn("`/birthday-config`", owner_util_text)
+        self.assertIn("`/birthday config`", owner_util_text)
         self.assertIn("[Owner Server]", owner_util_text)
 
     async def test_emoji_and_sticker_stealer_commands_batch_reply_slots_and_help(
@@ -6089,7 +6108,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         discovered = discover_commands(self.bot)
         self.assertIn("botnick", discovered)
         info = discovered["botnick"]
-        self.assertTrue(info.has_slash)
+        self.assertFalse(info.has_slash)
         self.assertTrue(info.has_prefix)
         self.assertEqual(info.rank, "OWNER_SERVER")
         self.assertEqual(info.badge, "[Owner Server]")

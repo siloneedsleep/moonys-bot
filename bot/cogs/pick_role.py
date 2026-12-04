@@ -19,11 +19,13 @@ if TYPE_CHECKING:
     from bot.main import Moonys
 
 
-def pick_group(callback: Callable[..., Any]) -> commands.HybridGroup:
-    return commands.hybrid_group(name="pickrole", invoke_without_command=True)(callback)
+def pick_group(callback: Callable[..., Any]) -> commands.Group[Any, ..., Any]:
+    return commands.group(name="pickrole", invoke_without_command=True)(callback)
 
 
-def pick_subcommand(group: commands.HybridGroup, name: str) -> Callable[..., commands.HybridCommand]:
+def pick_subcommand(
+    group: commands.Group[Any, ..., Any], name: str
+) -> Callable[..., commands.Command[Any, ..., Any]]:
     return group.command(name=name)
 
 

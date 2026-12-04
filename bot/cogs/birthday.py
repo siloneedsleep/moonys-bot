@@ -261,11 +261,75 @@ class Birthday(MoonCog):
             return t(lang, "birthday.countdown_today", ts=next_ts)
         return t(lang, "birthday.countdown_future", ts=next_ts, days=days_until)
 
-    @hybrid(name="birthday-set", aliases=["bdset", "setbirthday", "sinhnhat"])
+    birthday_slash = app_commands.Group(
+        name="birthday",
+        description="Quản lý ngày sinh nhật thành viên và cấu hình sinh nhật.",
+        guild_only=True,
+    )
+
+    @birthday_slash.command(
+        name="set",
+        description="Đăng ký hoặc cập nhật ngày sinh nhật của bạn trong máy chủ.",
+    )
     @app_commands.describe(
         day="Ngày sinh (1 - 31)",
         month="Tháng sinh (1 - 12)",
         year="Năm sinh tùy chọn (1950 trở đi, bỏ trống để ẩn tuổi)",
+    )
+    async def birthday_slash_set(
+        self,
+        interaction: discord.Interaction,
+        day: int,
+        month: int,
+        year: int | None = None,
+    ) -> None:
+        ctx = await self.bot.get_context(interaction)
+        await self.birthday_set(ctx, day, month, year)
+
+    @birthday_slash.command(
+        name="view",
+        description="Xem ngày sinh nhật, cung hoàng đạo và đếm ngược sinh nhật.",
+    )
+    @app_commands.describe(
+        user="Thành viên cần xem sinh nhật (bỏ trống để xem của bạn)"
+    )
+    async def birthday_slash_view(
+        self,
+        interaction: discord.Interaction,
+        user: discord.Member | None = None,
+    ) -> None:
+        ctx = await self.bot.get_context(interaction)
+        await self.birthday_info(ctx, user)
+
+    @birthday_slash.command(
+        name="list",
+        description="Xem danh sách 10 sinh nhật sắp tới gần nhất trong máy chủ.",
+    )
+    async def birthday_slash_list(self, interaction: discord.Interaction) -> None:
+        ctx = await self.bot.get_context(interaction)
+        await self.birthday_list(ctx)
+
+    @birthday_slash.command(
+        name="remove",
+        description="Xóa ngày sinh nhật đã lưu và gỡ Role Sinh nhật nếu đang có.",
+    )
+    async def birthday_slash_remove(self, interaction: discord.Interaction) -> None:
+        ctx = await self.bot.get_context(interaction)
+        await self.birthday_remove(ctx)
+
+    @birthday_slash.command(
+        name="config",
+        description="Mở bảng cấu hình Hệ thống Sinh nhật (Components V2) cho Owner Server.",
+    )
+    @is_guild_owner()
+    async def birthday_slash_config(self, interaction: discord.Interaction) -> None:
+        ctx = await self.bot.get_context(interaction)
+        await self.birthday_config(ctx)
+
+    @hybrid(
+        name="birthday-set",
+        aliases=["bdset", "setbirthday", "sinhnhat"],
+        with_app_command=False,
     )
     async def birthday_set(
         self,
@@ -327,10 +391,7 @@ class Birthday(MoonCog):
             embed.set_thumbnail(url=avatar.url)
         await api("Lưu ngày sinh nhật", ctx.send(embed=embed))
 
-    @hybrid(name="birthday", aliases=["bd", "checkbd"])
-    @app_commands.describe(
-        user="Thành viên cần xem sinh nhật (bỏ trống để xem của bạn)"
-    )
+    @hybrid(name="birthday", aliases=["bd", "checkbd"], with_app_command=False)
     async def birthday_info(
         self,
         ctx: commands.Context[Any],
@@ -400,7 +461,11 @@ class Birthday(MoonCog):
             embed.set_thumbnail(url=avatar.url)
         await api("Hiển thị thông tin sinh nhật", ctx.send(embed=embed))
 
-    @hybrid(name="birthday-list", aliases=["bdlist", "upcomingbd"])
+    @hybrid(
+        name="birthday-list",
+        aliases=["bdlist", "upcomingbd"],
+        with_app_command=False,
+    )
     async def birthday_list(self, ctx: commands.Context[Any]) -> None:
         """Xem danh sách 10 sinh nhật sắp tới gần nhất trong máy chủ."""
         guild = guild_of(ctx)
@@ -452,7 +517,11 @@ class Birthday(MoonCog):
         )
         await respond(ctx, title, body, Tone.LOVE, lang=lang)
 
-    @hybrid(name="birthday-remove", aliases=["bdremove", "delbd"])
+    @hybrid(
+        name="birthday-remove",
+        aliases=["bdremove", "delbd"],
+        with_app_command=False,
+    )
     async def birthday_remove(self, ctx: commands.Context[Any]) -> None:
         """Xóa ngày sinh nhật đã lưu và gỡ Role Sinh nhật nếu đang có."""
         guild = guild_of(ctx)
@@ -502,7 +571,11 @@ class Birthday(MoonCog):
             lang=lang,
         )
 
-    @hybrid(name="birthday-config", aliases=["bdconfig", "cfgbirthday"])
+    @hybrid(
+        name="birthday-config",
+        aliases=["bdconfig", "cfgbirthday"],
+        with_app_command=False,
+    )
     @is_guild_owner()
     async def birthday_config(self, ctx: commands.Context[Any]) -> None:
         """Mở bảng cấu hình Hệ thống Sinh nhật (Components V2) cho Owner Server."""

@@ -5,7 +5,7 @@ import inspect
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import discord
 from PIL import Image, ImageDraw, ImageFont, ImageOps
@@ -189,6 +189,8 @@ def render_rank_card(
     lang: str = "vi",
     *,
     booster: bool = False,
+    winter_theme: bool = False,
+    seasonal_theme: Literal["none", "winter", "tet"] = "none",
 ) -> bytes:
     """Render a 934x282 rank card PNG synchronously; run via asyncio.to_thread."""
     return _render_rank_card_impl(
@@ -204,6 +206,8 @@ def render_rank_card(
         status,
         lang,
         booster=booster,
+        winter_theme=winter_theme,
+        seasonal_theme=seasonal_theme,
     )
 
 

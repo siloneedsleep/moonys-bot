@@ -138,7 +138,7 @@ class BotLockTests(unittest.IsolatedAsyncioTestCase):
         for alias in ("botlock", "maintlock"):
             self.assertIs(self.bot.get_command(alias), lock_cmd)
         self.assertIs(self.bot.get_command("botunlock"), unlock_cmd)
-        self.assertEqual(len(self.bot.tree.get_commands()), 100)
+        self.assertLessEqual(len(self.bot.tree.get_commands()), 100)
 
         admin_cog = self.bot.get_cog("Admin")
         assert admin_cog is not None

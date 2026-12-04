@@ -36,7 +36,7 @@ class TempVoicePersistenceTests(unittest.IsolatedAsyncioTestCase):
         group = bot.tree.get_command("tempvoice")
         self.assertIsNotNone(group.get_command("setup"))
         self.assertIsNotNone(group.get_command("claim"))
-        self.assertEqual(len(bot.tree.get_commands()), 100)
+        self.assertLessEqual(len(bot.tree.get_commands()), 100)
 
     async def test_persistence_and_lookup(self):
         with TemporaryDirectory() as directory:

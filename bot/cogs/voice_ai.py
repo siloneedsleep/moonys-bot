@@ -745,7 +745,7 @@ class VoiceAI(MoonCog):
             interaction, studio, allowed_mentions=discord.AllowedMentions.none()
         )
 
-    @hybrid("UTILITY", name="voiceai", aliases=["vai", "jarvis"])
+    @hybrid("UTILITY", name="voiceai", aliases=["vai", "jarvis"], with_app_command=False)
     async def voiceai(self, ctx: commands.Context[Any]) -> None:
         """Mở bảng điều khiển trợ lý giọng nói AI & đọc văn bản Neural TTS."""
         guild = guild_of(ctx)
@@ -763,7 +763,7 @@ class VoiceAI(MoonCog):
             action="Mở bảng điều khiển Voice AI",
         )
 
-    @hybrid("UTILITY", name="noi", aliases=["speak", "tts"])
+    @hybrid("UTILITY", name="noi", aliases=["speak", "tts"], with_app_command=False)
     @commands.cooldown(1, 4.0, commands.BucketType.user)
     @app_commands.checks.cooldown(1, 4.0, key=lambda i: (i.guild_id, i.user.id))
     @app_commands.describe(
@@ -819,7 +819,7 @@ class VoiceAI(MoonCog):
             action="Gửi thông báo đọc TTS",
         )
 
-    @hybrid("UTILITY", name="askvoice", aliases=["hoivoice", "hỏi"])
+    @hybrid("UTILITY", name="askvoice", aliases=["hoivoice", "hỏi"], with_app_command=False)
     @commands.cooldown(1, 6.0, commands.BucketType.user)
     @app_commands.checks.cooldown(1, 6.0, key=lambda i: (i.guild_id, i.user.id))
     @app_commands.describe(

@@ -285,6 +285,8 @@ def resolve_giveaway_preset(
     requested = (preset_name or "").strip().lower()
     if requested:
         chosen = presets.get(requested)
+        if chosen is None and requested in ("winter", "tet"):
+            chosen = built_in_giveaway_presets().get(requested)
         if chosen is None:
             if strict:
                 raise Problem.from_key(
@@ -298,13 +300,15 @@ def resolve_giveaway_preset(
                 )
             return requested, chosen
     active = (config.active_giveaway_preset or "default").strip().lower()
-    if active in presets:
-        chosen = presets[active]
-        if active == "default" and not chosen.customized:
+    active_tpl = presets.get(active)
+    if active_tpl is None and active in ("winter", "tet"):
+        active_tpl = built_in_giveaway_presets().get(active)
+    if active_tpl is not None:
+        if active == "default" and not active_tpl.customized:
             return "default", _legacy_default_template(
                 config, lang, guild=guild, bot=bot
             )
-        return active, chosen
+        return active, active_tpl
     return "default", _legacy_default_template(config, lang, guild=guild, bot=bot)
 
 
@@ -1021,7 +1025,7 @@ class GiveawayConfigView(discord.ui.LayoutView):
         self.container.add_item(
             discord.ui.ActionRow(
                 _GConfigPresetSelect(
-                    config.giveaway_presets,
+                    {**built_in_giveaway_presets(), **config.giveaway_presets},
                     self.selected_preset,
                     config.active_giveaway_preset,
                     self.lang,
@@ -1134,11 +1138,14 @@ class GiveawayConfigView(discord.ui.LayoutView):
         if interaction.message is not None:
             self.message = interaction.message
         config = await self.cog.bot.db.config(self.guild.id)
-        if preset_name not in config.giveaway_presets:
+        merged_presets = {**built_in_giveaway_presets(), **config.giveaway_presets}
+        if preset_name not in merged_presets:
             raise Problem.from_key("gconfig.err.preset_not_found", name=preset_name)
         self.selected_preset = preset_name
         updated = await self.cog.bot.db.configure(
-            self.guild.id, active_giveaway_preset=preset_name
+            self.guild.id,
+            giveaway_presets=merged_presets,
+            active_giveaway_preset=preset_name,
         )
         await self.refresh(interaction, updated)
 
@@ -1612,11 +1619,16 @@ class Giveaway(MoonCog):
         )
         view.message = message
 
-    @app_commands.command(
-        name="add-event-manager",
+    event_manager_group = app_commands.Group(
+        name="event-manager",
+        description="Quản lý quyền Event Manager tổ chức Giveaway.",
+        guild_only=True,
+    )
+
+    @event_manager_group.command(
+        name="add",
         description="Cấp quyền Event Manager (quản lý Giveaway) cho Role hoặc thành viên.",
     )
-    @app_commands.guild_only()
     @is_guild_owner()
     @app_commands.describe(
         role="Role được cấp quyền Event Manager (tùy chọn)",
@@ -1687,11 +1699,10 @@ class Giveaway(MoonCog):
             lang=lang,
         )
 
-    @app_commands.command(
-        name="remove-event-manager",
+    @event_manager_group.command(
+        name="remove",
         description="Gỡ quyền Event Manager (quản lý Giveaway) khỏi Role hoặc thành viên.",
     )
-    @app_commands.guild_only()
     @is_guild_owner()
     @app_commands.describe(
         role="Role cần gỡ quyền Event Manager (tùy chọn)",
@@ -1763,11 +1774,10 @@ class Giveaway(MoonCog):
             lang=lang,
         )
 
-    @app_commands.command(
-        name="event-managers",
+    @event_manager_group.command(
+        name="list",
         description="Xem danh sách Role và thành viên được cấp quyền Event Manager.",
     )
-    @app_commands.guild_only()
     @is_guild_owner()
     async def event_managers(self, interaction: discord.Interaction) -> None:
         guild = guild_of(interaction)
@@ -1946,7 +1956,11 @@ class Giveaway(MoonCog):
         config = await self.bot.db.config(interaction.guild.id)
         query = current.strip().lower()
         choices: list[app_commands.Choice[str]] = []
-        for name in config.giveaway_presets:
+        preset_names = list(config.giveaway_presets)
+        for builtin_key in ("winter", "tet"):
+            if builtin_key not in preset_names:
+                preset_names.append(builtin_key)
+        for name in preset_names:
             if query and query not in name.lower():
                 continue
             label = (

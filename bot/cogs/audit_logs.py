@@ -125,7 +125,7 @@ class AuditLogs(MoonCog):
     async def on_guild_role_delete(self, role: discord.Role) -> None:
         await self.emit(role.guild, "server", "➖ Vai trò bị xóa", f"{role.name} · ID {role.id}", tone=V2Palette.WARNING)
 
-    @hybrid("UTILITY")
+    @hybrid("UTILITY", with_app_command=False)
     @is_guild_owner()
     async def logconfig(self, ctx: commands.Context) -> None:
         """Thiết lập kênh nhật ký server."""

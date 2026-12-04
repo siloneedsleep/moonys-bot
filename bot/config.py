@@ -12,6 +12,7 @@ DEFAULT_GEMINI_KEYS_FILE = "gemini_keys.txt"
 ALLOWED_GUILD_ID = 1363104385135153192
 DEFAULT_TARGET_GUILD_ID = ALLOWED_GUILD_ID
 ALLOWED_GUILD_IDS: frozenset[int] = frozenset({ALLOWED_GUILD_ID})
+BUG_REPORT_FALLBACK_CHANNEL_ID: int = 1578032712822825140
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,6 +32,7 @@ class Settings:
     voice_ai_model: str = DEFAULT_VOICE_AI_MODEL
     voice_ai_fallback_model: str = DEFAULT_VOICE_AI_FALLBACK_MODEL
     gemini_keys_file: Path = field(default_factory=lambda: Path(DEFAULT_GEMINI_KEYS_FILE))
+    bug_report_fallback_channel_id: int = BUG_REPORT_FALLBACK_CHANNEL_ID
 
     @property
     def dev_guild_id(self) -> int | None:
@@ -52,6 +54,12 @@ class Settings:
             raise ValueError("Set DISCORD_TOKEN in .env before starting Moonys BOT.")
         dev_guild_raw = os.getenv("DEV_GUILD_ID", "").strip()
         owner_id_raw = os.getenv("OWNER_ID", "").strip()
+        fallback_ch_raw = os.getenv("BUG_REPORT_FALLBACK_CHANNEL_ID", "").strip()
+        fallback_ch_id = (
+            int(fallback_ch_raw)
+            if fallback_ch_raw.isdigit() and int(fallback_ch_raw) > 0
+            else BUG_REPORT_FALLBACK_CHANNEL_ID
+        )
         prefix_raw = os.getenv("COMMAND_PREFIX", "").strip()
         prefix = (
             DEFAULT_PREFIX
@@ -75,4 +83,5 @@ class Settings:
             os.getenv("VOICE_AI_FALLBACK_MODEL", "").strip()
             or DEFAULT_VOICE_AI_FALLBACK_MODEL,
             Path(os.getenv("GEMINI_KEYS_FILE", "").strip() or DEFAULT_GEMINI_KEYS_FILE),
+            fallback_ch_id,
         )

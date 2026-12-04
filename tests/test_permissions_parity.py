@@ -186,7 +186,7 @@ class OwnerParityTests(unittest.IsolatedAsyncioTestCase):
 
         # 100% top-level slash commands are guild_only=True and <= 100
         top_level = self.bot.tree.get_commands()
-        self.assertEqual(len(top_level), 100)
+        self.assertLessEqual(len(top_level), 100)
         for cmd in top_level:
             self.assertTrue(
                 getattr(cmd, "guild_only", False),

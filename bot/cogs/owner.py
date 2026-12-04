@@ -173,7 +173,7 @@ class Owner(MoonCog):
         )
         view.message = sent
 
-    @hybrid(name="sync")
+    @hybrid(name="sync", with_app_command=False)
     @is_bot_owner()
     @app_commands.choices(
         mode=[
@@ -277,7 +277,7 @@ class Owner(MoonCog):
             lang=lang,
         )
 
-    @hybrid(name="geminikeys", aliases=["gkeys"])
+    @hybrid(name="geminikeys", aliases=["gkeys"], with_app_command=False)
     @is_bot_owner()
     async def geminikeys(self, ctx: commands.Context[Any]) -> None:
         """Xem trạng thái xoay vòng Gemini API Key, nạp lại tệp khóa hoặc xóa lỗi."""

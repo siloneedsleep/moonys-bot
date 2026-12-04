@@ -138,7 +138,7 @@ CORE_CATEGORIES: tuple[CategorySpec, ...] = (
         key="economy",
         label_key="help.cat.economy.label",
         desc_key="help.cat.economy.desc",
-        cogs=("Economy", "Progression"),
+        cogs=("Economy", "Progression", "Quests"),
         tone=Tone.BRAND,
     ),
     CategorySpec(key="games", label_key="owo.games", desc_key="owo.games_desc", cogs=("Gambling",)),
@@ -154,10 +154,24 @@ CORE_CATEGORIES: tuple[CategorySpec, ...] = (
         tone=Tone.LOVE,
     ),
     CategorySpec(
+        key="winter",
+        label_key="help.cat.winter.label",
+        desc_key="help.cat.winter.desc",
+        cogs=("Winter",),
+        tone=Tone.WINTER,
+    ),
+    CategorySpec(
+        key="tet",
+        label_key="help.cat.tet.label",
+        desc_key="help.cat.tet.desc",
+        cogs=("Tet",),
+        tone=Tone.TET_RED,
+    ),
+    CategorySpec(
         key="utility",
         label_key="help.cat.utility.label",
         desc_key="help.cat.utility.desc",
-        cogs=("Utility", "Birthday", "EmojiStealer", "Ask", "VoiceAI", "Notes", "TempVoice", "Confession", "Ticket", "Leveling", "Booster", "Vote"),
+        cogs=("Utility", "Birthday", "EmojiStealer", "Ask", "VoiceAI", "Notes", "TempVoice", "Confession", "Ticket", "BugReporter", "Leveling", "Booster", "Vote"),
         tone=Tone.BRAND,
     ),
     CategorySpec(
@@ -363,6 +377,29 @@ def _detect_rank(
     return ""
 
 
+_FUN_SLASH_PREFIX_MAP: dict[str, str] = {
+    "lock": "zoolock",
+    "unlock": "zoounlock",
+}
+_WINTER_SLASH_PREFIX_MAP: dict[str, str] = {
+    "hub": "winter",
+    "giftbox": "giftbox",
+    "snowball": "snowball",
+    "snowman": "snowman",
+    "shop": "wintershop",
+    "santa": "secretsanta",
+    "top": "wintertop",
+    "config": "winterconfig",
+}
+_BIRTHDAY_SLASH_PREFIX_MAP: dict[str, str] = {
+    "view": "birthday",
+    "set": "birthday-set",
+    "list": "birthday-list",
+    "remove": "birthday-remove",
+    "config": "birthday-config",
+}
+
+
 def discover_commands(bot: Moonys) -> dict[str, CommandInfo]:
     prefix_map: dict[str, commands.Command[Any, Any, Any]] = {
         cmd.qualified_name: cmd for cmd in bot.walk_commands() if not cmd.hidden
@@ -374,13 +411,31 @@ def discover_commands(bot: Moonys) -> dict[str, CommandInfo]:
         elif isinstance(cmd, app_commands.Group):
             for sub in cmd.commands:
                 if isinstance(sub, app_commands.Command):
-                    mapped_key = (
-                        {"lock": "zoolock", "unlock": "zoounlock"}.get(sub.name, sub.name)
-                        if cmd.name == "fun"
-                        else sub.name
-                    )
+                    if cmd.name == "fun":
+                        mapped_key = _FUN_SLASH_PREFIX_MAP.get(sub.name, sub.name)
+                    elif cmd.name == "winter":
+                        mapped_key = _WINTER_SLASH_PREFIX_MAP.get(sub.name, sub.name)
+                    elif cmd.name == "birthday":
+                        mapped_key = _BIRTHDAY_SLASH_PREFIX_MAP.get(sub.name, sub.name)
+                    else:
+                        mapped_key = sub.name
                     candidate = prefix_map.get(mapped_key)
-                    if candidate is not None and (getattr(candidate, "app_command", None) is sub or (sub.name in {"leaderboard", "profile", "level", "ship", "owoify", "8b", "rename", "zoo", "lock", "unlock", "moondex", "weapon", "sacrifice", "sell", "equip", "dismantle", "team", "huntbot", "autohunt", "boss", "quest", "checklist", "my", "pray", "curse"} and getattr(candidate, "app_command", None) is None)):
+                    if candidate is not None and (
+                        getattr(candidate, "app_command", None) is sub
+                        or (
+                            cmd.name == "fun"
+                            and sub.name in {"leaderboard", "profile", "level", "ship", "owoify", "8b", "rename", "zoo", "lock", "unlock", "moondex", "weapon", "sacrifice", "sell", "equip", "dismantle", "team", "huntbot", "autohunt", "boss", "quest", "checklist", "my", "pray", "curse"}
+                            and getattr(candidate, "app_command", None) is None
+                        )
+                        or (
+                            cmd.name == "winter"
+                            and sub.name in _WINTER_SLASH_PREFIX_MAP
+                        )
+                        or (
+                            cmd.name == "birthday"
+                            and sub.name in _BIRTHDAY_SLASH_PREFIX_MAP
+                        )
+                    ):
                         app_map[mapped_key] = sub
                     else:
                         app_map[sub.qualified_name] = sub
@@ -626,7 +681,13 @@ class Help(MoonCog):
         prefix = self.bot.settings.prefix
         cmds = sorted(
             (info for info in visible.values() if info.cog_name in spec.cogs),
-            key=lambda item: (item.name not in {"setup", "say"}, item.name) if spec.key == "admin" else (False, item.name),
+            key=lambda item: (
+                (item.name not in {"setup", "say"}, item.name)
+                if spec.key == "admin"
+                else (" " in item.name, item.name)
+                if spec.key == "utility"
+                else (False, item.name)
+            ),
         )
         lines: list[str] = []
         if cmds:
