@@ -4055,9 +4055,9 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         sb3 = _make_ctx(guild_owner)
         await econ_cog.setbal.callback(econ_cog, sb3, member_b, "remove", 5000)
         self.assertEqual(
-            (await self.bot.db.get(UserEconomy, guild.id, member_b.id)).balance, 0
+            (await self.bot.db.get(UserEconomy, guild.id, member_b.id)).balance, -3750
         )
-        self.assertIn("-1,250", extract_v2_text(sb3.send.await_args.kwargs["view"]))
+        self.assertIn("-5,000", extract_v2_text(sb3.send.await_args.kwargs["view"]))
 
         # 3. Giveaway multi-template presets: pre-seeded, switch, save custom, delete, autocomplete & /gcreate
         init_cfg = await self.bot.db.config(guild.id)

@@ -5,11 +5,22 @@ from typing import Any
 
 import discord
 
+from bot.config import DEFAULT_LEVEL_UP_CHANNEL_ID
 from bot.database.models import LevelingConfig
 from bot.services.leveling import safe_reward_role
 from bot.ui.v2_factory import BaseV2LayoutView, ComponentV2Factory
 from bot.ui.v2_factory import private_notice as notice
 from bot.utils.checks import is_owner_equivalent
+
+
+def _default_level_up_channel_id(bot: Any) -> int:
+    settings = getattr(bot, "settings", None)
+    configured = getattr(settings, "level_up_channel_id", None)
+    return (
+        int(configured)
+        if isinstance(configured, int) and configured > 0
+        else DEFAULT_LEVEL_UP_CHANNEL_ID
+    )
 
 
 class LeaderboardButton(discord.ui.Button[Any]):
@@ -114,7 +125,12 @@ class LevelChannelSelect(discord.ui.ChannelSelect[Any]):
         self.dashboard, self.ignored = dashboard, ignored
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        values: dict[str, Any] = {"ignored_channel_ids": [channel.id for channel in self.values]} if self.ignored else {"level_up_channel_id": self.values[0].id if self.values else None}
+        default_cid = _default_level_up_channel_id(self.dashboard.bot)
+        values: dict[str, Any] = (
+            {"ignored_channel_ids": [channel.id for channel in self.values]}
+            if self.ignored
+            else {"level_up_channel_id": self.values[0].id if self.values else default_cid}
+        )
         await self.dashboard.update(values)
         await self.dashboard.refresh(interaction)
 
@@ -126,6 +142,20 @@ class LevelToggle(discord.ui.Button[Any]):
 
     async def callback(self, interaction: discord.Interaction) -> None:
         await self.dashboard.update({self.field: not getattr(self.dashboard.config, self.field)})
+        await self.dashboard.refresh(interaction)
+
+
+class LevelResetChannelButton(discord.ui.Button[Any]):
+    def __init__(self, dashboard: LevelConfigView) -> None:
+        super().__init__(
+            label="🔄 Đặt lại kênh mặc định",
+            style=discord.ButtonStyle.secondary,
+        )
+        self.dashboard = dashboard
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        default_cid = _default_level_up_channel_id(self.dashboard.bot)
+        await self.dashboard.update({"level_up_channel_id": default_cid})
         await self.dashboard.refresh(interaction)
 
 
@@ -181,7 +211,8 @@ class LevelConfigView(BaseV2LayoutView):
         self.clear_items()
         cfg = self.config
         status = lambda value: "BẬT" if value else "TẮT"
-        channel = f"<#{cfg.level_up_channel_id}>" if cfg.level_up_channel_id else "Kênh hiện tại"
+        active_channel_id = cfg.level_up_channel_id or _default_level_up_channel_id(self.bot)
+        channel = f"<#{active_channel_id}>"
         ignored = ", ".join(f"<#{item}>" for item in cfg.ignored_channel_ids) or "Không"
         rewards = "\n".join(f"Cấp {level}: <@&{role}>" for level, role in sorted(cfg.role_rewards.items())) or "Chưa có phần thưởng."
         info = (f"Hệ thống: {status(cfg.enabled)} · Chat: {status(cfg.chat_enabled)} · Voice: {status(cfg.voice_enabled)}\n"
@@ -192,4 +223,4 @@ class LevelConfigView(BaseV2LayoutView):
                    (("enabled", "Hệ thống"), ("chat_enabled", "Chat"), ("voice_enabled", "Voice"), ("announce_level_up", "Thông báo"), ("stack_role_rewards", "Cộng dồn"))]
         self.add_item(ComponentV2Factory.build_container(title="⚙️ Thiết lập cấp độ", sections=[info], action_rows=[
             discord.ui.ActionRow(LevelChannelSelect(self, False)), discord.ui.ActionRow(LevelChannelSelect(self, True)),
-            discord.ui.ActionRow(*toggles), discord.ui.ActionRow(LevelAction(self, True), LevelAction(self, False))]))
+            discord.ui.ActionRow(*toggles), discord.ui.ActionRow(LevelAction(self, True), LevelAction(self, False), LevelResetChannelButton(self))]))

@@ -23,8 +23,12 @@ from bot.economy.config import (
     vn_date_str,
     xp_needed_for_level,
 )
-from bot.economy.engine import refresh_give_quota, transfer_give
-from bot.services.accounts import is_give_limit_exempt
+from bot.economy.engine import (
+    format_mooncoin_balance,
+    refresh_give_quota,
+    transfer_give,
+)
+from bot.services.accounts import is_give_limit_exempt, is_give_unlimited_owner
 from bot.services.games import Round
 from bot.services.ledger import CATALOG, JOB_KEYS, ring_display_name
 from bot.ui.games_v2 import game_container, result_status
@@ -37,7 +41,12 @@ from bot.ui.v2_factory import (
     user_avatar_url,
 )
 from bot.ui.views import MoonModal
-from bot.utils.checks import restriction
+from bot.utils.checks import is_owner_equivalent, restriction
+from bot.utils.debt_guard import (
+    build_debt_locked_v2_view,
+    debt_notification_scope,
+    is_user_in_debt,
+)
 from bot.utils.discord_io import Problem, acknowledge, attempt
 from bot.utils.i18n import DEFAULT_LANGUAGE, guild_lang, t
 
@@ -144,8 +153,17 @@ class GiveConfirmationView(BaseV2LayoutView):
                     recipient = self.guild.get_member(self.recipient.id)
                     if sender is None or recipient is None or recipient.bot:
                         raise Problem.from_key("give.member_unavailable")
-                    exempt = await is_give_limit_exempt(self.bot, sender)
-                    receiver_exempt = await is_give_limit_exempt(self.bot, recipient)
+                    owner_unlimited = await is_give_unlimited_owner(
+                        self.bot, self.guild, sender.id
+                    ) or await is_give_unlimited_owner(
+                        self.bot, self.guild, recipient.id
+                    )
+                    exempt = owner_unlimited or await is_give_limit_exempt(
+                        self.bot, sender
+                    )
+                    receiver_exempt = owner_unlimited or await is_give_limit_exempt(
+                        self.bot, recipient
+                    )
                     now = self.bot.ledger.clock()
                     await self.bot.db.mutate(
                         self.guild.id,
@@ -158,6 +176,7 @@ class GiveConfirmationView(BaseV2LayoutView):
                             self.amount,
                             sender_exempt=exempt,
                             receiver_exempt=receiver_exempt,
+                            owner_unlimited=owner_unlimited,
                             receiver_is_bot=recipient.bot,
                             now=now,
                         ),
@@ -304,6 +323,7 @@ class LeaderboardV2View(BaseV2LayoutView):
         )
 
         lines: list[str] = []
+        caller_is_inf = False
         for idx, row in enumerate(self.rows, 1):
             badge = PODIUM_MEDALS[idx - 1] if idx <= 3 else f"`#{idx}`"
             who = (
@@ -311,10 +331,17 @@ class LeaderboardV2View(BaseV2LayoutView):
                 if self.couples
                 else f"<@{row['id']}>"
             )
+            row_inf = not self.couples and bool(row.get("infinite_balance"))
+            if not self.couples and row.get("id") == self.caller_id and row_inf:
+                caller_is_inf = True
+            if row_inf:
+                lines.append(f"{badge} {who} • `{format_mooncoin_balance(0, True)}`")
+                continue
             value = (
                 int(row.get("love_points", 0))
                 if self.couples
-                else int(row.get("wallet", row.get("balance", 0))) + int(row.get("bank", 0))
+                else int(row.get("wallet", row.get("balance", 0)) or 0)
+                + int(row.get("bank", 0) or 0)
             )
             if self.couples and row.get("ring"):
                 ring_label = ring_display_name(row.get("ring"), self.lang)
@@ -323,17 +350,24 @@ class LeaderboardV2View(BaseV2LayoutView):
                 lines.append(f"{badge} {who} • `{value:,}` {unit}")
 
         body = "\n".join(lines) if lines else t(self.lang, "economy.leaderboard_empty")
-        footer = (
-            t(
-                self.lang,
-                "economy.lb.footer_ranked",
-                rank=self.caller_rank,
-                value=self.caller_value,
-                unit=unit,
+        if self.caller_rank is not None:
+            footer = (
+                t(
+                    self.lang,
+                    "economy.lb.footer_ranked_inf",
+                    rank=self.caller_rank,
+                )
+                if caller_is_inf
+                else t(
+                    self.lang,
+                    "economy.lb.footer_ranked",
+                    rank=self.caller_rank,
+                    value=self.caller_value,
+                    unit=unit,
+                )
             )
-            if self.caller_rank is not None
-            else t(self.lang, "economy.lb.footer_unranked")
-        )
+        else:
+            footer = t(self.lang, "economy.lb.footer_unranked")
         controls = discord.ui.ActionRow(
             LeaderboardTabButton(
                 "rich",
@@ -429,6 +463,7 @@ class BalanceV2View(BaseV2LayoutView):
     def _build(self) -> None:
         self.clear_items()
         couple_bank = self.couple.bank if self.couple is not None else 0
+        is_inf = bool(self.wallet.infinite_balance)
         net = self.wallet.wallet + self.wallet.bank
         bank_text = (
             t(self.lang, "economy.bal.bank_value", bank=couple_bank)
@@ -441,15 +476,17 @@ class BalanceV2View(BaseV2LayoutView):
                 t(
                     self.lang,
                     "economy.bal.wealth_body",
-                    cash=self.wallet.wallet,
+                    cash=format_mooncoin_balance(self.wallet.wallet, is_inf),
                     bank_text=bank_text,
-                    net=net,
+                    net=format_mooncoin_balance(net, is_inf),
                 ),
             ]
         )
         if self.couple is not None:
             wealth_block += "\n" + t(
-                self.lang, "economy.bal.combined", total=net + couple_bank
+                self.lang,
+                "economy.bal.combined",
+                total=format_mooncoin_balance(net + couple_bank, is_inf),
             )
 
         tier = min(len(JOB_KEYS) - 1, self.wallet.jobs // 5)
@@ -567,11 +604,26 @@ class BalanceV2View(BaseV2LayoutView):
 
         if action == "shop":
             wallet = await self.bot.db.get(UserEconomy, self.guild.id, self.caller_id)
+            if is_user_in_debt(wallet) and not await is_owner_equivalent(
+                self.bot, self.guild, interaction.user
+            ):
+                locked_view = build_debt_locked_v2_view(
+                    wallet.wallet, lang=self.lang, brand=self.guild.name
+                )
+                await ComponentV2Factory.send_v2(
+                    interaction,
+                    locked_view,
+                    private=True,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                    action="Thông báo khóa cửa hàng do nợ tiền",
+                )
+                return
             shop_view = ShopV2View(
                 self.bot,
                 self.guild,
                 interaction.user,
                 wallet.wallet,
+                infinite=wallet.infinite_balance,
                 lang=self.lang,
             )
             await ComponentV2Factory.send_v2(
@@ -583,10 +635,15 @@ class BalanceV2View(BaseV2LayoutView):
             return
 
         is_booster = getattr(interaction.user, "premium_since", None) is not None
+        raw_ch = interaction.channel
+        notify_ch: discord.abc.Messageable | None = (
+            raw_ch if isinstance(raw_ch, discord.abc.Messageable) else None
+        )
         async with self.bot.locks.for_key(("econ", self.guild.id, self.caller_id)):
-            earned = await self.bot.ledger.earn(
-                self.guild.id, self.caller_id, action, is_booster=is_booster
-            )
+            with debt_notification_scope(notify_ch):
+                earned = await self.bot.ledger.earn(
+                    self.guild.id, self.caller_id, action, is_booster=is_booster
+                )
             self.wallet = await self.bot.db.get(
                 UserEconomy, self.guild.id, self.caller_id
             )
@@ -648,6 +705,7 @@ class ColorHexModal(MoonModal):
                 UserEconomy, guild.id, self.member.id
             )
             self.shop_view.balance = wallet.wallet
+            self.shop_view.infinite = wallet.infinite_balance
             self.shop_view.notice = receipt
             self.shop_view.lang = await guild_lang(self.shop_view.bot, guild.id)
             self.shop_view._build()
@@ -710,6 +768,7 @@ class ShopV2View(BaseV2LayoutView):
         caller: discord.abc.User,
         balance: int,
         *,
+        infinite: bool = False,
         category: ShopCategory = "all",
         notice: str | None = None,
         lang: str = DEFAULT_LANGUAGE,
@@ -720,6 +779,7 @@ class ShopV2View(BaseV2LayoutView):
         self.guild = guild
         self.caller = caller
         self.balance = balance
+        self.infinite = infinite
         self.category: ShopCategory = category
         self.notice = notice
         self._lock = asyncio.Lock()
@@ -757,7 +817,11 @@ class ShopV2View(BaseV2LayoutView):
             ComponentV2Factory.build_container(
                 title=t(self.lang, "economy.shop_title"),
                 emoji="🏪",
-                subtitle=t(self.lang, "economy.shop.subtitle", balance=self.balance),
+                subtitle=t(
+                    self.lang,
+                    "economy.shop.subtitle",
+                    balance=format_mooncoin_balance(self.balance, self.infinite),
+                ),
                 sections=sections,
                 thumbnail_url=thumb,
                 action_rows=[cat_buttons, buy_select],
@@ -782,6 +846,7 @@ class ShopV2View(BaseV2LayoutView):
             self.lang = await guild_lang(self.bot, self.guild.id)
             wallet = await self.bot.db.get(UserEconomy, self.guild.id, self.caller.id)
             self.balance = wallet.wallet
+            self.infinite = wallet.infinite_balance
             self._build()
             await ComponentV2Factory.edit_v2(interaction, self)
 
@@ -813,6 +878,7 @@ class ShopV2View(BaseV2LayoutView):
             )
             wallet = await self.bot.db.get(UserEconomy, self.guild.id, self.caller.id)
             self.balance = wallet.wallet
+            self.infinite = wallet.infinite_balance
             self.notice = receipt
             self._build()
             await ComponentV2Factory.edit_v2(interaction, self)
@@ -1069,7 +1135,7 @@ def build_huntbot_v2_card(
         gain=gain_hr,
         xp=xp_hr,
         essence=user.essence,
-        wallet=user.wallet,
+        wallet=format_mooncoin_balance(user.wallet, user.infinite_balance),
     )
     sections: list[str] = []
     if headline:

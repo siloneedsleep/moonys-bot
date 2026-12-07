@@ -20,7 +20,7 @@ from bot.database.models import (
     UserZooData,
 )
 from bot.economy.config import ECON, vn_day_bounds
-from bot.economy.engine import record_daily_action
+from bot.economy.engine import format_mooncoin_balance, record_daily_action
 from bot.services.accounts import card
 from bot.services.leveling import calculate_level_progress
 from bot.ui.v2_factory import ComponentV2Factory, V2Palette, user_avatar_url
@@ -196,7 +196,13 @@ class FunSocial(MoonCog):
             t(
                 lang,
                 "profile.section_economy",
-                wallet=wallet.wallet,
+                wallet=(
+                    format_mooncoin_balance(
+                        wallet.wallet, wallet.infinite_balance
+                    )
+                    if (wallet.infinite_balance or wallet.wallet < 0)
+                    else f"{wallet.wallet:,} MC"
+                ),
                 bank=wallet.bank,
                 econ_level=wallet.level,
                 streak=wallet.daily_streak,
@@ -231,6 +237,7 @@ class FunSocial(MoonCog):
                 messages=level_data.total_messages,
                 voice_minutes=level_data.voice_minutes,
                 wallet=wallet.wallet,
+                infinite_balance=wallet.infinite_balance,
                 bank=wallet.bank,
                 econ_level=wallet.level,
                 daily_streak=wallet.daily_streak,

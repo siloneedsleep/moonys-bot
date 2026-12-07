@@ -14,6 +14,7 @@ import bot.cogs
 from bot.cogs.verify_start import VerifyGateButton
 from bot.config import ALLOWED_GUILD_ID, Settings
 from bot.database.adapter import MongoRepository, Repository, open_repository
+from bot.database.models import LevelingConfig
 from bot.economy.engine import gain_chat_xp, process_say_trigger
 from bot.services.dashboard_sync import dashboard_sync
 from bot.services.ledger import Ledger
@@ -44,6 +45,11 @@ from bot.ui.views import (
 from bot.ui.vote_v2 import VoteEndButton, VoteOptionButton, VoteVotersButton
 from bot.utils.checks import Handled, command_guard
 from bot.utils.command_tree import MoonysTree, sync_global_commands
+from bot.utils.debt_guard import (
+    debt_notification_scope,
+    enforce_debt_command_lock,
+    send_debt_cleared_notice,
+)
 from bot.utils.discord_io import Problem, failure
 from bot.utils.gemini_pool import GeminiKeyPool
 from bot.utils.security_helpers import Locks
@@ -103,6 +109,8 @@ class Moonys(commands.Bot):
         self.gemini_pool = GeminiKeyPool(
             keys_file=settings.gemini_keys_file,
             env_api_key=settings.gemini_api_key,
+            default_primary_model=settings.voice_ai_model,
+            default_fallback_model=settings.voice_ai_fallback_model,
         )
         self._chat_rewards = commands.CooldownMapping.from_cooldown(1, 60, commands.BucketType.member)
         self.locks = Locks()
@@ -112,6 +120,35 @@ class Moonys(commands.Bot):
         if db is not None:
             self.db = db
         self.add_check(command_guard)
+        self.before_invoke(self._before_command_invoke)
+
+    async def _before_command_invoke(self, ctx: commands.Context[Any]) -> None:
+        await enforce_debt_command_lock(ctx)
+
+    async def invoke(self, ctx: commands.Context[Any]) -> None:
+        channel = (
+            ctx.channel
+            if isinstance(getattr(ctx, "channel", None), discord.abc.Messageable)
+            else None
+        )
+        with debt_notification_scope(channel):
+            await super().invoke(ctx)
+
+    async def _handle_debt_cleared(
+        self,
+        guild_id: int,
+        user_id: int,
+        _old_wallet: int,
+        new_wallet: int,
+        new_infinite: bool,
+    ) -> None:
+        await send_debt_cleared_notice(
+            self,
+            guild_id,
+            user_id,
+            new_wallet,
+            infinite=new_infinite,
+        )
 
     async def sync_commands(self) -> tuple[list[int], list[app_commands.AppCommand]]:
         return await sync_global_commands(self)
@@ -128,9 +165,24 @@ class Moonys(commands.Bot):
                 exc,
             )
 
+    async def _ensure_default_level_up_channel(self, guild_id: int) -> None:
+        default_cid = self.settings.level_up_channel_id
+
+        async def _enforce(tx: Any) -> None:
+            raw = await tx.read(LevelingConfig.bucket, guild_id, 0)
+            if raw is None or not raw.get("level_up_channel_id"):
+                cfg = await tx.get(LevelingConfig, guild_id)
+                cfg.level_up_channel_id = default_cid
+                await tx.put(cfg)
+
+        await self.db.mutate(guild_id, (0,), _enforce)
+
     async def setup_hook(self) -> None:
+        await self.gemini_pool.reload()
         if self._owns_repository:
             self.db = await open_repository(self.settings)
+        self.db.on_debt_cleared(self._handle_debt_cleared)
+        await self._ensure_default_level_up_channel(ALLOWED_GUILD_ID)
         self.ledger = Ledger(self.db)
         for module in pkgutil.iter_modules(bot.cogs.__path__, "bot.cogs."):
             if not module.ispkg:
@@ -165,6 +217,7 @@ class Moonys(commands.Bot):
         await self._try_sync_target_guild()
 
     async def on_ready(self) -> None:
+        await self._ensure_default_level_up_channel(ALLOWED_GUILD_ID)
         if not self._target_guild_synced:
             await self._try_sync_target_guild()
         owner_cog = self.get_cog("Owner")
@@ -238,7 +291,8 @@ class Moonys(commands.Bot):
                     known_commands=known,
                 )
 
-            await self.db.mutate(message.guild.id, (message.author.id,), passive_rewards)
+            with debt_notification_scope(message.channel):
+                await self.db.mutate(message.guild.id, (message.author.id,), passive_rewards)
             return
         config = await self.db.config(message.guild.id)
         if message.channel.id == config.trap:

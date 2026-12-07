@@ -119,12 +119,12 @@ class RewriteModal(discord.ui.Modal, title="Viết lại thông báo"):
                 return
             try:
                 draft = await generate_status(
-                    self.parent.bot.settings.gemini_api_key,
+                    None,
                     self.parent.bot.settings.gemini_status_model,
                     self.parent.notes,
                     str(self.instruction),
-                    pool=getattr(self.parent.bot, "gemini_pool", None),
-                    fallback_model=self.parent.bot.settings.gemini_model,
+                    pool=self.parent.bot.gemini_pool,
+                    fallback_model=self.parent.bot.settings.voice_ai_fallback_model,
                 )
             except GeminiError as exc:
                 await notice(interaction, t(self.parent.lang, exc.key))

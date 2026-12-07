@@ -43,6 +43,56 @@ AMOUNT_RE = re.compile(r"([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.([0-9]+))?([km]?)
 MENTION_RE = re.compile(r"^<@!?\d+>$")
 SAY_TRIGGER_RE = re.compile(r"\b(?:moonys|owo|uwu)\b", re.IGNORECASE)
 
+INFINITE_KEYWORDS: frozenset[str] = frozenset(
+    {"inf", "infinity", "vocuc", "vo cuc", "vô cực", "∞"}
+)
+SETBAL_ACTION_ALIASES: dict[str, Literal["set", "add", "remove"]] = {
+    "set": "set",
+    "dat": "set",
+    "đặt": "set",
+    "=": "set",
+    "add": "add",
+    "cong": "add",
+    "cộng": "add",
+    "+": "add",
+    "remove": "remove",
+    "tru": "remove",
+    "trừ": "remove",
+    "sub": "remove",
+    "-": "remove",
+}
+
+
+def is_infinite_keyword(raw: object) -> bool:
+    cleaned = " ".join(str(raw or "").strip().lower().split())
+    return cleaned in INFINITE_KEYWORDS
+
+
+def format_mooncoin_balance(wallet: int, infinite: bool = False) -> str:
+    if infinite:
+        return "∞ MoonCoin (Vô Cực)"
+    val = int(wallet)
+    if val < 0:
+        return f"{val:,} MoonCoin 🔴 (Đang nợ)"
+    return f"{val:,} MoonCoin"
+
+
+def ensure_not_in_debt(user: UserEconomy) -> None:
+    if not user.infinite_balance and user.wallet < 0:
+        raise Problem.from_key(
+            "economy.err.in_debt",
+            debt=format_mooncoin_balance(user.wallet, False),
+        )
+
+
+def ensure_receiver_not_in_debt(receiver: UserEconomy) -> None:
+    if not receiver.infinite_balance and receiver.wallet < 0:
+        raise Problem.from_key(
+            "economy.err.receiver_in_debt",
+            user_id=receiver.id,
+            debt=format_mooncoin_balance(receiver.wallet, False),
+        )
+
 DEFAULT_KNOWN_COMMANDS: frozenset[str] = frozenset(
     {
         "bal",
@@ -61,6 +111,10 @@ DEFAULT_KNOWN_COMMANDS: frozenset[str] = frozenset(
         "work",
         "w",
         "lamviec",
+        "redeem",
+        "giftcode",
+        "nhapcode",
+        "code",
         "hunt",
         "hu",
         "san",
@@ -234,13 +288,16 @@ class HuntOutcome:
 
 
 def set_wallet_cash(user: UserEconomy, amount: int) -> int:
-    clamped = max(0, int(amount))
-    user.wallet = user.balance = clamped
-    return clamped
+    val = int(amount)
+    user.wallet = user.balance = val
+    return val
 
 
 def add_wallet_cash(user: UserEconomy, delta: int) -> int:
-    return set_wallet_cash(user, user.wallet + int(delta))
+    step = int(delta)
+    if user.infinite_balance and step < 0:
+        return user.wallet
+    return set_wallet_cash(user, user.wallet + step)
 
 
 def sync_zoo_wallet(user: UserEconomy, zoo: UserZooData) -> None:
@@ -305,7 +362,9 @@ def parse_wager_amount(
     return amount
 
 
-def checked_amount(raw: str | int, available: int, *, zero: bool = False) -> int:
+def checked_amount(
+    raw: str | int, available: int | None, *, zero: bool = False
+) -> int:
     try:
         amount = parse_amount(raw, available)
     except ValueError as exc:
@@ -313,6 +372,52 @@ def checked_amount(raw: str | int, available: int, *, zero: bool = False) -> int
     if amount <= 0 and not (zero and amount == 0):
         raise Problem.from_key("owo.amount")
     return amount
+
+
+def parse_setbal_inputs(
+    first: str | int,
+    second: str | int | None = "set",
+    *,
+    max_amount: int = 100_000_000_000,
+) -> tuple[Literal["set", "add", "remove"], bool, int]:
+    a = " ".join(str(first).strip().split())
+    b = " ".join(str(second).strip().split()) if second is not None else "set"
+    combined = f"{a} {b}".strip().lower()
+    if combined in INFINITE_KEYWORDS:
+        raw_action = "set"
+        raw_amount = combined
+    elif a.lower() in SETBAL_ACTION_ALIASES and (
+        not b or b.lower() not in SETBAL_ACTION_ALIASES
+    ):
+        raw_action = a.lower()
+        raw_amount = b
+    else:
+        raw_amount = a
+        raw_action = b.lower() if b else "set"
+
+    norm_action = SETBAL_ACTION_ALIASES.get(raw_action)
+    if norm_action is None:
+        raise Problem.from_key("economy.err.setbal_action")
+
+    if is_infinite_keyword(raw_amount):
+        return norm_action, True, 0
+
+    amt_token = raw_amount.strip()
+    if not amt_token:
+        raise Problem.from_key("owo.amount")
+    sign = -1 if amt_token.startswith("-") else 1
+    unsigned = amt_token[1:].strip() if amt_token[:1] in "+-" else amt_token
+    if not unsigned or unsigned.lower() in {"all", "max", "half"}:
+        raise Problem.from_key("owo.amount")
+    try:
+        unbounded = parse_amount(unsigned, None)
+    except ValueError as exc:
+        raise Problem.from_key("owo.amount") from exc
+    if unbounded > max_amount:
+        raise Problem.from_key(
+            "economy.err.admin_amount_range", max_amount=max_amount
+        )
+    return norm_action, False, sign * unbounded
 
 
 def is_amount_token(token: str) -> bool:
@@ -820,42 +925,64 @@ def validate_and_apply_give(
     *,
     sender_exempt: bool,
     receiver_exempt: bool | None = None,
+    owner_unlimited: bool = False,
     now: float,
 ) -> int:
     if sender.id == receiver.id:
         raise Problem.from_key("economy.err.choose_other")
-    amount = checked_amount(raw_amount, sender.wallet)
+    if is_infinite_keyword(raw_amount):
+        raise Problem.from_key("economy.err.give_no_inf")
+    ensure_not_in_debt(sender)
+    ensure_receiver_not_in_debt(receiver)
+
+    if sender.infinite_balance:
+        token_norm = str(raw_amount).strip().lower()
+        if token_norm in {"all", "max", "half"}:
+            raise Problem.from_key("economy.err.give_inf_specify_amount")
+        max_cap = None if owner_unlimited else 1_000_000_000
+        amount = checked_amount(raw_amount, max_cap)
+    else:
+        max_cap = (
+            sender.wallet
+            if owner_unlimited
+            else min(sender.wallet, 1_000_000_000)
+        )
+        amount = checked_amount(raw_amount, max_cap)
+
     today_vn, next_midnight = vn_day_bounds(now)
     refresh_give_quota(sender, today_vn)
     refresh_give_quota(receiver, today_vn)
     if receiver_exempt is None:
         receiver_exempt = sender_exempt
 
-    if not sender_exempt:
-        sender_limit = daily_give_limit(sender.level)
-        remaining_send = max(0, sender_limit - sender.give_sent_today)
-        if amount > remaining_send:
-            raise Problem.from_key(
-                "owo.quota", remaining=remaining_send, reset=next_midnight
-            )
+    if not owner_unlimited:
+        if not sender_exempt:
+            sender_limit = daily_give_limit(sender.level)
+            remaining_send = max(0, sender_limit - sender.give_sent_today)
+            if amount > remaining_send:
+                raise Problem.from_key(
+                    "owo.quota", remaining=remaining_send, reset=next_midnight
+                )
 
-    if not receiver_exempt:
-        receiver_limit = daily_give_limit(receiver.level)
-        remaining_recv = max(0, receiver_limit - receiver.give_recv_today)
-        if amount > remaining_recv:
-            raise Problem.from_key(
-                "owo.quota", remaining=remaining_recv, reset=next_midnight
-            )
+        if not receiver_exempt:
+            receiver_limit = daily_give_limit(receiver.level)
+            remaining_recv = max(0, receiver_limit - receiver.give_recv_today)
+            if amount > remaining_recv:
+                raise Problem.from_key(
+                    "owo.quota", remaining=remaining_recv, reset=next_midnight
+                )
 
-    if not sender_exempt:
-        sender.give_sent_today += amount
-        sender.daily_given_amount = sender.give_sent_today
-    if not receiver_exempt:
-        receiver.give_recv_today += amount
-        receiver.daily_received_amount = receiver.give_recv_today
+        if not sender_exempt:
+            sender.give_sent_today += amount
+            sender.daily_given_amount = sender.give_sent_today
+        if not receiver_exempt:
+            receiver.give_recv_today += amount
+            receiver.daily_received_amount = receiver.give_recv_today
 
-    add_wallet_cash(sender, -amount)
-    add_wallet_cash(receiver, amount)
+    if not sender.infinite_balance:
+        add_wallet_cash(sender, -amount)
+    if not receiver.infinite_balance:
+        add_wallet_cash(receiver, amount)
     return amount
 
 
@@ -868,6 +995,7 @@ async def transfer_give(
     *,
     sender_exempt: bool,
     receiver_exempt: bool | None = None,
+    owner_unlimited: bool = False,
     receiver_is_bot: bool = False,
     now: float,
 ) -> int:
@@ -884,26 +1012,29 @@ async def transfer_give(
         raw_amount,
         sender_exempt=sender_exempt,
         receiver_exempt=receiver_exempt,
+        owner_unlimited=owner_unlimited,
         now=now,
     )
-    await tx.log_economy_ledger(
-        guild_id,
-        sender_id,
-        delta=-amount,
-        account="wallet",
-        reason=f"give:{receiver_id}",
-        balance_after=sender.wallet,
-        ts=now,
-    )
-    await tx.log_economy_ledger(
-        guild_id,
-        receiver_id,
-        delta=amount,
-        account="wallet",
-        reason=f"recv:{sender_id}",
-        balance_after=receiver.wallet,
-        ts=now,
-    )
+    if not sender.infinite_balance:
+        await tx.log_economy_ledger(
+            guild_id,
+            sender_id,
+            delta=-amount,
+            account="wallet",
+            reason=f"give:{receiver_id}",
+            balance_after=sender.wallet,
+            ts=now,
+        )
+    if not receiver.infinite_balance:
+        await tx.log_economy_ledger(
+            guild_id,
+            receiver_id,
+            delta=amount,
+            account="wallet",
+            reason=f"recv:{sender_id}",
+            balance_after=receiver.wallet,
+            ts=now,
+        )
     await tx.put(sender)
     await tx.put(receiver)
     return amount
@@ -918,21 +1049,29 @@ async def move_personal_bank(
     *,
     now: float,
 ) -> tuple[int, UserEconomy]:
+    if is_infinite_keyword(raw_amount):
+        raise Problem.from_key("owo.amount")
     user = await tx.get(UserEconomy, guild_id, user_id)
-    available = user.wallet if action == "deposit" else user.bank
-    moved = checked_amount(raw_amount, available)
     if action == "deposit":
-        add_wallet_cash(user, -moved)
+        ensure_not_in_debt(user)
+        if user.infinite_balance:
+            if str(raw_amount).strip().lower() in {"all", "max", "half"}:
+                raise Problem.from_key("economy.err.give_inf_specify_amount")
+            moved = checked_amount(raw_amount, 1_000_000_000)
+        else:
+            moved = checked_amount(raw_amount, user.wallet)
+        if not user.infinite_balance:
+            add_wallet_cash(user, -moved)
+            await tx.log_economy_ledger(
+                guild_id,
+                user_id,
+                delta=-moved,
+                account="wallet",
+                reason="bank_deposit",
+                balance_after=user.wallet,
+                ts=now,
+            )
         user.bank += moved
-        await tx.log_economy_ledger(
-            guild_id,
-            user_id,
-            delta=-moved,
-            account="wallet",
-            reason="bank_deposit",
-            balance_after=user.wallet,
-            ts=now,
-        )
         await tx.log_economy_ledger(
             guild_id,
             user_id,
@@ -943,8 +1082,19 @@ async def move_personal_bank(
             ts=now,
         )
     else:
+        moved = checked_amount(raw_amount, user.bank)
         user.bank -= moved
-        add_wallet_cash(user, moved)
+        if not user.infinite_balance:
+            add_wallet_cash(user, moved)
+            await tx.log_economy_ledger(
+                guild_id,
+                user_id,
+                delta=moved,
+                account="wallet",
+                reason="bank_withdraw",
+                balance_after=user.wallet,
+                ts=now,
+            )
         await tx.log_economy_ledger(
             guild_id,
             user_id,
@@ -952,15 +1102,6 @@ async def move_personal_bank(
             account="bank",
             reason="bank_withdraw",
             balance_after=user.bank,
-            ts=now,
-        )
-        await tx.log_economy_ledger(
-            guild_id,
-            user_id,
-            delta=moved,
-            account="wallet",
-            reason="bank_withdraw",
-            balance_after=user.wallet,
             ts=now,
         )
     await tx.put(user)
@@ -985,7 +1126,8 @@ async def manual_hunt(
     if int(now) < ready:
         raise Problem.from_key("owo.wait", ready=ready)
 
-    if user.wallet < ECON.MANUAL_HUNT_COST:
+    in_debt = not user.infinite_balance and user.wallet < 0
+    if not in_debt and not user.infinite_balance and user.wallet < ECON.MANUAL_HUNT_COST:
         raise Problem.from_key(
             "economy.err.insufficient",
             amount=ECON.MANUAL_HUNT_COST,
@@ -993,16 +1135,18 @@ async def manual_hunt(
         )
 
     user.timers["hunt"] = int(now)
-    add_wallet_cash(user, -ECON.MANUAL_HUNT_COST)
-    await tx.log_economy_ledger(
-        guild_id,
-        user_id,
-        delta=-ECON.MANUAL_HUNT_COST,
-        account="wallet",
-        reason="hunt_cost",
-        balance_after=user.wallet,
-        ts=now,
-    )
+    cost_paid = 0 if (user.infinite_balance or in_debt) else ECON.MANUAL_HUNT_COST
+    if cost_paid > 0:
+        add_wallet_cash(user, -cost_paid)
+        await tx.log_economy_ledger(
+            guild_id,
+            user_id,
+            delta=-cost_paid,
+            account="wallet",
+            reason="hunt_cost",
+            balance_after=user.wallet,
+            ts=now,
+        )
 
     charm_active = user.inventory.get("charm", 0) > 0 or user.inventory.get("luck_charm", 0) > 0
     caught = catch_animals(
@@ -1038,7 +1182,7 @@ async def manual_hunt(
     await tx.put(user)
     return HuntOutcome(
         caught=caught,
-        cost_paid=ECON.MANUAL_HUNT_COST,
+        cost_paid=cost_paid,
         lootbox_dropped=lootbox_dropped,
         charm_used=charm_active,
         checklist_bonus_coins=checklist_bonus,
@@ -1263,13 +1407,16 @@ async def start_or_claim_huntbot(
     cost_per = huntbot_cost_per_animal(state.cost)
     max_animals = huntbot_max_animals(state.efficiency, state.duration)
     max_cost = max_animals * cost_per
-    if user.wallet < cost_per:
+    ensure_not_in_debt(user)
+    if not user.infinite_balance and user.wallet < cost_per:
         raise Problem.from_key(
             "economy.err.insufficient", amount=cost_per, balance=user.wallet
         )
 
     token = str(budget_raw).strip().lower()
-    spend_cap = min(user.wallet, max_cost)
+    if is_infinite_keyword(token):
+        raise Problem.from_key("owo.amount")
+    spend_cap = max_cost if user.infinite_balance else min(user.wallet, max_cost)
     coins_requested = checked_amount(token, spend_cap)
     animals = min(max_animals, coins_requested // cost_per)
     if animals < 1:
@@ -1281,16 +1428,17 @@ async def start_or_claim_huntbot(
     max_secs = round(huntbot_max_hours(state.duration) * 3600)
     duration_secs = min(max_secs, max(60, round((animals / rate) * 3600)))
 
-    add_wallet_cash(user, -actual_cost)
-    await tx.log_economy_ledger(
-        guild_id,
-        user_id,
-        delta=-actual_cost,
-        account="wallet",
-        reason="huntbot_prepay",
-        balance_after=user.wallet,
-        ts=now,
-    )
+    if not user.infinite_balance:
+        add_wallet_cash(user, -actual_cost)
+        await tx.log_economy_ledger(
+            guild_id,
+            user_id,
+            delta=-actual_cost,
+            account="wallet",
+            reason="huntbot_prepay",
+            balance_after=user.wallet,
+            ts=now,
+        )
     state.run_started_at = int(now)
     state.run_ends_at = int(now) + duration_secs
     state.run_animals = animals

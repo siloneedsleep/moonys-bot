@@ -51,8 +51,8 @@ class BetParsingTests(unittest.TestCase):
 class ModelTests(unittest.TestCase):
     def test_no_negative(self):
         u = UserEconomy(1, 1, balance=-5, wallet=-5, bank=-1, xp=-1, level=0, work_xp=-1, work_level=0, daily_streak=-1, luck_points=-1, streak=-1)
-        self.assertGreaterEqual(u.balance, 0)
-        self.assertGreaterEqual(u.wallet, 0)
+        self.assertEqual(u.balance, -5)
+        self.assertEqual(u.wallet, -5)
         self.assertGreaterEqual(u.bank, 0)
         self.assertGreaterEqual(u.xp, 0)
         self.assertGreaterEqual(u.level, 1)

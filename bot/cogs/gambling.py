@@ -14,7 +14,13 @@ from pymongo.errors import AutoReconnect
 from bot.database.adapter import Transaction
 from bot.database.models import DailyQuestProgress, LotteryPool, UserEconomy
 from bot.economy.config import ECON
-from bot.economy.engine import add_wallet_cash, parse_wager_amount, record_daily_action
+from bot.economy.engine import (
+    add_wallet_cash,
+    ensure_not_in_debt,
+    is_infinite_keyword,
+    parse_wager_amount,
+    record_daily_action,
+)
 from bot.services.games import (
     SYMBOLS,
     WEIGHTS,
@@ -544,11 +550,19 @@ class Gambling(MoonCog):
         async def buy(tx: Transaction) -> tuple[int, str, str | None]:
             pool = await tx.get(LotteryPool, guild)
             user = await tx.get(UserEconomy, guild, uid)
+            ensure_not_in_debt(user)
+            if is_infinite_keyword(bet):
+                raise Problem.from_key("owo.bet")
             try:
                 remaining = ECON.LOTTERY_MAX_ENTRY - pool.entries.get(str(uid), 0)
+                effective_wallet = (
+                    remaining
+                    if user.infinite_balance
+                    else min(user.wallet, remaining)
+                )
                 amt = parse_wager_amount(
                     bet,
-                    min(user.wallet, remaining),
+                    effective_wallet,
                     min_entry=ECON.MIN_ARCADE_ENTRY,
                     max_entry=ECON.LOTTERY_MAX_ENTRY,
                 )
@@ -564,16 +578,17 @@ class Gambling(MoonCog):
             pool.drawn = False
             pool.entries[str(uid)] = weight
             pool.total_pool = sum(pool.entries.values())
-            add_wallet_cash(user, -amt)
-            await tx.log_economy_ledger(
-                guild,
-                uid,
-                delta=-amt,
-                account="wallet",
-                reason="lottery_entry",
-                balance_after=user.wallet,
-                ts=now,
-            )
+            if not user.infinite_balance:
+                add_wallet_cash(user, -amt)
+                await tx.log_economy_ledger(
+                    guild,
+                    uid,
+                    delta=-amt,
+                    account="wallet",
+                    reason="lottery_entry",
+                    balance_after=user.wallet,
+                    ts=now,
+                )
             progress = await tx.get(DailyQuestProgress, guild, uid)
             await record_daily_action(
                 tx, user, progress, "game", now=now, rng=self.bot.ledger.random

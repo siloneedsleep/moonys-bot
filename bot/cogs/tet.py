@@ -24,7 +24,7 @@ from bot.database.models import (
     UserTetData,
 )
 from bot.economy.config import vn_date_str, vn_day_bounds
-from bot.economy.engine import add_wallet_cash
+from bot.economy.engine import add_wallet_cash, ensure_not_in_debt
 from bot.services.gemini_service import GeminiError
 from bot.services.ledger import MAX_AMOUNT
 from bot.ui.tet_v2 import (
@@ -295,23 +295,25 @@ class Tet(MoonCog):
             async with self._user_locks.for_key((guild_id, user_id)):
                 async def _deduct(tx: Transaction) -> int:
                     wallet = await tx.get(UserEconomy, guild_id, user_id)
-                    if wallet.wallet < stake:
-                        raise Problem.from_key(
-                            "economy.err.insufficient",
-                            amount=stake,
-                            balance=wallet.wallet,
+                    ensure_not_in_debt(wallet)
+                    if not wallet.infinite_balance:
+                        if wallet.wallet < stake:
+                            raise Problem.from_key(
+                                "economy.err.insufficient",
+                                amount=stake,
+                                balance=wallet.wallet,
+                            )
+                        add_wallet_cash(wallet, -stake)
+                        await tx.log_economy_ledger(
+                            guild_id,
+                            user_id,
+                            delta=-stake,
+                            account="wallet",
+                            reason=f"baucua_bet:{door}",
+                            balance_after=wallet.wallet,
+                            ts=now,
                         )
-                    add_wallet_cash(wallet, -stake)
-                    await tx.log_economy_ledger(
-                        guild_id,
-                        user_id,
-                        delta=-stake,
-                        account="wallet",
-                        reason=f"baucua_bet:{door}",
-                        balance_after=wallet.wallet,
-                        ts=now,
-                    )
-                    await tx.put(wallet)
+                        await tx.put(wallet)
                     return wallet.wallet
 
                 new_balance = await self.bot.db.mutate(
@@ -629,23 +631,25 @@ class Tet(MoonCog):
         async with self._user_locks.for_key((guild.id, ctx.author.id)):
             async def _create_tx(tx: Transaction) -> LixiEnvelope:
                 wallet = await tx.get(UserEconomy, guild.id, ctx.author.id)
-                if wallet.wallet < total_amount:
-                    raise Problem.from_key(
-                        "economy.err.insufficient",
-                        amount=total_amount,
-                        balance=wallet.wallet,
+                ensure_not_in_debt(wallet)
+                if not wallet.infinite_balance:
+                    if wallet.wallet < total_amount:
+                        raise Problem.from_key(
+                            "economy.err.insufficient",
+                            amount=total_amount,
+                            balance=wallet.wallet,
+                        )
+                    add_wallet_cash(wallet, -total_amount)
+                    await tx.log_economy_ledger(
+                        guild.id,
+                        ctx.author.id,
+                        delta=-total_amount,
+                        account="wallet",
+                        reason=f"lixi_send:{envelope_id}",
+                        balance_after=wallet.wallet,
+                        ts=now,
                     )
-                add_wallet_cash(wallet, -total_amount)
-                await tx.log_economy_ledger(
-                    guild.id,
-                    ctx.author.id,
-                    delta=-total_amount,
-                    account="wallet",
-                    reason=f"lixi_send:{envelope_id}",
-                    balance_after=wallet.wallet,
-                    ts=now,
-                )
-                await tx.put(wallet)
+                    await tx.put(wallet)
 
                 u_tet = await tx.get(UserTetData, guild.id, ctx.author.id)
                 u_tet.lixi_sent_total += total_amount
@@ -928,7 +932,7 @@ class Tet(MoonCog):
         user_name: str,
         lang: str,
     ) -> tuple[str, str, str, bool]:
-        if self.bot.gemini_pool.total_keys > 0:
+        if self.bot.gemini_pool.has_available_keys:
             lang_instruction = (
                 "Viết bằng tiếng Việt trang nhã, ấm áp, mang đậm không khí Tết Nguyên Đán Xuân Đinh Mùi 2027."
                 if lang == "vi"
@@ -958,9 +962,8 @@ class Tet(MoonCog):
             try:
                 payload = await self.bot.gemini_pool.execute(
                     _call,
-                    model=self.bot.settings.gemini_model,
+                    primary_model=self.bot.settings.gemini_model,
                     fallback_model=self.bot.settings.voice_ai_fallback_model,
-                    max_retries=2,
                 )
                 candidates = payload.get("candidates") or []
                 parts = (

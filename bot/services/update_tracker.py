@@ -3,13 +3,17 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 import discord
 
 from bot.database.models import UpdateProgressRecord
-from bot.services.gemini_service import clamp
+from bot.services.gemini_service import GeminiError, clamp
 from bot.utils.discord_io import Problem
 from bot.utils.time_parser import parse_duration
+
+if TYPE_CHECKING:
+    from bot.utils.gemini_pool import GeminiKeyClient, GeminiKeyPool
 
 MAX_UPDATE_SECONDS = 7 * 86400
 _DURATION = re.compile(r"(?:\d+\s*[smhd]\s*)+", re.IGNORECASE)
@@ -80,6 +84,59 @@ def build_manual_release(version: str, notes: str, impact: str = "") -> ReleaseD
     if impact.strip():
         parts.append(f"**📌 Ảnh hưởng & Ghi chú**\n{impact.strip()}")
     return ReleaseDraft(title, clamp("\n\n".join(parts), 2600), [], [], [], "")
+
+
+async def generate_release_changelog(
+    pool: GeminiKeyPool,
+    *,
+    raw_changes: str,
+    version_title: str = "",
+    notes: str = "",
+    primary_model: str | None = None,
+    fallback_model: str | None = None,
+) -> ReleaseDraft:
+    if pool.total_keys == 0 and not pool.has_available_keys:
+        raise GeminiError("ask.missing")
+    prompt = (
+        "Bạn là biên tập viên bản phát hành Moonys BOT. Dựa hoàn toàn trên dữ kiện bên dưới "
+        "(không tự bịa tính năng hay số liệu), hãy biên tập thông báo cập nhật tiếng Việt súc tích "
+        "và trả về ĐÚNG một JSON object duy nhất gồm các khóa: "
+        "release_name, tagline, new_features (mảng chuỗi), improvements (mảng chuỗi), "
+        "bug_fixes (mảng chuỗi), footer_note.\n"
+        f"Tiêu đề/phiên bản gợi ý: {version_title[:180] or '(tự đặt tiêu đề ngắn gọn có emoji 🌙)'}\n"
+        f"Danh sách thay đổi:\n{raw_changes[:3500]}\n"
+        f"Ghi chú & ảnh hưởng:\n{notes[:1000]}"
+    )
+    contents = [{"role": "user", "parts": [{"text": prompt}]}]
+    gen_cfg: dict[str, Any] = {
+        "responseMimeType": "application/json",
+        "maxOutputTokens": 4096,
+    }
+
+    async def _invoke(client: GeminiKeyClient, active_model: str) -> str:
+        data = await client.generate_content(
+            active_model,
+            contents=contents,
+            generation_config=gen_cfg,
+            timeout=25.0,
+        )
+        candidates = data.get("candidates") or []
+        if not candidates:
+            if data.get("promptFeedback", {}).get("blockReason"):
+                raise GeminiError("ask.blocked")
+            raise GeminiError("ask.empty_response")
+        parts = candidates[0].get("content", {}).get("parts", [])
+        raw = "".join(str(p.get("text", "")) for p in parts if not p.get("thought"))
+        if not raw.strip():
+            raise GeminiError("ask.empty_response")
+        return raw
+
+    raw_json = await pool.execute(
+        _invoke,
+        primary_model=primary_model,
+        fallback_model=fallback_model,
+    )
+    return parse_release_draft(raw_json, version_title)
 
 
 def progress_percent(record: UpdateProgressRecord, now: float) -> int:

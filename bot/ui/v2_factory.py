@@ -467,6 +467,7 @@ class ComponentV2Factory:
         private: bool = False,
         allowed_mentions: discord.AllowedMentions | None = None,
         files: list[discord.File] | None = None,
+        delete_after: float | None = None,
         action: str = "Gửi thẻ giao diện",
     ) -> discord.Message | None:
         kwargs: dict[str, Any] = {"view": view}
@@ -486,8 +487,12 @@ class ComponentV2Factory:
         elif isinstance(target, commands.Context):
             if private:
                 kwargs["ephemeral"] = True
+            elif delete_after is not None:
+                kwargs["delete_after"] = delete_after
             sent = await api(action, target.send(**kwargs))
         else:
+            if delete_after is not None:
+                kwargs["delete_after"] = delete_after
             sent = await api(action, target.send(**kwargs))
 
         if isinstance(view, BaseV2LayoutView) and isinstance(sent, discord.Message):

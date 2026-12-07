@@ -1,7 +1,23 @@
+import hashlib
+import re
 from dataclasses import dataclass, field, fields
 from typing import Any, ClassVar, Literal
 
+from bot.config import DEFAULT_LEVEL_UP_CHANNEL_ID
 from bot.utils.i18n import DEFAULT_LANGUAGE, normalize_lang
+
+REDEEM_CODE_RE = re.compile(r"^[A-Z0-9_-]{3,32}$")
+
+
+def normalize_redeem_code(raw: str) -> str:
+    return str(raw or "").strip().upper()
+
+
+def redeem_code_key(code: str) -> int:
+    normalized = normalize_redeem_code(code)
+    digest = hashlib.sha256(normalized.encode("utf-8")).digest()
+    val = int.from_bytes(digest[:8], "big") & 0x7FFF_FFFF_FFFF_FFFF
+    return val or 1
 
 
 @dataclass(slots=True)
@@ -293,7 +309,7 @@ class LevelingConfig(Record):
     voice_enabled: bool = True
     booster_xp_multiplier: float = 1.5
     level_up_template: str = "🎉 Chúc mừng {user} đã thăng lên **Level {level}**!"
-    level_up_channel_id: int | None = None
+    level_up_channel_id: int | None = DEFAULT_LEVEL_UP_CHANNEL_ID
     announce_level_up: bool = True
     ignored_channel_ids: list[int] = field(default_factory=list)
     ignored_role_ids: list[int] = field(default_factory=list)
@@ -304,6 +320,9 @@ class LevelingConfig(Record):
     def __post_init__(self) -> None:
         self.role_rewards = {int(level): int(role) for level, role in self.role_rewards.items()}
         self.xp_multiplier_roles = {int(role): float(multiplier) for role, multiplier in self.xp_multiplier_roles.items()}
+        if self.level_up_channel_id is not None:
+            parsed = int(self.level_up_channel_id)
+            self.level_up_channel_id = parsed if parsed > 0 else DEFAULT_LEVEL_UP_CHANNEL_ID
 
 
 @dataclass(slots=True)
@@ -781,11 +800,15 @@ class BotSettings(Record):
         self.bot_admin_ids = list(dict.fromkeys(int(x) for x in (self.bot_admin_ids or [])))
 
 
+INFINITE_RANK_SCORE = 1 << 60
+
+
 @dataclass(slots=True)
 class UserEconomy(Record):
     bucket: ClassVar[str] = "wallet"
     balance: int = 0
     wallet: int = 0
+    infinite_balance: bool = False
     bank: int = 0
     essence: int = 0
     lootboxes: int = 0
@@ -831,9 +854,15 @@ class UserEconomy(Record):
     color_role: int = 0
 
     def __post_init__(self) -> None:
+        self.infinite_balance = bool(self.infinite_balance)
+        for signed_field in ("balance", "wallet"):
+            sv = getattr(self, signed_field)
+            try:
+                sv_int = int(sv)
+            except (TypeError, ValueError):
+                sv_int = 0
+            setattr(self, signed_field, sv_int)
         for f in (
-            "balance",
-            "wallet",
             "bank",
             "essence",
             "lootboxes",
@@ -894,9 +923,9 @@ class UserEconomy(Record):
         ):
             setattr(self, sf, str(getattr(self, sf) or ""))
 
-        if self.wallet == 0 and self.balance:
+        if self.wallet == 0 and self.balance != 0:
             self.wallet = self.balance
-        elif self.balance == 0 and self.wallet:
+        elif self.balance == 0 and self.wallet != 0:
             self.balance = self.wallet
 
         if self.daily_streak == 0 and self.streak:
@@ -940,7 +969,7 @@ class UserEconomy(Record):
 
     @property
     def rank(self) -> int:
-        return self.wallet
+        return INFINITE_RANK_SCORE if self.infinite_balance else self.wallet
 
 
 _USER_ECONOMY_FIELDS = frozenset(f.name for f in fields(UserEconomy))
@@ -1359,7 +1388,7 @@ class EconomyLedger(Record):
         self.delta = int(self.delta or 0)
         self.account = "bank" if str(self.account) == "bank" else "wallet"
         self.reason = str(self.reason or "")[:120]
-        self.balance_after = max(0, int(self.balance_after or 0))
+        self.balance_after = int(self.balance_after or 0)
         self.ts = max(0, int(self.ts or 0))
 
     @property
@@ -2076,6 +2105,66 @@ class LixiEnvelope(Record):
         return max(1, int(self.expires_at))
 
 
+@dataclass(slots=True)
+class RedeemCode(Record):
+    bucket: ClassVar[str] = "redeem_code"
+    code: str = ""
+    mooncoin: int = 0
+    xp: int = 0
+    snowflakes: int = 0
+    max_uses: int = 1
+    used_count: int = 0
+    claimed_by: list[int] = field(default_factory=list)
+    expires_at: float | None = None
+    note: str | None = None
+    created_by: int = 0
+    created_at: float = 0.0
+    active: bool = True
+
+    def __post_init__(self) -> None:
+        self.guild_id = int(self.guild_id)
+        self.code = normalize_redeem_code(self.code)
+        if self.code:
+            self.id = redeem_code_key(self.code)
+        else:
+            self.id = int(self.id or 0)
+        self.mooncoin = max(0, int(self.mooncoin or 0))
+        self.xp = max(0, int(self.xp or 0))
+        self.snowflakes = max(0, int(self.snowflakes or 0))
+        self.max_uses = max(1, int(self.max_uses or 1))
+        self.used_count = max(0, int(self.used_count or 0))
+        seen: set[int] = set()
+        cleaned_claimers: list[int] = []
+        for raw_uid in self.claimed_by or ():
+            try:
+                uid = int(raw_uid)
+            except (TypeError, ValueError):
+                continue
+            if uid > 0 and uid not in seen:
+                seen.add(uid)
+                cleaned_claimers.append(uid)
+        self.claimed_by = cleaned_claimers
+        if self.expires_at is not None:
+            try:
+                parsed_exp = float(self.expires_at)
+                self.expires_at = parsed_exp if parsed_exp > 0 else None
+            except (TypeError, ValueError):
+                self.expires_at = None
+        raw_note = str(self.note or "").strip()[:200]
+        self.note = raw_note or None
+        self.created_by = int(self.created_by or 0)
+        try:
+            self.created_at = max(0.0, float(self.created_at or 0.0))
+        except (TypeError, ValueError):
+            self.created_at = 0.0
+        self.active = bool(self.active)
+
+    @property
+    def rank(self) -> int:
+        return max(1, int(self.created_at)) if self.active else 0
+
+
 _TET_CONFIG_FIELDS = frozenset(f.name for f in fields(TetConfig))
 _USER_TET_FIELDS = frozenset(f.name for f in fields(UserTetData))
 _LIXI_ENVELOPE_FIELDS = frozenset(f.name for f in fields(LixiEnvelope))
+_REDEEM_CODE_FIELDS = frozenset(f.name for f in fields(RedeemCode))

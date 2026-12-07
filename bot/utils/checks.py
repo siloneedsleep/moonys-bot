@@ -81,6 +81,14 @@ async def is_owner_equivalent(
     return await _is_bot_owner_only(bot, user)
 
 
+async def is_give_unlimited_owner(
+    bot: Moonys,
+    guild: discord.Guild | None,
+    user_id: int,
+) -> bool:
+    return await is_owner_equivalent(bot, guild, int(user_id))
+
+
 async def check_bot_admin(
     bot: Moonys,
     user: discord.abc.User,
@@ -381,6 +389,9 @@ async def command_guard(ctx: commands.Context) -> bool:
     if ctx.guild is None:
         raise commands.NoPrivateMessage()
     await check_bot_commands_lock(ctx)
+    from bot.utils.debt_guard import enforce_debt_command_lock
+
+    await enforce_debt_command_lock(ctx)
     category = ctx.command.extras.get("category") if ctx.command else None
     if not category:
         return True

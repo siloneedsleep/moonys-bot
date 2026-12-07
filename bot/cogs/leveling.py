@@ -11,7 +11,7 @@ from typing import Any, Literal
 import discord
 from discord.ext import commands, tasks
 
-from bot.config import ALLOWED_GUILD_ID
+from bot.config import ALLOWED_GUILD_ID, DEFAULT_LEVEL_UP_CHANNEL_ID
 from bot.database.adapter import get_user_tet_buff
 from bot.database.models import LevelingConfig, UserLevelData
 from bot.services.leveling import (
@@ -49,15 +49,65 @@ class Leveling(MoonCog):
     async def cog_unload(self) -> None:
         self.voice_tick.cancel()
 
-    async def award(self, member: discord.Member, config: LevelingConfig, amount: int,
-                    *, voice: bool = False, now: float | None = None,
-                    announce_channel: discord.TextChannel | discord.Thread | None = None) -> tuple[int, int] | None:
-        async with self._award_locks.for_key((member.guild.id, member.id)):
-            return await self._award_locked(member, config, amount, voice=voice, now=now, announce_channel=announce_channel)
+    def _default_level_up_channel_id(self) -> int:
+        settings = getattr(self.bot, "settings", None)
+        configured = getattr(settings, "level_up_channel_id", None)
+        return (
+            int(configured)
+            if isinstance(configured, int) and configured > 0
+            else DEFAULT_LEVEL_UP_CHANNEL_ID
+        )
 
-    async def _award_locked(self, member: discord.Member, config: LevelingConfig, amount: int,
-                            *, voice: bool = False, now: float | None = None,
-                            announce_channel: discord.TextChannel | discord.Thread | None = None) -> tuple[int, int] | None:
+    async def _resolve_level_up_channel(
+        self, guild: discord.Guild, config: LevelingConfig
+    ) -> discord.TextChannel | discord.Thread | None:
+        target_id = config.level_up_channel_id or self._default_level_up_channel_id()
+        channel: Any = guild.get_channel(target_id)
+        if channel is None:
+            fetch_channel = getattr(guild, "fetch_channel", None)
+            if callable(fetch_channel):
+                try:
+                    channel = await fetch_channel(target_id)
+                except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                    return None
+        if not isinstance(channel, (discord.TextChannel, discord.Thread)):
+            return None
+        me = getattr(guild, "me", None)
+        if me is not None and hasattr(channel, "permissions_for"):
+            perms = channel.permissions_for(me)
+            if isinstance(perms, discord.Permissions):
+                can_send = (
+                    perms.send_messages_in_threads
+                    if isinstance(channel, discord.Thread)
+                    else perms.send_messages
+                )
+                if not perms.view_channel or not can_send:
+                    return None
+        return channel
+
+    async def award(
+        self,
+        member: discord.Member,
+        config: LevelingConfig,
+        amount: int,
+        *,
+        voice: bool = False,
+        now: float | None = None,
+    ) -> tuple[int, int] | None:
+        async with self._award_locks.for_key((member.guild.id, member.id)):
+            return await self._award_locked(
+                member, config, amount, voice=voice, now=now
+            )
+
+    async def _award_locked(
+        self,
+        member: discord.Member,
+        config: LevelingConfig,
+        amount: int,
+        *,
+        voice: bool = False,
+        now: float | None = None,
+    ) -> tuple[int, int] | None:
         now = time.time() if now is None else now
         guild = member.guild
 
@@ -88,17 +138,36 @@ class Leveling(MoonCog):
         if result and result[1] > result[0]:
             unlocked = await self.grant_rewards(member, config, result[1])
             if config.announce_level_up:
-                channel = guild.get_channel(config.level_up_channel_id) if config.level_up_channel_id else announce_channel
-                if isinstance(channel, (discord.TextChannel, discord.Thread)):
+                channel = await self._resolve_level_up_channel(guild, config)
+                if channel is not None:
                     try:
-                        text = discord.utils.escape_mentions(config.level_up_template).replace("{user}", member.mention).replace("{level}", str(result[1]))
+                        mention = f"<@{member.id}>"
+                        text = (
+                            discord.utils.escape_mentions(config.level_up_template)
+                            .replace("{user}", mention)
+                            .replace("{level}", str(result[1]))
+                        )
+                        if mention not in text:
+                            text = f"{mention} {text}"
                         roles = ", ".join(role.mention for role in unlocked)
                         details = [text, f"**Level {result[0]} → {result[1]}**"]
                         if roles:
                             details.append(f"🎁 Vai trò mới: {roles}")
-                        await ComponentV2Factory.send_v2(channel, ComponentV2Factory.build_card(
-                            title="🎉 Lên cấp", sections=details, thumbnail_url=user_avatar_url(member), accent_color=V2Palette.BRAND),
-                            allowed_mentions=discord.AllowedMentions(users=[member], roles=False, everyone=False))
+                        await ComponentV2Factory.send_v2(
+                            channel,
+                            ComponentV2Factory.build_card(
+                                title="🎉 Lên cấp",
+                                sections=details,
+                                thumbnail_url=user_avatar_url(member),
+                                accent_color=V2Palette.BRAND,
+                            ),
+                            allowed_mentions=discord.AllowedMentions(
+                                users=True,
+                                roles=False,
+                                everyone=False,
+                                replied_user=False,
+                            ),
+                        )
                     except (discord.HTTPException, Problem):
                         log.warning("Could not announce level-up for %s", member.id)
         return result
@@ -144,8 +213,7 @@ class Leveling(MoonCog):
             return
         low = max(0, min(config.xp_per_message_min, config.xp_per_message_max))
         high = max(low, config.xp_per_message_max)
-        channel = message.channel if isinstance(message.channel, (discord.TextChannel, discord.Thread)) else None
-        await self.award(message.author, config, random.randint(low, high), announce_channel=channel)
+        await self.award(message.author, config, random.randint(low, high))
 
     @tasks.loop(minutes=1)
     async def voice_tick(self) -> None:

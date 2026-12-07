@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -14,8 +15,11 @@ from bot.database.adapter import Transaction
 from bot.database.models import (
     DEFAULT_BOT_LOCK_NOTICE_CHANNEL_ID,
     DEFAULT_BOT_LOCK_REASON,
+    REDEEM_CODE_RE,
     BotSettings,
+    RedeemCode,
     UserEconomy,
+    normalize_redeem_code,
 )
 from bot.economy.config import total_xp_for_level, xp_needed_for_level
 from bot.economy.engine import checked_amount, set_wallet_cash
@@ -58,6 +62,7 @@ from bot.utils.i18n import (
     normalize_lang,
     t,
 )
+from bot.utils.time_parser import parse_duration
 
 if TYPE_CHECKING:
     from bot.main import Moonys
@@ -135,14 +140,25 @@ def parse_reply_target(raw: str) -> tuple[int | None, int | None, int]:
     raise Problem.from_key("say.err.reply_id")
 
 
-def admin_group(callback: Callable[..., Any]) -> commands.Group[Any, ..., Any]:
-    return commands.group(name="admin", invoke_without_command=True)(callback)
+def admin_group(callback: Callable[..., Any]) -> commands.HybridGroup[Any, ..., Any]:
+    return commands.hybrid_group(name="admin", invoke_without_command=True)(callback)
 
 
 def subcommand(
-    group: commands.Group[Any, ..., Any], name: str
-) -> Callable[..., commands.Command[Any, ..., Any]]:
-    return group.command(name=name)
+    group: commands.HybridGroup[Any, ..., Any], name: str, **kwargs: Any
+) -> Callable[..., commands.HybridCommand[Any, ..., Any]]:
+    return group.command(name=name, **kwargs)
+
+
+def _format_code_rewards(mooncoin: int, xp: int, snowflakes: int) -> str:
+    parts: list[str] = []
+    if mooncoin > 0:
+        parts.append(f"🪙 **{mooncoin:,} MoonCoin**")
+    if xp > 0:
+        parts.append(f"✨ **{xp:,} EXP**")
+    if snowflakes > 0:
+        parts.append(f"❄️ **{snowflakes:,} Bông Tuyết**")
+    return " · ".join(parts) or "—"
 
 
 class Admin(MoonCog):
@@ -286,6 +302,264 @@ class Admin(MoonCog):
     @is_bot_admin()
     async def set_streak(self, ctx: commands.Context, user: discord.Member, days: str) -> None:
         await self.edit_profile(ctx, user, "streak", "set", days)
+
+    @subcommand(admin, "addcode")
+    @is_bot_admin()
+    @app_commands.describe(
+        code="Mã giftcode (3-32 ký tự chữ, số, -, _; tự động IN HOA)",
+        mooncoin="Số MoonCoin thưởng (>= 0)",
+        max_uses="Tổng số lượt nhập tối đa toàn server (1 - 100,000)",
+        xp="Số EXP thưởng thêm (>= 0, tùy chọn)",
+        snowflakes="Số Bông Tuyết thưởng thêm (>= 0, tùy chọn)",
+        duration="Thời hạn sử dụng (vd: 30m, 12h, 7d; bỏ trống = vĩnh viễn)",
+        note="Ghi chú / tên sự kiện hiển thị khi nhập mã (tùy chọn)",
+    )
+    async def addcode(
+        self,
+        ctx: commands.Context[Any],
+        code: str,
+        mooncoin: int = 0,
+        max_uses: int = 1,
+        xp: int = 0,
+        snowflakes: int = 0,
+        duration: str | None = None,
+        *,
+        note: str | None = None,
+    ) -> None:
+        """Tạo mã giftcode thưởng MoonCoin, EXP hoặc Bông Tuyết."""
+        guild = guild_of(ctx)
+        if not await check_bot_admin(self.bot, ctx.author, guild):
+            raise RankDenied("Bot Admin")
+        lang = await guild_lang(self.bot, guild.id)
+        is_slash = ctx.interaction is not None
+
+        async def _warn(key: str, **fmt: Any) -> None:
+            view = ComponentV2Factory.build_card(
+                title=t(lang, "admin.code.title"),
+                emoji="⚠️",
+                sections=[t(lang, key, **fmt)],
+                accent_color=V2Palette.WARNING,
+                brand=guild.name,
+                lang=lang,
+            )
+            await ComponentV2Factory.send_v2(
+                ctx,
+                view,
+                private=is_slash,
+                allowed_mentions=discord.AllowedMentions.none(),
+                action="Cảnh báo tạo giftcode",
+            )
+
+        norm_code = normalize_redeem_code(code)
+        if not REDEEM_CODE_RE.fullmatch(norm_code):
+            await _warn("admin.code.err_format")
+            return
+        if (
+            mooncoin < 0
+            or xp < 0
+            or snowflakes < 0
+            or mooncoin > MAX_ADMIN_AMOUNT
+            or xp > 10_000_000
+            or snowflakes > 10_000_000
+        ):
+            await _warn("admin.code.err_reward_range")
+            return
+        if mooncoin == 0 and xp == 0 and snowflakes == 0:
+            await _warn("admin.code.err_no_reward")
+            return
+        if not 1 <= max_uses <= 100_000:
+            await _warn("admin.code.err_max_uses")
+            return
+
+        now = float(self.bot.ledger.clock() if hasattr(self.bot, "ledger") else time.time())
+        expires_at: float | None = None
+        if duration is not None and duration.strip():
+            dur_token = duration.strip().lower()
+            if dur_token not in {"none", "0", "permanent", "vinhvien"}:
+                try:
+                    seconds = parse_duration(
+                        duration, min_seconds=60, max_seconds=365 * 86400
+                    )
+                except (Problem, ValueError, OverflowError):
+                    await _warn("admin.code.err_duration")
+                    return
+                expires_at = now + seconds
+
+        record = RedeemCode(
+            guild_id=guild.id,
+            code=norm_code,
+            mooncoin=mooncoin,
+            xp=xp,
+            snowflakes=snowflakes,
+            max_uses=max_uses,
+            expires_at=expires_at,
+            note=note,
+            created_by=ctx.author.id,
+            created_at=now,
+            active=True,
+        )
+        try:
+            saved = await self.bot.db.create_redeem_code(record)
+        except ValueError:
+            await _warn("admin.code.err_duplicate", code=norm_code)
+            return
+
+        rewards_text = _format_code_rewards(saved.mooncoin, saved.xp, saved.snowflakes)
+        expiry_text = (
+            f"<t:{int(saved.expires_at)}:F> (<t:{int(saved.expires_at)}:R>)"
+            if saved.expires_at is not None
+            else t(lang, "admin.code.permanent")
+        )
+        note_line = (
+            f"\n📝 **{t(lang, 'admin.code.note_label')}:** {discord.utils.escape_mentions(saved.note)}"
+            if saved.note
+            else ""
+        )
+        body = t(
+            lang,
+            "admin.code.created_body",
+            code=saved.code,
+            rewards=rewards_text,
+            max_uses=saved.max_uses,
+            expiry=expiry_text,
+            note_line=note_line,
+        )
+        ok_view = ComponentV2Factory.build_card(
+            title=t(lang, "admin.code.created_title"),
+            emoji="🎟️",
+            sections=[body],
+            accent_color=V2Palette.SUCCESS,
+            brand=guild.name,
+            lang=lang,
+        )
+        await self.audit(
+            ctx,
+            f"🎟️ {ctx.author.mention} tạo giftcode `{saved.code}` · {rewards_text} · Tối đa `{saved.max_uses:,}` lượt · Hạn: {expiry_text}",
+        )
+        await ComponentV2Factory.send_v2(
+            ctx,
+            ok_view,
+            private=is_slash,
+            allowed_mentions=discord.AllowedMentions.none(),
+            action="Gửi kết quả tạo giftcode",
+        )
+
+    @subcommand(admin, "delcode")
+    @is_bot_admin()
+    @app_commands.describe(code="Mã giftcode cần vô hiệu hóa / xóa")
+    async def delcode(self, ctx: commands.Context[Any], code: str) -> None:
+        """Vô hiệu hóa / xóa một mã giftcode đang hoạt động."""
+        guild = guild_of(ctx)
+        if not await check_bot_admin(self.bot, ctx.author, guild):
+            raise RankDenied("Bot Admin")
+        lang = await guild_lang(self.bot, guild.id)
+        is_slash = ctx.interaction is not None
+        norm_code = normalize_redeem_code(code)
+        removed = await self.bot.db.deactivate_redeem_code(guild.id, norm_code)
+        if removed is None:
+            warn_view = ComponentV2Factory.build_card(
+                title=t(lang, "admin.code.title"),
+                emoji="⚠️",
+                sections=[t(lang, "admin.code.err_not_found", code=norm_code or code)],
+                accent_color=V2Palette.WARNING,
+                brand=guild.name,
+                lang=lang,
+            )
+            await ComponentV2Factory.send_v2(
+                ctx,
+                warn_view,
+                private=is_slash,
+                allowed_mentions=discord.AllowedMentions.none(),
+                action="Báo không tìm thấy giftcode cần xóa",
+            )
+            return
+        await self.audit(
+            ctx,
+            f"🗑️ {ctx.author.mention} đã vô hiệu hóa giftcode `{removed.code}` (đã dùng `{removed.used_count:,}/{removed.max_uses:,}`).",
+        )
+        done_view = ComponentV2Factory.build_card(
+            title=t(lang, "admin.code.deleted_title"),
+            emoji="🗑️",
+            sections=[
+                t(
+                    lang,
+                    "admin.code.deleted_body",
+                    code=removed.code,
+                    used=removed.used_count,
+                    max_uses=removed.max_uses,
+                )
+            ],
+            accent_color=V2Palette.SUCCESS,
+            brand=guild.name,
+            lang=lang,
+        )
+        await ComponentV2Factory.send_v2(
+            ctx,
+            done_view,
+            private=is_slash,
+            allowed_mentions=discord.AllowedMentions.none(),
+            action="Gửi xác nhận xóa giftcode",
+        )
+
+    @subcommand(admin, "listcodes")
+    @is_bot_admin()
+    async def listcodes(self, ctx: commands.Context[Any]) -> None:
+        """Xem danh sách giftcode đang hoạt động trong máy chủ."""
+        guild = guild_of(ctx)
+        if not await check_bot_admin(self.bot, ctx.author, guild):
+            raise RankDenied("Bot Admin")
+        lang = await guild_lang(self.bot, guild.id)
+        is_slash = ctx.interaction is not None
+        codes = await self.bot.db.list_redeem_codes(guild.id, active_only=True)
+        now = float(self.bot.ledger.clock() if hasattr(self.bot, "ledger") else time.time())
+        if not codes:
+            empty_view = ComponentV2Factory.build_card(
+                title=t(lang, "admin.code.list_title"),
+                emoji="🎟️",
+                sections=[t(lang, "admin.code.list_empty")],
+                accent_color=V2Palette.BRAND,
+                brand=guild.name,
+                lang=lang,
+            )
+            await ComponentV2Factory.send_v2(
+                ctx,
+                empty_view,
+                private=is_slash,
+                allowed_mentions=discord.AllowedMentions.none(),
+                action="Gửi danh sách giftcode trống",
+            )
+            return
+
+        lines: list[str] = []
+        for item in codes[:20]:
+            rewards = _format_code_rewards(item.mooncoin, item.xp, item.snowflakes)
+            remaining = max(0, item.max_uses - item.used_count)
+            if item.expires_at is None:
+                exp_label = t(lang, "admin.code.permanent")
+            elif now >= item.expires_at:
+                exp_label = t(lang, "admin.code.status_expired")
+            else:
+                exp_label = f"<t:{int(item.expires_at)}:R>"
+            note_suffix = f" — *{discord.utils.escape_mentions(item.note)}*" if item.note else ""
+            lines.append(
+                f"• `{item.code}` · {rewards} · `{item.used_count:,}/{item.max_uses:,}` (còn `{remaining:,}`) · {exp_label}{note_suffix}"
+            )
+        list_view = ComponentV2Factory.build_card(
+            title=t(lang, "admin.code.list_title"),
+            emoji="🎟️",
+            subtitle=t(lang, "admin.code.list_subtitle", count=len(codes)),
+            sections=["\n".join(lines)],
+            accent_color=V2Palette.BRAND,
+            brand=guild.name,
+            lang=lang,
+        )
+        await ComponentV2Factory.send_v2(
+            ctx,
+            list_view,
+            private=is_slash,
+            allowed_mentions=discord.AllowedMentions.none(),
+            action="Gửi danh sách giftcode",
+        )
 
 
     async def _apply_language(

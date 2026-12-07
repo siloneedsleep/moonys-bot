@@ -3,7 +3,6 @@ from __future__ import annotations
 import base64
 import json
 import logging
-import os
 import re
 import time
 import unicodedata
@@ -322,16 +321,16 @@ async def _call_gemini_structured(
     pool: GeminiKeyPool | None = None,
     fallback_model: str | None = DEFAULT_VOICE_AI_FALLBACK_MODEL,
 ) -> str:
-    raw_key = api_key if api_key is not None else os.getenv("GEMINI_API_KEY", "")
-    resolved_key = raw_key.strip()
     active_pool = pool
     if active_pool is None:
+        resolved_key = (api_key or "").strip()
         if not resolved_key:
             raise GeminiError("ask.missing")
         active_pool = GeminiKeyPool(keys_file=None, env_api_key=resolved_key)
+    elif active_pool.total_keys == 0 and not active_pool.has_available_keys:
+        raise GeminiError("ask.missing")
 
-    raw_model = model or os.getenv("VOICE_AI_MODEL") or DEFAULT_VOICE_AI_MODEL
-    primary = raw_model.strip() or DEFAULT_VOICE_AI_MODEL
+    primary = (model or DEFAULT_VOICE_AI_MODEL).strip() or DEFAULT_VOICE_AI_MODEL
     generation_config: dict[str, Any] = {
         "responseMimeType": "application/json",
         "responseSchema": VOICE_RESPONSE_SCHEMA,
@@ -362,7 +361,7 @@ async def _call_gemini_structured(
 
     return await active_pool.execute(
         _invoke,
-        model=primary,
+        primary_model=primary,
         fallback_model=fallback_model,
     )
 

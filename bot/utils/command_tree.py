@@ -26,6 +26,10 @@ class MoonysTree(app_commands.CommandTree):
 
         from bot.main import Moonys
         from bot.utils.checks import check_bot_commands_lock, is_owner_equivalent
+        from bot.utils.debt_guard import (
+            enforce_debt_command_lock,
+            set_active_notification_channel,
+        )
 
         bot = cast(Moonys, interaction.client)
         if interaction.type is discord.InteractionType.autocomplete:
@@ -38,6 +42,12 @@ class MoonysTree(app_commands.CommandTree):
             return True
 
         await check_bot_commands_lock(interaction)
+        await enforce_debt_command_lock(interaction)
+        set_active_notification_channel(
+            interaction.channel
+            if isinstance(interaction.channel, discord.abc.Messageable)
+            else None
+        )
         cmd = interaction.command
         if cmd is not None and not isinstance(cmd, commands.hybrid.HybridAppCommand):
             category = cmd.extras.get("category")
@@ -70,8 +80,9 @@ class MoonysTree(app_commands.CommandTree):
         self, interaction: discord.Interaction, error: app_commands.AppCommandError
     ) -> None:
         from bot.utils.checks import BotCommandsLockedError
+        from bot.utils.debt_guard import DebtLockedError
 
-        if isinstance(error, BotCommandsLockedError):
+        if isinstance(error, (BotCommandsLockedError, DebtLockedError)):
             return
         command = interaction.command
         root = command.qualified_name.split()[0] if command else ""

@@ -3,9 +3,10 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+import logging
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import AsyncExitStack
 from copy import deepcopy
 from dataclasses import asdict
@@ -19,7 +20,9 @@ from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorClientSession
 from pymongo import DESCENDING
 from pymongo.errors import ServerSelectionTimeoutError
 
-from bot.config import Settings
+from bot.config import DEFAULT_LEVEL_UP_CHANNEL_ID, Settings
+
+log = logging.getLogger(__name__)
 from bot.database.models import (
     _BUG_REPORT_FIELDS,
     _COUPLE_FIELDS,
@@ -31,6 +34,7 @@ from bot.database.models import (
     _NEW_YEAR_CONFIG_FIELDS,
     _NEW_YEAR_WISH_FIELDS,
     _QUEST_FIELDS,
+    _REDEEM_CODE_FIELDS,
     _SECRET_SANTA_CONFIG_FIELDS,
     _SECRET_SANTA_ENTRY_FIELDS,
     _TET_CONFIG_FIELDS,
@@ -65,6 +69,7 @@ from bot.database.models import (
     NewYearWish,
     NoteReminder,
     Record,
+    RedeemCode,
     SecretSantaConfig,
     SecretSantaEntry,
     TempVoiceConfig,
@@ -79,6 +84,7 @@ from bot.database.models import (
     UserBirthday,
     UserEconomy,
     UserInventoryItem,
+    UserLevelData,
     UserNotes,
     UserQuestTracker,
     UserTetData,
@@ -87,6 +93,8 @@ from bot.database.models import (
     VoiceAIConfig,
     VotePollRecord,
     WinterConfig,
+    normalize_redeem_code,
+    redeem_code_key,
 )
 from bot.utils.i18n import normalize_lang
 
@@ -114,7 +122,7 @@ def _reconcile_pair(primary: Any, alias: Any, baseline: Any) -> Any:
 
 def _sync_user_economy(item: UserEconomy, baseline: Document | None) -> None:
     if baseline is not None:
-        base_cash = max(0, int(baseline.get("wallet", baseline.get("balance", 0)) or 0))
+        base_cash = int(baseline.get("wallet", baseline.get("balance", 0)) or 0)
         base_streak = max(0, int(baseline.get("daily_streak", baseline.get("streak", 0)) or 0))
         base_cookies = max(0, int(baseline.get("cookies_received", baseline.get("cookies", 0)) or 0))
         base_give_day = str(baseline.get("give_day_vn") or baseline.get("daily_limit_date") or "")
@@ -128,8 +136,9 @@ def _sync_user_economy(item: UserEconomy, baseline: Document | None) -> None:
         base_give_sent = 0
         base_give_recv = 0
 
-    cash = max(0, int(_reconcile_pair(item.wallet, item.balance, base_cash) or 0))
+    cash = int(_reconcile_pair(item.wallet, item.balance, base_cash) or 0)
     item.wallet = item.balance = cash
+    item.infinite_balance = bool(item.infinite_balance)
 
     streak = max(0, int(_reconcile_pair(item.daily_streak, item.streak, base_streak) or 0))
     item.daily_streak = item.streak = streak
@@ -160,6 +169,8 @@ def record_body(item: Record) -> Document:
     if isinstance(item, LevelingConfig):
         body["role_rewards"] = {str(key): value for key, value in item.role_rewards.items()}
         body["xp_multiplier_roles"] = {str(key): value for key, value in item.xp_multiplier_roles.items()}
+        if not body.get("level_up_channel_id"):
+            body["level_up_channel_id"] = DEFAULT_LEVEL_UP_CHANNEL_ID
     return body
 
 
@@ -176,6 +187,7 @@ _MODEL_FIELD_FILTERS: dict[type[Record], frozenset[str]] = {
     LixiEnvelope: _LIXI_ENVELOPE_FIELDS,
     NewYearConfig: _NEW_YEAR_CONFIG_FIELDS,
     NewYearWish: _NEW_YEAR_WISH_FIELDS,
+    RedeemCode: _REDEEM_CODE_FIELDS,
     SecretSantaConfig: _SECRET_SANTA_CONFIG_FIELDS,
     SecretSantaEntry: _SECRET_SANTA_ENTRY_FIELDS,
     TetConfig: _TET_CONFIG_FIELDS,
@@ -219,10 +231,12 @@ class Transaction(ABC):
     def __init__(self) -> None:
         self._wallet_baselines: dict[tuple[int, int], Document] = {}
         self._logged_deltas: dict[tuple[int, int, str], int] = {}
+        self._cleared_debts: list[tuple[int, int, int, int, bool]] = []
 
     def reset_tracking(self) -> None:
         self._wallet_baselines.clear()
         self._logged_deltas.clear()
+        self._cleared_debts.clear()
 
     @abstractmethod
     async def read(self, bucket: str, guild: int, key: int) -> Document | None:
@@ -265,7 +279,7 @@ class Transaction(ABC):
             delta=int(delta),
             account=account,
             reason=reason,
-            balance_after=max(0, int(balance_after)),
+            balance_after=int(balance_after),
             ts=max(1, stamp),
         )
         await self._put_raw(entry)
@@ -273,13 +287,60 @@ class Transaction(ABC):
         self._logged_deltas[dkey] = self._logged_deltas.get(dkey, 0) + entry.delta
         return entry
 
+    async def apply_wallet_delta(
+        self,
+        guild_id: int,
+        user_id: int,
+        delta: int,
+        *,
+        reason: str = "wallet_credit",
+        ts: float | None = None,
+    ) -> tuple[UserEconomy, bool]:
+        wallet = await self.get(UserEconomy, guild_id, user_id)
+        old_wallet = int(wallet.wallet)
+        old_inf = bool(wallet.infinite_balance)
+        step = int(delta)
+        if not (wallet.infinite_balance and step < 0):
+            wallet.wallet = wallet.balance = old_wallet + step
+        if step != 0 and not (wallet.infinite_balance and step < 0):
+            await self.log_economy_ledger(
+                guild_id,
+                user_id,
+                delta=step,
+                account="wallet",
+                reason=reason,
+                balance_after=wallet.wallet,
+                ts=ts,
+            )
+        await self.put(wallet)
+        debt_cleared = (
+            not old_inf
+            and old_wallet < 0
+            and (wallet.infinite_balance or wallet.wallet >= 0)
+        )
+        return wallet, debt_cleared
+
+    credit_user_wallet = apply_wallet_delta
+
     async def put(self, item: Record) -> None:
         if isinstance(item, UserEconomy):
             baseline = await self._ensure_wallet_baseline(item.guild_id, item.id)
             _sync_user_economy(item, baseline)
-            old_wallet = max(0, int(baseline.get("wallet", baseline.get("balance", 0)) or 0))
+            old_wallet = int(baseline.get("wallet", baseline.get("balance", 0)) or 0)
+            old_inf = bool(baseline.get("infinite_balance", False))
             old_bank = max(0, int(baseline.get("bank", 0) or 0))
             await self._put_raw(item)
+
+            if not old_inf and old_wallet < 0 and (item.infinite_balance or item.wallet >= 0):
+                self._cleared_debts.append(
+                    (
+                        item.guild_id,
+                        item.id,
+                        old_wallet,
+                        int(item.wallet),
+                        bool(item.infinite_balance),
+                    )
+                )
 
             wallet_diff = (item.wallet - old_wallet) - self._logged_deltas.get(
                 (item.guild_id, item.id, "wallet"), 0
@@ -339,10 +400,15 @@ class Transaction(ABC):
                 cash = data["balance"]
             data = dict(data)
             data["wallet"] = data["balance"] = cash
+            data["infinite_balance"] = bool(data.get("infinite_balance", False))
             streak = data.get("daily_streak", data.get("streak", 0))
             if data.get("streak", 0) and not data.get("daily_streak", 0):
                 streak = data["streak"]
             data["daily_streak"] = data["streak"] = streak
+        if model is LevelingConfig:
+            data = dict(data)
+            if not data.get("level_up_channel_id"):
+                data["level_up_channel_id"] = DEFAULT_LEVEL_UP_CHANNEL_ID
         allowed = _MODEL_FIELD_FILTERS.get(model)
         if allowed is not None:
             data = {k: v for k, v in data.items() if k in allowed}
@@ -364,6 +430,34 @@ class Repository(ABC):
         self._santa_writer = asyncio.Lock()
         self._new_year_writer = asyncio.Lock()
         self._tet_writer = asyncio.Lock()
+        self._debt_cleared_callbacks: list[
+            Callable[[int, int, int, int, bool], Awaitable[None]]
+        ] = []
+
+    def on_debt_cleared(
+        self, callback: Callable[[int, int, int, int, bool], Awaitable[None]]
+    ) -> None:
+        if callback not in self._debt_cleared_callbacks:
+            self._debt_cleared_callbacks.append(callback)
+
+    async def _emit_cleared_debts(
+        self, events: Sequence[tuple[int, int, int, int, bool]]
+    ) -> None:
+        if not events or not self._debt_cleared_callbacks:
+            return
+        deduped: dict[tuple[int, int], tuple[int, int, int, int, bool]] = {}
+        for event in events:
+            deduped[(event[0], event[1])] = event
+        for guild_id, user_id, old_wallet, new_wallet, new_inf in deduped.values():
+            for callback in list(self._debt_cleared_callbacks):
+                try:
+                    await callback(guild_id, user_id, old_wallet, new_wallet, new_inf)
+                except Exception:
+                    log.exception(
+                        "Error in debt-cleared callback for guild=%s user=%s",
+                        guild_id,
+                        user_id,
+                    )
 
     async def mutate(self, guild: int, users: tuple[int, ...], operation: Callable[[Transaction], Awaitable[T]]) -> T:
         async with AsyncExitStack() as stack:
@@ -785,20 +879,23 @@ class Repository(ABC):
                 return "already_registered", None, 0
             eco = await tx.get(UserEconomy, guild_id, user_id)
             if amount > 0:
-                if eco.wallet < amount:
+                if eco.infinite_balance:
+                    pass
+                elif eco.wallet < 0 or eco.wallet < amount:
                     return "insufficient_funds", None, eco.wallet
-                eco.wallet -= amount
-                eco.balance = eco.wallet
-                await tx.log_economy_ledger(
-                    guild_id,
-                    user_id,
-                    delta=-amount,
-                    account="wallet",
-                    reason="secret_santa_register",
-                    balance_after=eco.wallet,
-                    ts=stamp,
-                )
-                await tx.put(eco)
+                else:
+                    eco.wallet -= amount
+                    eco.balance = eco.wallet
+                    await tx.log_economy_ledger(
+                        guild_id,
+                        user_id,
+                        delta=-amount,
+                        account="wallet",
+                        reason="secret_santa_register",
+                        balance_after=eco.wallet,
+                        ts=stamp,
+                    )
+                    await tx.put(eco)
             entry = SecretSantaEntry(
                 guild_id=guild_id,
                 id=user_id,
@@ -1038,6 +1135,149 @@ class Repository(ABC):
         if visibility is not None:
             wishes = [w for w in wishes if w.visibility == visibility]
         return wishes
+
+    async def get_redeem_code(self, guild_id: int, code: str) -> RedeemCode | None:
+        normalized = normalize_redeem_code(code)
+        if not normalized:
+            return None
+        found = await self.find(RedeemCode, guild_id, redeem_code_key(normalized))
+        if found is None or found.code != normalized:
+            return None
+        return deepcopy(found)
+
+    async def create_redeem_code(self, record: RedeemCode) -> RedeemCode:
+        record.__post_init__()
+        key = record.id
+
+        async def _create(tx: Transaction) -> RedeemCode:
+            existing = await tx.find(RedeemCode, record.guild_id, key)
+            if existing is not None and existing.active and existing.code == record.code:
+                raise ValueError("already_exists")
+            await tx.put(record)
+            return record
+
+        created = await self.mutate(record.guild_id, (0, key), _create)
+        return deepcopy(created)
+
+    async def deactivate_redeem_code(
+        self, guild_id: int, code: str
+    ) -> RedeemCode | None:
+        normalized = normalize_redeem_code(code)
+        if not normalized:
+            return None
+        key = redeem_code_key(normalized)
+
+        async def _deactivate(tx: Transaction) -> RedeemCode | None:
+            existing = await tx.find(RedeemCode, guild_id, key)
+            if existing is None or existing.code != normalized or not existing.active:
+                return None
+            existing.active = False
+            await tx.put(existing)
+            return existing
+
+        updated = await self.mutate(guild_id, (0, key), _deactivate)
+        return deepcopy(updated) if updated is not None else None
+
+    async def list_redeem_codes(
+        self, guild_id: int, *, active_only: bool = True
+    ) -> list[RedeemCode]:
+        rows = await self.ranked(RedeemCode, guild_id, None)
+        items: list[RedeemCode] = []
+        for row in rows:
+            filtered = {k: v for k, v in row.items() if k in _REDEEM_CODE_FIELDS}
+            item = RedeemCode(**filtered)
+            if active_only and not item.active:
+                continue
+            items.append(item)
+        items.sort(key=lambda r: (r.created_at, r.code), reverse=True)
+        return items
+
+    async def redeem_code_atomic(
+        self,
+        guild_id: int,
+        code: str,
+        user_id: int,
+        *,
+        now: float | None = None,
+    ) -> tuple[
+        Literal["ok", "not_found", "expired", "already_claimed", "exhausted"],
+        RedeemCode | None,
+        UserEconomy | None,
+        bool,
+    ]:
+        normalized = normalize_redeem_code(code)
+        if not normalized:
+            return "not_found", None, None, False
+        key = redeem_code_key(normalized)
+        stamp = time.time() if now is None else float(now)
+
+        async def _redeem(
+            tx: Transaction,
+        ) -> tuple[
+            Literal["ok", "not_found", "expired", "already_claimed", "exhausted"],
+            RedeemCode | None,
+            UserEconomy | None,
+            bool,
+        ]:
+            record = await tx.find(RedeemCode, guild_id, key)
+            if record is None or record.code != normalized or not record.active:
+                return "not_found", None, None, False
+            if record.expires_at is not None and stamp >= record.expires_at:
+                return "expired", record, None, False
+            if user_id in record.claimed_by:
+                return "already_claimed", record, None, False
+            if record.used_count >= record.max_uses:
+                return "exhausted", record, None, False
+
+            record.used_count += 1
+            record.claimed_by.append(user_id)
+            await tx.put(record)
+
+            debt_cleared = False
+            if record.mooncoin > 0:
+                wallet, debt_cleared = await tx.credit_user_wallet(
+                    guild_id,
+                    user_id,
+                    record.mooncoin,
+                    reason=f"redeem:{record.code}",
+                    ts=stamp,
+                )
+            else:
+                wallet = await tx.get(UserEconomy, guild_id, user_id)
+
+            if record.xp > 0:
+                from bot.economy.engine import apply_xp_gain
+                from bot.services.leveling import gain_xp
+
+                await apply_xp_gain(
+                    tx,
+                    wallet,
+                    record.xp,
+                    now=stamp,
+                    clamp_daily=False,
+                    preserve_first_chat=True,
+                )
+                await tx.put(wallet)
+                lvl_user = await tx.get(UserLevelData, guild_id, user_id)
+                gain_xp(lvl_user, record.xp)
+                await tx.put(lvl_user)
+
+            if record.snowflakes > 0:
+                u_win = await tx.get(UserWinterData, guild_id, user_id)
+                u_win.snowflakes += record.snowflakes
+                await tx.put(u_win)
+
+            return "ok", record, wallet, debt_cleared
+
+        status, rec, eco, cleared = await self.mutate(
+            guild_id, (user_id, key), _redeem
+        )
+        return (
+            status,
+            deepcopy(rec) if rec is not None else None,
+            deepcopy(eco) if eco is not None else None,
+            cleared,
+        )
 
     async def get_tet_config(self, guild_id: int) -> TetConfig:
         return await self.get(TetConfig, guild_id)
@@ -1630,38 +1870,103 @@ class SQLiteTransaction(Transaction):
         super().__init__()
         self.connection = connection
 
+    async def _merge_wallet_flag(
+        self, guild: int, key: int, doc: Document
+    ) -> Document:
+        async with self.connection.execute(
+            "SELECT infinite_balance FROM user_economy WHERE guild=? AND id=?",
+            (guild, key),
+        ) as cursor:
+            meta = await cursor.fetchone()
+        doc = dict(doc)
+        doc["infinite_balance"] = bool(
+            doc.get("infinite_balance", False) or (meta[0] if meta else 0)
+        )
+        return doc
+
     async def read(self, bucket: str, guild: int, key: int) -> Document | None:
         async with self.connection.execute(
             "SELECT body FROM records WHERE bucket=? AND guild=? AND id=?",
             (bucket, guild, key),
         ) as cursor:
             row = await cursor.fetchone()
-        return json.loads(row[0]) if row else None
+        if not row:
+            return None
+        doc: Document = json.loads(row[0])
+        if bucket == UserEconomy.bucket:
+            return await self._merge_wallet_flag(guild, key, doc)
+        return doc
 
     async def read_by_key(self, bucket: str, key: int) -> Document | None:
         async with self.connection.execute(
-            "SELECT body FROM records WHERE bucket=? AND id=? LIMIT 1",
+            "SELECT guild, body FROM records WHERE bucket=? AND id=? LIMIT 1",
             (bucket, key),
         ) as cursor:
             row = await cursor.fetchone()
-        return json.loads(row[0]) if row else None
+        if not row:
+            return None
+        doc: Document = json.loads(row[1])
+        if bucket == UserEconomy.bucket:
+            return await self._merge_wallet_flag(int(row[0]), key, doc)
+        return doc
 
     async def _put_raw(self, item: Record) -> None:
         await self.connection.execute(
             "INSERT INTO records VALUES (?,?,?,?,?) ON CONFLICT(bucket,guild,id) "
             "DO UPDATE SET score=excluded.score, body=excluded.body",
-            (item.bucket, item.guild_id, item.id, item.rank, json.dumps(record_body(item))),
+            (
+                item.bucket,
+                item.guild_id,
+                item.id,
+                item.rank,
+                json.dumps(record_body(item)),
+            ),
         )
+        if isinstance(item, UserEconomy):
+            await self.connection.execute(
+                "INSERT INTO user_economy (guild, id, wallet, infinite_balance) "
+                "VALUES (?,?,?,?) ON CONFLICT(guild,id) "
+                "DO UPDATE SET wallet=excluded.wallet, "
+                "infinite_balance=excluded.infinite_balance",
+                (
+                    item.guild_id,
+                    item.id,
+                    int(item.wallet),
+                    1 if item.infinite_balance else 0,
+                ),
+            )
 
     async def delete(self, item: Record) -> None:
         await self.connection.execute(
             "DELETE FROM records WHERE bucket=? AND guild=? AND id=?",
             (item.bucket, item.guild_id, item.id),
         )
+        if isinstance(item, UserEconomy):
+            await self.connection.execute(
+                "DELETE FROM user_economy WHERE guild=? AND id=?",
+                (item.guild_id, item.id),
+            )
 
     async def ranked(
         self, bucket: str, guild: int, limit: int | None
     ) -> list[Document]:
+        if bucket == UserEconomy.bucket:
+            async with self.connection.execute(
+                "SELECT r.body, COALESCE(u.infinite_balance, 0) "
+                "FROM records r LEFT JOIN user_economy u "
+                "ON u.guild = r.guild AND u.id = r.id "
+                "WHERE r.bucket=? AND r.guild=? "
+                "ORDER BY r.score DESC, r.id ASC LIMIT ?",
+                (bucket, guild, -1 if limit is None else limit),
+            ) as cursor:
+                items: list[Document] = []
+                for raw_body, inf_col in await cursor.fetchall():
+                    doc: Document = json.loads(raw_body)
+                    doc["infinite_balance"] = bool(
+                        doc.get("infinite_balance", False) or inf_col
+                    )
+                    items.append(doc)
+                return items
         async with self.connection.execute(
             "SELECT body FROM records WHERE bucket=? AND guild=? "
             "ORDER BY score DESC,id ASC LIMIT ?",
@@ -1685,6 +1990,7 @@ class SQLiteRepository(Repository):
         self.lock = asyncio.Lock()
 
     async def run(self, operation: Callable[[Transaction], Awaitable[T]]) -> T:
+        cleared_events: list[tuple[int, int, int, int, bool]] = []
         async with self.lock:
             connection = self.tx.connection
             self.tx.reset_tracking()
@@ -1692,12 +1998,15 @@ class SQLiteRepository(Repository):
                 await connection.execute("BEGIN IMMEDIATE")
                 result = await operation(self.tx)
                 await connection.commit()
-                return result
+                cleared_events = list(self.tx._cleared_debts)
             except BaseException:
                 await connection.rollback()
                 raise
             finally:
                 self.tx.reset_tracking()
+        if cleared_events:
+            await self._emit_cleared_debts(cleared_events)
+        return result
 
     async def close(self) -> None:
         await self.tx.connection.close()
@@ -1713,32 +2022,46 @@ class MongoTransaction(Transaction):
     def identity(bucket: str, guild: int, key: int) -> str:
         return f"{bucket}/{guild}/{key}"
 
+    @staticmethod
+    def _decode_doc(bucket: str, doc: Document | None) -> Document | None:
+        if doc is None:
+            return None
+        body = dict(doc["body"])
+        if bucket == UserEconomy.bucket:
+            body["infinite_balance"] = bool(
+                body.get("infinite_balance", False) or doc.get("infinite_balance", False)
+            )
+        return body
+
     async def read(self, bucket: str, guild: int, key: int) -> Document | None:
         doc = await self.collection.find_one(
             {"_id": self.identity(bucket, guild, key)},
             session=self.session,
         )
-        return doc["body"] if doc else None
+        return self._decode_doc(bucket, doc)
 
     async def read_by_key(self, bucket: str, key: int) -> Document | None:
         doc = await self.collection.find_one(
             {"bucket": bucket, "key": key},
             session=self.session,
         )
-        return doc["body"] if doc else None
+        return self._decode_doc(bucket, doc)
 
     async def _put_raw(self, item: Record) -> None:
         identity = self.identity(item.bucket, item.guild_id, item.id)
+        payload: Document = {
+            "_id": identity,
+            "guild": item.guild_id,
+            "bucket": item.bucket,
+            "key": item.id,
+            "score": item.rank,
+            "body": record_body(item),
+        }
+        if isinstance(item, UserEconomy):
+            payload["infinite_balance"] = bool(item.infinite_balance)
         await self.collection.replace_one(
             {"_id": identity},
-            {
-                "_id": identity,
-                "guild": item.guild_id,
-                "bucket": item.bucket,
-                "key": item.id,
-                "score": item.rank,
-                "body": record_body(item),
-            },
+            payload,
             upsert=True,
             session=self.session,
         )
@@ -1760,7 +2083,11 @@ class MongoTransaction(Transaction):
         cursor = cursor.sort([("score", DESCENDING), ("key", 1)])
         if limit is not None:
             cursor = cursor.limit(limit)
-        return [doc["body"] async for doc in cursor]
+        return [
+            decoded
+            async for doc in cursor
+            if (decoded := self._decode_doc(bucket, doc)) is not None
+        ]
 
     async def due(self, bucket: str, cutoff: int) -> list[Document]:
         cursor = self.collection.find(
@@ -1778,11 +2105,20 @@ class MongoRepository(Repository):
         self.collection = client[database].records
 
     async def run(self, operation: Callable[[Transaction], Awaitable[T]]) -> T:
+        cleared_events: list[tuple[int, int, int, int, bool]] = []
+
         async def execute(session: AsyncIOMotorClientSession) -> T:
-            return await operation(MongoTransaction(self.collection, session))
+            nonlocal cleared_events
+            tx = MongoTransaction(self.collection, session)
+            out = await operation(tx)
+            cleared_events = list(tx._cleared_debts)
+            return out
 
         async with await self.client.start_session() as session:
-            return await session.with_transaction(execute)
+            result: T = await session.with_transaction(execute)
+        if cleared_events:
+            await self._emit_cleared_debts(cleared_events)
+        return result
 
     async def close(self) -> None:
         self.client.close()
@@ -1844,7 +2180,19 @@ async def open_repository(settings: Settings) -> Repository:
             "score INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(bucket,guild,id));"
             "CREATE INDEX IF NOT EXISTS ranking ON records(bucket,guild,score DESC,id);"
             "CREATE INDEX IF NOT EXISTS schedule ON records(bucket,score,id);"
+            "CREATE TABLE IF NOT EXISTS user_economy ("
+            "guild INTEGER NOT NULL, id INTEGER NOT NULL, "
+            "wallet INTEGER NOT NULL DEFAULT 0, "
+            "infinite_balance INTEGER NOT NULL DEFAULT 0, "
+            "PRIMARY KEY(guild, id));"
         )
+        async with connection.execute("PRAGMA table_info(user_economy)") as cursor:
+            existing_cols = {str(row[1]).lower() for row in await cursor.fetchall()}
+        if "infinite_balance" not in existing_cols:
+            await connection.execute(
+                "ALTER TABLE user_economy ADD COLUMN infinite_balance INTEGER NOT NULL DEFAULT 0"
+            )
+            await connection.commit()
     except BaseException:
         await connection.close()
         raise

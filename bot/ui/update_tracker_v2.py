@@ -8,6 +8,7 @@ from uuid import uuid4
 import discord
 
 from bot.database.models import UpdateDraft, UpdateProgressRecord
+from bot.services.gemini_service import GeminiError
 from bot.services.update_tracker import (
     ReleaseDraft,
     build_manual_release,
@@ -211,6 +212,26 @@ class UpdateDraftModal(discord.ui.Modal, title="Soạn cập nhật Moonys"):
         await interaction.response.defer(ephemeral=True)
         lang = await guild_lang(self.cog.bot, interaction.guild.id)
         target_cid = self.channel_id or interaction.channel_id
+        version_title = str(self.version).strip()
+        impact_notes = str(self.impact).strip()
+        ai_manual_body: str | None = None
+        pool = getattr(self.cog.bot, "gemini_pool", None)
+        if pool is not None and pool.has_available_keys:
+            try:
+                ai_release = await self.cog.generate_ai_release(
+                    raw_changes=raw_changes,
+                    version_title=version_title,
+                    notes=impact_notes,
+                )
+            except GeminiError:
+                ai_release = None
+            if ai_release is not None:
+                if not version_title:
+                    version_title = ai_release.release_name
+                rendered_body = ai_release.body()
+                if rendered_body:
+                    ai_manual_body = rendered_body
+
         draft_record: UpdateDraft | None = None
         for _ in range(5):
             candidate_id = uuid4().hex[:8]
@@ -219,9 +240,10 @@ class UpdateDraftModal(discord.ui.Modal, title="Soạn cập nhật Moonys"):
                 id=int(candidate_id, 16),
                 draft_id=candidate_id,
                 owner_id=self.owner_id,
-                version_title=str(self.version).strip(),
+                version_title=version_title,
                 raw_changes=raw_changes,
-                notes=str(self.impact).strip(),
+                notes=impact_notes,
+                manual_body=ai_manual_body,
                 duration_seconds=duration,
                 target_channel_id=target_cid,
                 ping_role_id=self.role_id,

@@ -7,13 +7,18 @@ from discord.ext import commands
 
 from bot.database.adapter import Transaction
 from bot.database.models import (
+    INFINITE_RANK_SCORE,
     CoupleData,
     DailyQuestProgress,
     UserEconomy,
     UserZooData,
 )
 from bot.economy.config import ECON, total_xp_for_level, vn_day_bounds
-from bot.economy.engine import ensure_daily_quests, maybe_claim_checklist
+from bot.economy.engine import (
+    ensure_daily_quests,
+    format_mooncoin_balance,
+    maybe_claim_checklist,
+)
 from bot.services.accounts import card
 from bot.ui.v2_factory import ComponentV2Factory, render_progress_bar
 from bot.utils.checks import MoonCog, guild_of, hybrid
@@ -140,9 +145,12 @@ class Progression(MoonCog):
         for row in docs:
             uid = int(row["id"])
             if key == "mooncoin":
-                val = int(row.get("wallet") or row.get("balance") or 0) + int(
-                    row.get("bank") or 0
-                )
+                if bool(row.get("infinite_balance")):
+                    val = INFINITE_RANK_SCORE
+                else:
+                    val = int(row.get("wallet", row.get("balance", 0)) or 0) + int(
+                        row.get("bank") or 0
+                    )
             elif key == "level":
                 val = total_xp_for_level(int(row.get("level") or 1)) + int(
                     row.get("xp") or 0
@@ -177,7 +185,7 @@ class Progression(MoonCog):
                 lines.append(f"**{i}.** {who} · {value:,}{ring_suffix}")
         else:
             lines = [
-                f"**{i}.** <@{uid}> · {value:,}"
+                f"**{i}.** <@{uid}> · {format_mooncoin_balance(0, True) if (key == 'mooncoin' and value >= INFINITE_RANK_SCORE) else f'{value:,}'}"
                 for i, (uid, value) in enumerate(rows[:10], 1)
             ]
         return ComponentV2Factory.build_card(

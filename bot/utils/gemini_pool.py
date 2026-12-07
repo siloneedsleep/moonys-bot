@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypeVar
@@ -11,7 +11,11 @@ from urllib.parse import quote
 
 import aiohttp
 
-from bot.config import DEFAULT_GEMINI_KEYS_FILE
+from bot.config import (
+    DEFAULT_GEMINI_KEYS_FILE,
+    DEFAULT_VOICE_AI_FALLBACK_MODEL,
+    DEFAULT_VOICE_AI_MODEL,
+)
 from bot.services.gemini_service import GeminiError
 
 log = logging.getLogger(__name__)
@@ -103,9 +107,15 @@ class GeminiAPIStatusError(Exception):
 
 
 class GeminiKeyClient:
-    def __init__(self, api_key: str) -> None:
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        session_factory: Callable[..., Any] | None = None,
+    ) -> None:
         self._api_key = api_key.strip()
         self.masked_id = mask_gemini_key(self._api_key)
+        self._session_factory = session_factory
 
     def __repr__(self) -> str:
         return f"GeminiKeyClient(masked_id={self.masked_id!r})"
@@ -129,8 +139,9 @@ class GeminiKeyClient:
         if generation_config:
             body["generationConfig"] = generation_config
 
+        session_cls = self._session_factory or aiohttp.ClientSession
         async with (
-            aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as session,
+            session_cls(timeout=aiohttp.ClientTimeout(total=timeout)) as session,
             session.post(
                 url,
                 headers={"x-goog-api-key": self._api_key},
@@ -216,19 +227,24 @@ def _classify_exception(exc: Exception) -> tuple[str, int, bool]:
     ):
         return ("rate_limit", 429, is_daily)
 
+    if status_code == 404 or "not_found" in combined:
+        return ("model_not_found", 404, False)
+
     if status_code in (500, 502, 503, 504) or any(
         token in combined for token in ("503", "500", "unavailable", "internal error")
     ):
         return ("transient", status_code or 503, False)
 
-    if status_code in (401, 403) or reason == "API_KEY_INVALID" or any(
+    if status_code in (401, 403) or reason in {"API_KEY_INVALID", "API_KEY_EXPIRED"} or any(
         token in combined
         for token in (
             "api_key_invalid",
             "api key not valid",
+            "api key expired",
             "permission_denied",
             "unauthenticated",
             "revoked",
+            "leaked",
             "403",
             "401",
         )
@@ -238,10 +254,7 @@ def _classify_exception(exc: Exception) -> tuple[str, int, bool]:
     if status_code == 400:
         if any(marker in combined for marker in _CONTENT_BLOCK_MARKERS):
             return ("blocked", 400, False)
-        return ("auth_dead", 400, False)
-
-    if status_code == 404 or "not_found" in combined:
-        return ("model_not_found", 404, False)
+        return ("bad_request", 400, False)
 
     if isinstance(exc, TimeoutError):
         return ("timeout", 0, False)
@@ -255,13 +268,32 @@ class GeminiKeyPool:
         keys_file: Path | str | None = DEFAULT_GEMINI_KEYS_FILE,
         env_api_key: str | None = None,
         *,
+        default_primary_model: str = DEFAULT_VOICE_AI_MODEL,
+        default_fallback_model: str | None = DEFAULT_VOICE_AI_FALLBACK_MODEL,
+        use_default_fallbacks: bool = True,
         client_factory: Callable[[str], Any] | None = None,
+        session_factory: Callable[..., Any] | None = None,
         clock: Callable[[], float] = time.monotonic,
         sleep_fn: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self.keys_file: Path | None = Path(keys_file) if keys_file is not None else None
         self.env_api_key = env_api_key.strip() if env_api_key else None
-        self._client_factory: Callable[[str], Any] = client_factory or GeminiKeyClient
+        self.default_primary_model = (
+            (default_primary_model or DEFAULT_VOICE_AI_MODEL).strip()
+            or DEFAULT_VOICE_AI_MODEL
+        )
+        clean_default_fb = (default_fallback_model or "").strip()
+        self.default_fallback_model: str | None = clean_default_fb or None
+        self._use_default_fallbacks = use_default_fallbacks
+        self._session_factory = session_factory
+        if client_factory is not None:
+            self._client_factory: Callable[[str], Any] = client_factory
+        elif session_factory is not None:
+            self._client_factory = lambda raw_key: GeminiKeyClient(
+                raw_key, session_factory=session_factory
+            )
+        else:
+            self._client_factory = GeminiKeyClient
         self._clock = clock
         self._sleep = sleep_fn
         self._lock = asyncio.Lock()
@@ -350,7 +382,15 @@ class GeminiKeyPool:
 
     @property
     def total_keys(self) -> int:
+        self._maybe_auto_reload_unlocked()
         return len(self._ordered_keys)
+
+    @property
+    def has_available_keys(self) -> bool:
+        self._maybe_auto_reload_unlocked()
+        if not self._states:
+            return self.total_keys > 0
+        return any(not st.dead for st in self._states.values())
 
     def states_snapshot(self) -> list[KeyState]:
         now = self._clock()
@@ -437,7 +477,7 @@ class GeminiKeyPool:
         call_fn: Callable[[Any, str], Awaitable[T]],
         active_model: str,
         *,
-        max_retries: int,
+        max_retries: int | None,
         ignore_global_cooldown: bool,
     ) -> tuple[bool, T | None, str]:
         async with self._lock:
@@ -446,7 +486,8 @@ class GeminiKeyPool:
         if total == 0:
             raise GeminiError("ask.missing")
 
-        limit = max(1, min(int(max_retries), total))
+        effective_retries = total if max_retries is None else int(max_retries)
+        limit = max(1, min(effective_retries, total))
         tried_keys: set[str] = set()
         last_failure = "ask.quota"
 
@@ -527,6 +568,9 @@ class GeminiKeyPool:
                 if kind == "blocked":
                     raise GeminiError("ask.blocked") from exc
 
+                if kind == "bad_request":
+                    raise GeminiError("ask.bad_request") from exc
+
                 if kind == "timeout":
                     async with self._lock:
                         state.last_error = "Quá thời gian phản hồi"
@@ -550,35 +594,78 @@ class GeminiKeyPool:
 
         return (False, None, last_failure)
 
+    def _resolve_model_chain(
+        self,
+        *,
+        primary_model: str | None,
+        model: str | None,
+        fallback_model: str | None,
+        extra_fallbacks: Sequence[str] = (),
+    ) -> list[str]:
+        chosen_primary = (
+            (primary_model or model or self.default_primary_model).strip()
+            or self.default_primary_model
+        )
+        candidates: list[str] = [chosen_primary]
+        if self._use_default_fallbacks:
+            if self.default_primary_model and self.default_primary_model != chosen_primary:
+                candidates.append(self.default_primary_model)
+            resolved_fb = (
+                fallback_model.strip()
+                if fallback_model is not None
+                else (self.default_fallback_model or "")
+            )
+            if resolved_fb:
+                candidates.append(resolved_fb)
+            if (
+                self.default_fallback_model
+                and self.default_fallback_model != resolved_fb
+            ):
+                candidates.append(self.default_fallback_model)
+        elif fallback_model:
+            candidates.append(fallback_model.strip())
+
+        for item in extra_fallbacks:
+            cleaned = item.strip()
+            if cleaned:
+                candidates.append(cleaned)
+
+        chain: list[str] = []
+        seen: set[str] = set()
+        for m in candidates:
+            if m and m not in seen:
+                seen.add(m)
+                chain.append(m)
+        return chain
+
     async def execute(
         self,
         call_fn: Callable[[Any, str], Awaitable[T]],
         *,
-        model: str,
+        primary_model: str | None = None,
+        model: str | None = None,
         fallback_model: str | None = None,
-        max_retries: int = 5,
+        extra_fallbacks: Sequence[str] = (),
+        max_retries: int | None = None,
     ) -> T:
-        primary_model = model.strip()
-        ok, value, err_key = await self._run_model_pass(
-            call_fn,
-            primary_model,
-            max_retries=max_retries,
-            ignore_global_cooldown=False,
+        model_chain = self._resolve_model_chain(
+            primary_model=primary_model,
+            model=model,
+            fallback_model=fallback_model,
+            extra_fallbacks=extra_fallbacks,
         )
-        if ok:
-            return value  # type: ignore[return-value]
-
-        clean_fallback = (fallback_model or "").strip()
-        if clean_fallback and clean_fallback != primary_model:
-            ok_fb, val_fb, fb_err = await self._run_model_pass(
+        err_key = "ask.failed"
+        for pass_index, candidate_model in enumerate(model_chain):
+            ok, value, pass_err = await self._run_model_pass(
                 call_fn,
-                clean_fallback,
+                candidate_model,
                 max_retries=max_retries,
-                ignore_global_cooldown=True,
+                ignore_global_cooldown=(pass_index > 0),
             )
-            if ok_fb:
-                return val_fb  # type: ignore[return-value]
-            err_key = fb_err or err_key
+            if ok:
+                return value  # type: ignore[return-value]
+            if pass_err:
+                err_key = pass_err
 
         async with self._lock:
             if not self._ordered_keys:

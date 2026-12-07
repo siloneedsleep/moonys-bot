@@ -63,6 +63,8 @@ class GeminiKeysPanelView(BaseV2LayoutView):
         lang = self.lang
         snap = self.snapshot
 
+        settings = self.bot.settings
+        status_model = settings.gemini_update_model or settings.gemini_status_model
         metrics_block = "\n".join(
             [
                 t(lang, "gkeys.file_line", path=snap.keys_file),
@@ -73,6 +75,14 @@ class GeminiKeysPanelView(BaseV2LayoutView):
                     healthy=snap.healthy_count,
                     cooling=snap.cooling_count,
                     dead=snap.dead_count,
+                ),
+                t(
+                    lang,
+                    "gkeys.models_line",
+                    primary=self.pool.default_primary_model,
+                    fallback=self.pool.default_fallback_model or "—",
+                    ask_model=settings.gemini_model,
+                    status_model=status_model,
                 ),
                 t(lang, "gkeys.served_line", served=snap.total_requests_served),
             ]

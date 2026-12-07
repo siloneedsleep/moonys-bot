@@ -358,6 +358,7 @@ def render_profile_card(
     messages: int = 0,
     voice_minutes: int = 0,
     wallet: int = 0,
+    infinite_balance: bool = False,
     bank: int = 0,
     econ_level: int = 1,
     daily_streak: int = 0,
@@ -434,6 +435,19 @@ def render_profile_card(
 
     # Stat Grid (2 rows x 3 columns)
     total_mc = wallet + bank
+    wallet_tile_primary = "∞ MC" if infinite_balance else f"{wallet:,} MC"
+    if lang == "vi":
+        wallet_tile_sub = (
+            "Vô Cực MoonCoin"
+            if infinite_balance
+            else ("Đang nợ" if wallet < 0 else f"Tổng: {total_mc:,} MC")
+        )
+    else:
+        wallet_tile_sub = (
+            "Infinite MoonCoin"
+            if infinite_balance
+            else ("In Debt" if wallet < 0 else f"Total: {total_mc:,} MC")
+        )
     partner_text = (
         partner_name
         if partner_name
@@ -441,7 +455,7 @@ def render_profile_card(
     )
     if lang == "vi":
         tiles: list[tuple[str, str, str]] = [
-            ("VÍ MOONCOIN", f"{wallet:,} MC", f"Tổng: {total_mc:,} MC"),
+            ("VÍ MOONCOIN", wallet_tile_primary, wallet_tile_sub),
             ("NGÂN HÀNG", f"{bank:,} MC", f"Cấp KT: Lv.{econ_level}"),
             ("CHUỖI & BÁNH", f"{daily_streak:,} ngày", f"Cookies: {cookies:,}"),
             ("HOẠT ĐỘNG CHAT", f"{messages:,} tin", f"Hạng #{rank}"),
@@ -450,7 +464,7 @@ def render_profile_card(
         ]
     else:
         tiles = [
-            ("WALLET", f"{wallet:,} MC", f"Total: {total_mc:,} MC"),
+            ("WALLET", wallet_tile_primary, wallet_tile_sub),
             ("BANK", f"{bank:,} MC", f"Econ Lv.{econ_level}"),
             ("STREAK & COOKIES", f"{daily_streak:,} days", f"Cookies: {cookies:,}"),
             ("CHAT MESSAGES", f"{messages:,}", f"Rank #{rank}"),

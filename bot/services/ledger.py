@@ -13,6 +13,9 @@ from bot.economy.engine import (
     add_wallet_cash,
     checked_amount,
     claim_daily,
+    ensure_not_in_debt,
+    format_mooncoin_balance,
+    is_infinite_keyword,
     manual_hunt,
     set_wallet_cash,
     sync_zoo_wallet,
@@ -133,6 +136,9 @@ def amount_ok(amount: int) -> None:
 
 
 def charge(wallet: UserEconomy, amount: int) -> None:
+    if wallet.infinite_balance:
+        return
+    ensure_not_in_debt(wallet)
     if wallet.wallet < amount:
         raise Problem.from_key(
             "economy.err.insufficient", amount=amount, balance=wallet.wallet
@@ -240,7 +246,9 @@ class Ledger:
                     detail=detail,
                     total=outcome.total_coins,
                     bonus=outcome.house_bonus + outcome.couple_daily_bonus,
-                    balance=wallet.wallet,
+                    balance=format_mooncoin_balance(
+                        wallet.wallet, wallet.infinite_balance
+                    ),
                 )
 
             return await self.repo.mutate(guild, (user,), run_daily)
@@ -304,7 +312,9 @@ class Ledger:
                 detail=detail,
                 total=total,
                 bonus=bonus,
-                balance=wallet.wallet,
+                balance=format_mooncoin_balance(
+                    wallet.wallet, wallet.infinite_balance
+                ),
             )
 
         return await self.repo.mutate(guild, (user,), run_work)
@@ -324,15 +334,16 @@ class Ledger:
                 raise Problem.from_key("economy.err.already_charm")
             price = CATALOG[norm].price
             charge(wallet, price)
-            await tx.log_economy_ledger(
-                guild,
-                user,
-                delta=-price,
-                account="wallet",
-                reason=f"shop_buy:{norm}",
-                balance_after=wallet.wallet,
-                ts=now,
-            )
+            if not wallet.infinite_balance:
+                await tx.log_economy_ledger(
+                    guild,
+                    user,
+                    delta=-price,
+                    account="wallet",
+                    reason=f"shop_buy:{norm}",
+                    balance_after=wallet.wallet,
+                    ts=now,
+                )
             if norm == "lootbox":
                 wallet.lootboxes += 1
                 zoo = await tx.get(UserZooData, guild, user)
@@ -353,7 +364,9 @@ class Ledger:
                 "economy.buy_receipt",
                 item=t(lang, f"economy.item_name.{norm}"),
                 price=price,
-                balance=wallet.wallet,
+                balance=format_mooncoin_balance(
+                    wallet.wallet, wallet.infinite_balance
+                ),
             )
 
         return await self.repo.mutate(guild, (user,), update)
@@ -367,57 +380,64 @@ class Ledger:
         async def update(tx: Transaction) -> str:
             thief = await tx.get(UserEconomy, guild, user)
             target = await tx.get(UserEconomy, guild, victim)
-            if min(thief.wallet, target.wallet) < 50:
+            ensure_not_in_debt(thief)
+            if (not thief.infinite_balance and thief.wallet < 50) or (
+                not target.infinite_balance and target.wallet < 50
+            ):
                 raise Problem.from_key("economy.err.rob_min")
             cooldown(thief, "rob", now, 3600, lang)
             if target.inventory.get("shield", 0):
                 consume(target, "shield")
                 detail = t(lang, "economy.rob_blocked")
             elif self.random.random() < 0.45:
-                take = min(300, target.wallet // 5)
-                add_wallet_cash(target, -take)
-                add_wallet_cash(thief, take)
-                await tx.log_economy_ledger(
-                    guild,
-                    victim,
-                    delta=-take,
-                    account="wallet",
-                    reason=f"robbed_by:{user}",
-                    balance_after=target.wallet,
-                    ts=now,
-                )
-                await tx.log_economy_ledger(
-                    guild,
-                    user,
-                    delta=take,
-                    account="wallet",
-                    reason=f"rob:{victim}",
-                    balance_after=thief.wallet,
-                    ts=now,
-                )
+                take = 300 if target.infinite_balance else min(300, target.wallet // 5)
+                if not target.infinite_balance:
+                    add_wallet_cash(target, -take)
+                    await tx.log_economy_ledger(
+                        guild,
+                        victim,
+                        delta=-take,
+                        account="wallet",
+                        reason=f"robbed_by:{user}",
+                        balance_after=target.wallet,
+                        ts=now,
+                    )
+                if not thief.infinite_balance:
+                    add_wallet_cash(thief, take)
+                    await tx.log_economy_ledger(
+                        guild,
+                        user,
+                        delta=take,
+                        account="wallet",
+                        reason=f"rob:{victim}",
+                        balance_after=thief.wallet,
+                        ts=now,
+                    )
                 detail = t(lang, "economy.rob_success", amount=take)
             else:
-                fine = thief.wallet // 10
-                add_wallet_cash(thief, -fine)
-                add_wallet_cash(target, fine)
-                await tx.log_economy_ledger(
-                    guild,
-                    user,
-                    delta=-fine,
-                    account="wallet",
-                    reason=f"rob_fine:{victim}",
-                    balance_after=thief.wallet,
-                    ts=now,
-                )
-                await tx.log_economy_ledger(
-                    guild,
-                    victim,
-                    delta=fine,
-                    account="wallet",
-                    reason=f"rob_compensation:{user}",
-                    balance_after=target.wallet,
-                    ts=now,
-                )
+                fine = 250 if thief.infinite_balance else thief.wallet // 10
+                if not thief.infinite_balance:
+                    add_wallet_cash(thief, -fine)
+                    await tx.log_economy_ledger(
+                        guild,
+                        user,
+                        delta=-fine,
+                        account="wallet",
+                        reason=f"rob_fine:{victim}",
+                        balance_after=thief.wallet,
+                        ts=now,
+                    )
+                if not target.infinite_balance:
+                    add_wallet_cash(target, fine)
+                    await tx.log_economy_ledger(
+                        guild,
+                        victim,
+                        delta=fine,
+                        account="wallet",
+                        reason=f"rob_compensation:{user}",
+                        balance_after=target.wallet,
+                        ts=now,
+                    )
                 detail = t(lang, "economy.rob_caught", victim=victim, fine=fine)
             await tx.put(thief)
             await tx.put(target)
@@ -444,12 +464,16 @@ class Ledger:
             "economy.coinflip_won" if won else "economy.coinflip_lost",
             landed=t(lang, f"economy.coinflip_side.{landed}"),
             bet=game.wager,
-            balance=user_wallet.wallet,
+            balance=format_mooncoin_balance(
+                user_wallet.wallet, user_wallet.infinite_balance
+            ),
         )
 
     async def bank_move(
         self, guild: int, user: int, action: str, amount: str
     ) -> tuple[int, str]:
+        if is_infinite_keyword(amount):
+            raise Problem.from_key("owo.amount")
         lang = await self._lang(guild)
         now = self.clock()
 
@@ -459,27 +483,41 @@ class Ledger:
             if not couple or user not in couple.partners:
                 raise Problem.from_key("marriage.err.not_active")
             deposit = action == "deposit"
-            moved = checked_amount(amount, wallet.wallet if deposit else couple.bank)
+            if deposit:
+                ensure_not_in_debt(wallet)
+                if wallet.infinite_balance:
+                    if str(amount).strip().lower() in {"all", "max", "half"}:
+                        raise Problem.from_key(
+                            "economy.err.give_inf_specify_amount"
+                        )
+                    moved = checked_amount(amount, MAX_AMOUNT)
+                else:
+                    moved = checked_amount(amount, wallet.wallet)
+            else:
+                moved = checked_amount(amount, couple.bank)
             amount_ok(moved)
             delta = moved if deposit else -moved
-            add_wallet_cash(wallet, -delta)
             couple.bank += delta
-            await tx.log_economy_ledger(
-                guild,
-                user,
-                delta=-delta,
-                account="wallet",
-                reason="couple_deposit" if deposit else "couple_withdraw",
-                balance_after=wallet.wallet,
-                ts=now,
-            )
+            if not wallet.infinite_balance:
+                add_wallet_cash(wallet, -delta)
+                await tx.log_economy_ledger(
+                    guild,
+                    user,
+                    delta=-delta,
+                    account="wallet",
+                    reason="couple_deposit" if deposit else "couple_withdraw",
+                    balance_after=wallet.wallet,
+                    ts=now,
+                )
             await tx.put(wallet)
             await tx.put(couple)
             return moved, t(
                 lang,
                 "marriage.bank_result",
                 bank=couple.bank,
-                balance=wallet.wallet,
+                balance=format_mooncoin_balance(
+                    wallet.wallet, wallet.infinite_balance
+                ),
             )
 
         return await self.repo.mutate(guild, (user,), update)
@@ -678,7 +716,20 @@ class Ledger:
     async def ranking(self, guild: int, couples: bool) -> str:
         lang = await self._lang(guild)
         model = CoupleData if couples else UserEconomy
-        rows = await self.repo.ranked(model, guild, 10)
+        rows = await self.repo.ranked(model, guild, None)
+        if not couples:
+            rows = sorted(
+                rows,
+                key=lambda r: (
+                    0 if bool(r.get("infinite_balance")) else 1,
+                    -(
+                        int(r.get("wallet", r.get("balance", 0)) or 0)
+                        + int(r.get("bank", 0) or 0)
+                    ),
+                    int(r.get("id") or 0),
+                ),
+            )
+        rows = rows[:10]
         unit = t(
             lang,
             "economy.leaderboard_unit_love"
@@ -692,7 +743,17 @@ class Ledger:
                 if couples
                 else f"<@{row['id']}>"
             )
-            value = row["love_points"] if couples else (row.get("wallet", row.get("balance", 0)) + row.get("bank", 0))
+            if not couples and bool(row.get("infinite_balance")):
+                lines.append(f"**{index}.** {who} • {format_mooncoin_balance(0, True)}")
+                continue
+            value = (
+                row["love_points"]
+                if couples
+                else (
+                    int(row.get("wallet", row.get("balance", 0)) or 0)
+                    + int(row.get("bank", 0) or 0)
+                )
+            )
             if couples and row.get("ring"):
                 ring_label = ring_display_name(row.get("ring"), lang)
                 lines.append(f"**{index}.** {who} • {value:,} {unit} • {ring_label}")
@@ -716,7 +777,11 @@ class Ledger:
             rows = sorted(
                 rows,
                 key=lambda r: (
-                    -(int(r.get("wallet") or r.get("balance") or 0) + int(r.get("bank") or 0)),
+                    0 if bool(r.get("infinite_balance")) else 1,
+                    -(
+                        int(r.get("wallet", r.get("balance", 0)) or 0)
+                        + int(r.get("bank", 0) or 0)
+                    ),
                     int(r.get("id") or 0),
                 ),
             )
@@ -734,37 +799,62 @@ class Ledger:
                     caller_value = (
                         int(row.get("love_points") or 0)
                         if couples
-                        else int(row.get("wallet") or r_bal(row)) + int(row.get("bank") or 0)
+                        else int(row.get("wallet", r_bal(row)) or 0)
+                        + int(row.get("bank") or 0)
                     )
                     break
         return rows[: max(1, limit)], caller_rank, caller_value
 
-    async def adjust_balance(
+    async def adjust_balance_state(
         self,
         guild: int,
         user: int,
         action: Literal["set", "add", "remove"],
-        amount: int,
-    ) -> tuple[int, int, int]:
-        if not 0 <= amount <= MAX_ADMIN_AMOUNT:
+        *,
+        is_inf: bool = False,
+        amount: int = 0,
+    ) -> tuple[int, bool, int, bool]:
+        if not is_inf and abs(int(amount)) > MAX_ADMIN_AMOUNT:
             raise Problem.from_key(
                 "economy.err.admin_amount_range", max_amount=MAX_ADMIN_AMOUNT
             )
         now = self.clock()
 
-        async def update(tx: Transaction) -> tuple[int, int, int]:
+        async def update(tx: Transaction) -> tuple[int, bool, int, bool]:
             wallet = await tx.get(UserEconomy, guild, user)
-            previous = wallet.wallet
-            if action == "set":
-                new_balance = amount
+            prev_wallet = wallet.wallet
+            prev_inf = bool(wallet.infinite_balance)
+
+            if is_inf:
+                if action in ("set", "add"):
+                    wallet.infinite_balance = True
+                    set_wallet_cash(wallet, max(0, prev_wallet))
+                else:
+                    raise Problem.from_key(
+                        "economy.err.setbal_remove_inf", user=f"<@{user}>"
+                    )
+            elif action == "set":
+                wallet.infinite_balance = False
+                set_wallet_cash(wallet, int(amount))
             elif action == "add":
-                new_balance = min(MAX_ADMIN_AMOUNT, previous + amount)
+                if wallet.infinite_balance:
+                    wallet.infinite_balance = True
+                    set_wallet_cash(wallet, max(0, prev_wallet))
+                else:
+                    capped = max(
+                        -MAX_ADMIN_AMOUNT,
+                        min(MAX_ADMIN_AMOUNT, prev_wallet + int(amount)),
+                    )
+                    set_wallet_cash(wallet, capped)
             elif action == "remove":
-                new_balance = max(0, previous - amount)
+                wallet.infinite_balance = False
+                base = 0 if prev_inf else prev_wallet
+                new_val = max(-MAX_ADMIN_AMOUNT, base - abs(int(amount)))
+                set_wallet_cash(wallet, new_val)
             else:
                 raise Problem.from_key("economy.err.setbal_action")
-            delta = new_balance - previous
-            set_wallet_cash(wallet, new_balance)
+
+            delta = wallet.wallet - prev_wallet
             if delta != 0:
                 await tx.log_economy_ledger(
                     guild,
@@ -776,6 +866,22 @@ class Ledger:
                     ts=now,
                 )
             await tx.put(wallet)
-            return previous, delta, new_balance
+            return prev_wallet, prev_inf, wallet.wallet, wallet.infinite_balance
 
         return await self.repo.mutate(guild, (user,), update)
+
+    async def adjust_balance(
+        self,
+        guild: int,
+        user: int,
+        action: Literal["set", "add", "remove"],
+        amount: int,
+    ) -> tuple[int, int, int]:
+        prev_w, _prev_inf, new_w, _new_inf = await self.adjust_balance_state(
+            guild,
+            user,
+            action,
+            is_inf=False,
+            amount=int(amount),
+        )
+        return prev_w, new_w - prev_w, new_w

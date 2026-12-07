@@ -13,7 +13,9 @@ from discord.ext import commands, tasks
 
 from bot.database.models import UpdateDraft, UpdateProgressRecord
 from bot.services.update_tracker import (
+    ReleaseDraft,
     build_manual_release,
+    generate_release_changelog,
     parse_update_duration,
     progress_interval,
 )
@@ -139,6 +141,26 @@ class UpdateTracker(MoonCog):
                 if record.status == "running":
                     delay = min(delay, max(0.1, record.end_at - self.clock()))
             await asyncio.sleep(delay)
+
+    async def generate_ai_release(
+        self,
+        *,
+        raw_changes: str,
+        version_title: str = "",
+        notes: str = "",
+    ) -> ReleaseDraft:
+        primary = (
+            self.bot.settings.gemini_update_model
+            or self.bot.settings.gemini_status_model
+        )
+        return await generate_release_changelog(
+            self.bot.gemini_pool,
+            raw_changes=raw_changes,
+            version_title=version_title,
+            notes=notes,
+            primary_model=primary,
+            fallback_model=self.bot.settings.voice_ai_fallback_model,
+        )
 
     async def publish_draft(
         self,

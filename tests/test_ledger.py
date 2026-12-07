@@ -388,7 +388,7 @@ class LedgerTests(unittest.IsolatedAsyncioTestCase):
             await self.ledger.adjust_balance(96, 403, "add", 500), (2500, 500, 3000)
         )
         self.assertEqual(
-            await self.ledger.adjust_balance(96, 403, "remove", 9999), (3000, -3000, 0)
+            await self.ledger.adjust_balance(96, 403, "remove", 9999), (3000, -9999, -6999)
         )
         await self.ledger.adjust_balance(96, 403, "set", 777)
 

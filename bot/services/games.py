@@ -18,6 +18,8 @@ from bot.database.models import DailyQuestProgress, UserEconomy
 from bot.economy.config import ECON
 from bot.economy.engine import (
     add_wallet_cash,
+    ensure_not_in_debt,
+    is_infinite_keyword,
     parse_wager_amount,
     record_daily_action,
 )
@@ -104,10 +106,21 @@ class Games:
 
             async def debit(tx: Transaction) -> int:
                 account = await tx.get(UserEconomy, guild, user)
+                ensure_not_in_debt(account)
+                if is_infinite_keyword(raw):
+                    bet_key = (
+                        "owo.coinflip_bet"
+                        if min_entry == ECON.COINFLIP_MIN_ENTRY
+                        else "owo.bet"
+                    )
+                    raise Problem.from_key(bet_key)
+                effective_wallet = (
+                    max_entry if account.infinite_balance else account.wallet
+                )
                 try:
                     amount = parse_wager_amount(
                         raw,
-                        account.wallet,
+                        effective_wallet,
                         min_entry=min_entry,
                         max_entry=max_entry,
                     )
@@ -123,17 +136,18 @@ class Games:
                         "owo.wait", ready=account.timers["next_game"]
                     )
                 account.timers["next_game"] = now + 5
-                add_wallet_cash(account, -amount)
                 account.game_token = token
-                await tx.log_economy_ledger(
-                    guild,
-                    user,
-                    delta=-amount,
-                    account="wallet",
-                    reason=f"arcade_entry:{kind}",
-                    balance_after=account.wallet,
-                    ts=now,
-                )
+                if not account.infinite_balance:
+                    add_wallet_cash(account, -amount)
+                    await tx.log_economy_ledger(
+                        guild,
+                        user,
+                        delta=-amount,
+                        account="wallet",
+                        reason=f"arcade_entry:{kind}",
+                        balance_after=account.wallet,
+                        ts=now,
+                    )
                 await tx.put(account)
                 return amount
 
@@ -150,22 +164,27 @@ class Games:
 
             async def debit(tx: Transaction) -> None:
                 account = await tx.get(UserEconomy, game.guild, game.user)
+                ensure_not_in_debt(account)
                 if (
                     account.game_token != game.token
-                    or game.wager > account.wallet
+                    or (
+                        not account.infinite_balance
+                        and game.wager > account.wallet
+                    )
                     or game.wager * 2 > ECON.MAX_ARCADE_ENTRY
                 ):
                     raise Problem.from_key("owo.bet")
-                add_wallet_cash(account, -game.wager)
-                await tx.log_economy_ledger(
-                    game.guild,
-                    game.user,
-                    delta=-game.wager,
-                    account="wallet",
-                    reason=f"arcade_double:{game.kind}",
-                    balance_after=account.wallet,
-                    ts=now,
-                )
+                if not account.infinite_balance:
+                    add_wallet_cash(account, -game.wager)
+                    await tx.log_economy_ledger(
+                        game.guild,
+                        game.user,
+                        delta=-game.wager,
+                        account="wallet",
+                        reason=f"arcade_double:{game.kind}",
+                        balance_after=account.wallet,
+                        ts=now,
+                    )
                 await tx.put(account)
 
             await self.ledger.repo.mutate(game.guild, (game.user,), debit)
@@ -181,7 +200,7 @@ class Games:
                     return False
                 account.game_token = ""
                 payout = max(0, int(credit))
-                if payout > 0:
+                if payout > 0 and not account.infinite_balance:
                     add_wallet_cash(account, payout)
                     await tx.log_economy_ledger(
                         game.guild,

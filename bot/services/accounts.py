@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TypeVar
+from typing import Any, TypeVar
 
 import discord
 from discord.ext import commands
@@ -30,9 +30,15 @@ async def accounts(
     return await repo.mutate(guild, ids, update)
 
 
+async def is_give_unlimited_owner(
+    bot: Any, guild: discord.Guild | None, user_id: int
+) -> bool:
+    return await is_owner_equivalent(bot, guild, int(user_id))
+
+
 async def is_give_limit_exempt(bot, member: discord.Member) -> bool:
     return (
-        await is_owner_equivalent(bot, member.guild, member)
+        await is_give_unlimited_owner(bot, member.guild, member.id)
         or member.guild_permissions.administrator
         or await check_bot_admin(bot, member, member.guild)
     )

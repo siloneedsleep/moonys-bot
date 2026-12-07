@@ -35,14 +35,15 @@ class StatusUpdate(MoonCog):
             if not notes:
                 raise GeminiError("status.no_notes")
             draft = await generate_status(
-                self.bot.settings.gemini_api_key,
+                None,
                 self.bot.settings.gemini_status_model,
                 notes,
                 pool=self.bot.gemini_pool,
-                fallback_model=self.bot.settings.gemini_model,
+                fallback_model=self.bot.settings.voice_ai_fallback_model,
             )
         except GeminiError as exc:
-            view = ComponentV2Factory.build_card(title=t(lang, "status.title"), sections=[t(lang, exc.key)], accent_color=V2Palette.DANGER)
+            accent = V2Palette.WARNING if exc.key == "ask.missing" else V2Palette.DANGER
+            view = ComponentV2Factory.build_card(title=t(lang, "status.title"), sections=[t(lang, exc.key)], accent_color=accent)
         else:
             role = detect_notification_role(guild.roles)
             view = StatusPreview(self.bot, guild, ctx.author.id, draft, notes, role.id if role else None, lang)

@@ -13,6 +13,7 @@ ALLOWED_GUILD_ID = 1363104385135153192
 DEFAULT_TARGET_GUILD_ID = ALLOWED_GUILD_ID
 ALLOWED_GUILD_IDS: frozenset[int] = frozenset({ALLOWED_GUILD_ID})
 BUG_REPORT_FALLBACK_CHANNEL_ID: int = 1578032712822825140
+DEFAULT_LEVEL_UP_CHANNEL_ID: int = 1576965922059718727
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,6 +34,7 @@ class Settings:
     voice_ai_fallback_model: str = DEFAULT_VOICE_AI_FALLBACK_MODEL
     gemini_keys_file: Path = field(default_factory=lambda: Path(DEFAULT_GEMINI_KEYS_FILE))
     bug_report_fallback_channel_id: int = BUG_REPORT_FALLBACK_CHANNEL_ID
+    level_up_channel_id: int = DEFAULT_LEVEL_UP_CHANNEL_ID
 
     @property
     def dev_guild_id(self) -> int | None:
@@ -60,6 +62,12 @@ class Settings:
             if fallback_ch_raw.isdigit() and int(fallback_ch_raw) > 0
             else BUG_REPORT_FALLBACK_CHANNEL_ID
         )
+        level_up_ch_raw = os.getenv("LEVEL_UP_CHANNEL_ID", "").strip()
+        level_up_ch_id = (
+            int(level_up_ch_raw)
+            if level_up_ch_raw.isdigit() and int(level_up_ch_raw) > 0
+            else DEFAULT_LEVEL_UP_CHANNEL_ID
+        )
         prefix_raw = os.getenv("COMMAND_PREFIX", "").strip()
         prefix = (
             DEFAULT_PREFIX
@@ -84,4 +92,5 @@ class Settings:
             or DEFAULT_VOICE_AI_FALLBACK_MODEL,
             Path(os.getenv("GEMINI_KEYS_FILE", "").strip() or DEFAULT_GEMINI_KEYS_FILE),
             fallback_ch_id,
+            level_up_ch_id,
         )

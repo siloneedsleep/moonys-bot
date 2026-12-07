@@ -12,17 +12,26 @@ from discord.ext.commands.view import StringView
 
 from bot.cogs.animals import Animals
 from bot.database.adapter import Transaction
-from bot.database.models import CoupleData, UserEconomy
+from bot.database.models import (
+    REDEEM_CODE_RE,
+    CoupleData,
+    UserEconomy,
+    normalize_redeem_code,
+)
 from bot.economy.config import ECON
 from bot.economy.engine import (
     add_wallet_cash,
     apply_xp_gain,
     checked_amount,
+    ensure_not_in_debt,
+    format_mooncoin_balance,
+    is_infinite_keyword,
     move_personal_bank,
     parse_amount,
     parse_give_arguments,
+    parse_setbal_inputs,
 )
-from bot.services.accounts import card
+from bot.services.accounts import card, is_give_unlimited_owner
 from bot.services.ledger import MAX_ADMIN_AMOUNT, consume, normalize_item_key
 from bot.services.progression import (
     MAX_BET,
@@ -52,6 +61,7 @@ from bot.utils.checks import (
     require_guild_owner,
     restriction,
 )
+from bot.utils.debt_guard import debt_notification_scope, is_user_in_debt
 from bot.utils.discord_io import Problem, acknowledge, api, attempt
 from bot.utils.i18n import guild_lang, t
 
@@ -61,6 +71,8 @@ __all__ = [
     "MIN_BET",
     "MIN_ENTRY",
     "Economy",
+    "format_mooncoin_balance",
+    "is_give_unlimited_owner",
     "parse_amount",
     "parse_bet_amount",
     "setup",
@@ -83,6 +95,25 @@ def _install_order_independent_give(cmd: commands.HybridCommand[Any, ..., Any]) 
                 reordered = f"{target_tok} {amount_tok}{rest}"
                 if reordered != raw:
                     ctx.view = StringView(reordered)
+        await original_parse(ctx)
+
+    cmd._parse_arguments = _wrapped_parse  # type: ignore[method-assign]
+
+
+def _install_order_independent_setbal(cmd: commands.HybridCommand[Any, ..., Any]) -> None:
+    original_parse = cmd._parse_arguments
+
+    async def _wrapped_parse(ctx: commands.Context[Any]) -> None:
+        if ctx.interaction is None and ctx.view is not None:
+            raw = ctx.view.buffer[ctx.view.index :].strip()
+            normalized = re.sub(
+                r"\b(vô\s+cực|vo\s+cuc)\b",
+                "vocuc",
+                raw,
+                flags=re.IGNORECASE,
+            )
+            if normalized != raw:
+                ctx.view = StringView(normalized)
         await original_parse(ctx)
 
     cmd._parse_arguments = _wrapped_parse  # type: ignore[method-assign]
@@ -203,16 +234,17 @@ class DropView(discord.ui.LayoutView):
                 drop = wallet.pending_drops.pop(self.token, None)
                 if drop:
                     amt = int(drop["amount"])
-                    add_wallet_cash(wallet, amt)
-                    await tx.log_economy_ledger(
-                        self.guild_id,
-                        self.sender_id,
-                        delta=amt,
-                        account="wallet",
-                        reason="drop_refund",
-                        balance_after=wallet.wallet,
-                        ts=now,
-                    )
+                    if drop.get("deducted", 1):
+                        add_wallet_cash(wallet, amt)
+                        await tx.log_economy_ledger(
+                            self.guild_id,
+                            self.sender_id,
+                            delta=amt,
+                            account="wallet",
+                            reason="drop_refund",
+                            balance_after=wallet.wallet,
+                            ts=now,
+                        )
                     await tx.put(wallet)
 
             await self.bot.db.mutate(self.guild_id, (self.sender_id,), credit)
@@ -243,6 +275,8 @@ class Economy(MoonCog):
         super().__init__(bot)
         if isinstance(self.give, commands.HybridCommand):
             _install_order_independent_give(self.give)
+        if isinstance(self.setbal, commands.HybridCommand):
+            _install_order_independent_setbal(self.setbal)
 
     async def cog_load(self) -> None:
         self.recover_drops.start()
@@ -269,7 +303,8 @@ class Economy(MoonCog):
                     refunded = 0
                     for token, drop in list(wallet.pending_drops.items()):
                         if drop.get("expires", 0) <= now:
-                            refunded += int(drop["amount"])
+                            if drop.get("deducted", 1):
+                                refunded += int(drop["amount"])
                             del wallet.pending_drops[token]
                     if refunded > 0:
                         add_wallet_cash(wallet, refunded)
@@ -324,9 +359,14 @@ class Economy(MoonCog):
         guild = guild_of(ctx)
         lang = await guild_lang(self.bot, guild.id)
         is_booster = getattr(ctx.author, "premium_since", None) is not None
-        body = await self.bot.ledger.earn(
-            guild.id, ctx.author.id, action, is_booster=is_booster
-        )
+        with debt_notification_scope(
+            ctx.channel
+            if isinstance(getattr(ctx, "channel", None), discord.abc.Messageable)
+            else None
+        ):
+            body = await self.bot.ledger.earn(
+                guild.id, ctx.author.id, action, is_booster=is_booster
+            )
         wallet = await self.bot.db.get(UserEconomy, guild.id, ctx.author.id)
         v2_card = build_earn_v2_card(
             guild, ctx.author, action, body, wallet, lang=lang
@@ -348,13 +388,118 @@ class Economy(MoonCog):
         """Săn thú thủ công (-5 MoonCoin, 5% rơi Lootbox)."""
         await self.bot.cog(Animals).hunt_animals(ctx)
 
+    @hybrid("ECONOMY", aliases=["giftcode", "nhapcode", "code"])
+    @app_commands.describe(code="Mã giftcode muốn nhập (vd: MOONYS2027)")
+    async def redeem(self, ctx: commands.Context[Any], code: str) -> None:
+        """Nhập mã giftcode để nhận thưởng MoonCoin, EXP hoặc Bông Tuyết."""
+        guild = guild_of(ctx)
+        lang = await guild_lang(self.bot, guild.id)
+        is_slash = ctx.interaction is not None
+        norm_code = normalize_redeem_code(code)
+
+        async def _reject(key: str, *, danger: bool = False, **fmt: Any) -> None:
+            card_view = ComponentV2Factory.build_card(
+                title=t(lang, "redeem.title"),
+                emoji="🚫" if danger else "⚠️",
+                sections=[t(lang, key, **fmt)],
+                accent_color=V2Palette.DANGER if danger else V2Palette.WARNING,
+                brand=guild.name,
+                lang=lang,
+            )
+            await ComponentV2Factory.send_v2(
+                ctx,
+                card_view,
+                private=is_slash,
+                allowed_mentions=discord.AllowedMentions.none(),
+                action="Từ chối nhập giftcode",
+            )
+
+        if not REDEEM_CODE_RE.fullmatch(norm_code):
+            await _reject("redeem.err.not_found", code=norm_code or code)
+            return
+
+        notify_ch = (
+            ctx.channel
+            if isinstance(getattr(ctx, "channel", None), discord.abc.Messageable)
+            else None
+        )
+        now = float(self.bot.ledger.clock())
+        with debt_notification_scope(notify_ch):
+            status, record, wallet, _cleared = await self.bot.db.redeem_code_atomic(
+                guild.id, norm_code, ctx.author.id, now=now
+            )
+
+        if status == "not_found" or record is None:
+            await _reject("redeem.err.not_found", code=norm_code)
+            return
+        if status == "expired":
+            await _reject("redeem.err.expired", danger=True, code=record.code)
+            return
+        if status == "already_claimed":
+            await _reject("redeem.err.already_claimed", code=record.code)
+            return
+        if status == "exhausted":
+            await _reject("redeem.err.exhausted", danger=True, code=record.code)
+            return
+
+        reward_lines: list[str] = []
+        if record.mooncoin > 0:
+            reward_lines.append(f"• 🪙 **+{record.mooncoin:,} MoonCoin**")
+        if record.xp > 0:
+            reward_lines.append(f"• ✨ **+{record.xp:,} EXP**")
+        if record.snowflakes > 0:
+            reward_lines.append(f"• ❄️ **+{record.snowflakes:,} Bông Tuyết**")
+        rewards_block = "\n".join(reward_lines)
+
+        note_line = (
+            f"\n📝 **{t(lang, 'redeem.note_label')}:** {discord.utils.escape_mentions(record.note)}"
+            if record.note
+            else ""
+        )
+        balance_text = format_mooncoin_balance(
+            wallet.wallet if wallet is not None else 0,
+            wallet.infinite_balance if wallet is not None else False,
+        )
+        remaining = max(0, record.max_uses - record.used_count)
+        success_body = t(
+            lang,
+            "redeem.success_body",
+            code=record.code,
+            note_line=note_line,
+            rewards=rewards_block,
+            balance=balance_text,
+            remaining=remaining,
+            max_uses=record.max_uses,
+        )
+        success_view = ComponentV2Factory.build_card(
+            title=t(lang, "redeem.success_title"),
+            sections=[success_body],
+            accent_color=V2Palette.SUCCESS,
+            footer_text=ctx.author.display_name,
+            brand=guild.name,
+            lang=lang,
+        )
+        await ComponentV2Factory.send_v2(
+            ctx,
+            success_view,
+            allowed_mentions=discord.AllowedMentions.none(),
+            action="Gửi kết quả nhập giftcode thành công",
+        )
+
     @hybrid("ECONOMY", aliases=["s", "cuahang"])
     async def shop(self, ctx: commands.Context) -> None:
         """Xem danh sách vật phẩm trong cửa hàng MoonCoin."""
         guild = guild_of(ctx)
         lang = await guild_lang(self.bot, guild.id)
         wallet = await self.bot.db.get(UserEconomy, guild.id, ctx.author.id)
-        view = ShopV2View(self.bot, guild, ctx.author, wallet.wallet, lang=lang)
+        view = ShopV2View(
+            self.bot,
+            guild,
+            ctx.author,
+            wallet.wallet,
+            infinite=wallet.infinite_balance,
+            lang=lang,
+        )
         await ComponentV2Factory.send_v2(ctx, view, action="Gửi cửa hàng MoonCoin")
 
     @hybrid("ECONOMY", aliases=["mua"])
@@ -698,57 +843,95 @@ class Economy(MoonCog):
     @is_guild_owner()
     @app_commands.choices(
         action=[
-            app_commands.Choice(name="Đặt số dư (Set)", value="set"),
-            app_commands.Choice(name="Cộng thêm (Add)", value="add"),
-            app_commands.Choice(name="Trừ bớt (Remove)", value="remove"),
+            app_commands.Choice(name="Đặt mới (set)", value="set"),
+            app_commands.Choice(name="Cộng thêm (add)", value="add"),
+            app_commands.Choice(name="Trừ / Ghi nợ (remove)", value="remove"),
         ]
     )
     @app_commands.describe(
-        user="Thành viên cần điều chỉnh số dư MoonCoin",
-        action="Thao tác: Đặt số dư (set), Cộng thêm (add), hoặc Trừ bớt (remove)",
-        amount="Số MoonCoin áp dụng (0 - 100,000,000,000)",
+        member="Thành viên cần điều chỉnh số dư MoonCoin",
+        amount="Số MoonCoin (vd: 5000, 50k, -5000, inf / vô cực)",
+        action="Thao tác: Đặt mới (set), Cộng thêm (add), hoặc Trừ / Ghi nợ (remove)",
     )
     async def setbal(
         self,
-        ctx: commands.Context,
-        user: discord.Member,
-        action: str,
+        ctx: commands.Context[Any],
+        member: discord.Member,
         amount: str,
+        action: str = "set",
     ) -> None:
-        """Đặt, cộng hoặc trừ số dư MoonCoin của thành viên."""
+        """Đặt, cộng, trừ/ghi nợ hoặc cấp số dư Vô Cực MoonCoin cho thành viên."""
         guild = guild_of(ctx)
         await require_guild_owner(self.bot, guild, ctx.author)
-        if user.bot:
+        if member.bot:
             raise Problem.from_key("economy.err.human_member")
         lang = await guild_lang(self.bot, guild.id)
-        norm_action = str(action).strip().lower()
-        if norm_action not in ("set", "add", "remove"):
-            raise Problem.from_key("economy.err.setbal_action")
-        parsed = checked_amount(amount, MAX_ADMIN_AMOUNT, zero=True)
-
-        previous, delta, new_balance = await self.bot.ledger.adjust_balance(
-            guild.id,
-            user.id,
-            norm_action,  # type: ignore[arg-type]
-            parsed,
+        norm_action, is_inf, parsed_val = parse_setbal_inputs(
+            amount, action, max_amount=MAX_ADMIN_AMOUNT
         )
-        delta_text = f"+{delta:,}" if delta > 0 else f"{delta:,}"
+
+        if is_inf and norm_action == "remove":
+            warn_card = ComponentV2Factory.build_card(
+                title=t(lang, "economy.setbal_warn_title"),
+                emoji="⚠️",
+                sections=[
+                    t(
+                        lang,
+                        "economy.err.setbal_remove_inf",
+                        user=member.mention,
+                    )
+                ],
+                accent_color=V2Palette.WARNING,
+                brand=guild.name,
+                lang=lang,
+            )
+            await ComponentV2Factory.send_v2(
+                ctx,
+                warn_card,
+                allowed_mentions=discord.AllowedMentions.none(),
+                action="Gửi cảnh báo gỡ trạng thái vô cực",
+            )
+            return
+
+        prev_wallet, prev_inf, new_wallet, new_inf = (
+            await self.bot.ledger.adjust_balance_state(
+                guild.id,
+                member.id,
+                norm_action,
+                is_inf=is_inf,
+                amount=parsed_val,
+            )
+        )
+        previous_text = format_mooncoin_balance(prev_wallet, prev_inf)
+        new_text = format_mooncoin_balance(new_wallet, new_inf)
+        if new_inf:
+            delta_text = "∞ (Vô Cực)"
+        elif prev_inf:
+            delta_text = f"∞ → {new_wallet:,} MC"
+        else:
+            diff = new_wallet - prev_wallet
+            delta_text = f"+{diff:,} MC" if diff > 0 else f"{diff:,} MC"
+
+        in_debt = not new_inf and new_wallet < 0
         v2_card = ComponentV2Factory.build_card(
-            title=t(lang, "economy.setbal_title"),
-            emoji="🪙",
+            title=t(
+                lang,
+                "economy.setbal_debt_title" if in_debt else "economy.setbal_title",
+            ),
+            emoji="🔴" if in_debt else "🪙",
             sections=[
                 t(
                     lang,
                     "economy.setbal_body",
-                    user=user.mention,
+                    user=member.mention,
                     action=t(lang, f"economy.setbal_action.{norm_action}"),
-                    previous=previous,
+                    previous=previous_text,
                     delta=delta_text,
-                    new_balance=new_balance,
+                    new_balance=new_text,
                     actor=ctx.author.mention,
                 )
             ],
-            accent_color=V2Palette.SUCCESS,
+            accent_color=V2Palette.WARNING if in_debt else V2Palette.SUCCESS,
             brand=guild.name,
             lang=lang,
         )
@@ -778,9 +961,51 @@ class Economy(MoonCog):
             raise Problem.from_key("economy.err.human_member")
         if member.id == ctx.author.id:
             raise Problem.from_key("economy.err.choose_other")
+        if is_infinite_keyword(amount):
+            raise Problem.from_key("economy.err.give_no_inf")
         wallet = await self.bot.db.get(UserEconomy, guild.id, ctx.author.id)
-        value = checked_amount(amount, wallet.wallet)
+        ensure_not_in_debt(wallet)
         lang = await guild_lang(self.bot, guild.id)
+        receiver_wallet = await self.bot.db.get(UserEconomy, guild.id, member.id)
+        if is_user_in_debt(receiver_wallet):
+            blocked_card = ComponentV2Factory.build_card(
+                title=t(lang, "owo.give"),
+                emoji="🚫",
+                sections=[
+                    t(
+                        lang,
+                        "economy.err.receiver_in_debt",
+                        user_id=member.id,
+                        debt=format_mooncoin_balance(receiver_wallet.wallet, False),
+                    )
+                ],
+                accent_color=V2Palette.DANGER,
+                brand=guild.name,
+                lang=lang,
+            )
+            await ComponentV2Factory.send_v2(
+                ctx,
+                blocked_card,
+                private=ctx.interaction is not None,
+                allowed_mentions=discord.AllowedMentions.none(),
+                action="Chặn chuyển tiền cho người đang nợ",
+            )
+            return
+        owner_unlimited = await is_give_unlimited_owner(
+            self.bot, guild, ctx.author.id
+        ) or await is_give_unlimited_owner(self.bot, guild, member.id)
+        if wallet.infinite_balance:
+            if str(amount).strip().lower() in {"all", "max", "half"}:
+                raise Problem.from_key("economy.err.give_inf_specify_amount")
+            cap = None if owner_unlimited else 1_000_000_000
+            value = checked_amount(amount, cap)
+        else:
+            cap = (
+                wallet.wallet
+                if owner_unlimited
+                else min(wallet.wallet, 1_000_000_000)
+            )
+            value = checked_amount(amount, cap)
         view = GiveConfirmationView(
             self.bot, guild, member_of(ctx), member, value, lang=lang
         )
@@ -792,6 +1017,8 @@ class Economy(MoonCog):
     @hybrid("ECONOMY", with_app_command=False)
     async def drop(self, ctx: commands.Context, amount: str) -> None:
         """Thả MoonCoin cho người khác nhặt trong 60 giây."""
+        if is_infinite_keyword(amount):
+            raise Problem.from_key("owo.amount")
         guild = guild_of(ctx)
         lang = await guild_lang(self.bot, guild.id)
         token = secrets.token_hex(12)
@@ -799,18 +1026,33 @@ class Economy(MoonCog):
 
         async def debit(tx: Transaction) -> int:
             wallet = await tx.get(UserEconomy, guild.id, ctx.author.id)
-            value = checked_amount(amount, wallet.wallet)
-            add_wallet_cash(wallet, -value)
-            wallet.pending_drops[token] = {"amount": value, "expires": now + 60}
-            await tx.log_economy_ledger(
-                guild.id,
-                ctx.author.id,
-                delta=-value,
-                account="wallet",
-                reason="drop_hold",
-                balance_after=wallet.wallet,
-                ts=now,
-            )
+            ensure_not_in_debt(wallet)
+            if wallet.infinite_balance:
+                if str(amount).strip().lower() in {"all", "max", "half"}:
+                    raise Problem.from_key("economy.err.give_inf_specify_amount")
+                value = checked_amount(amount, 1_000_000_000)
+                wallet.pending_drops[token] = {
+                    "amount": value,
+                    "expires": now + 60,
+                    "deducted": 0,
+                }
+            else:
+                value = checked_amount(amount, wallet.wallet)
+                add_wallet_cash(wallet, -value)
+                wallet.pending_drops[token] = {
+                    "amount": value,
+                    "expires": now + 60,
+                    "deducted": 1,
+                }
+                await tx.log_economy_ledger(
+                    guild.id,
+                    ctx.author.id,
+                    delta=-value,
+                    account="wallet",
+                    reason="drop_hold",
+                    balance_after=wallet.wallet,
+                    ts=now,
+                )
             await tx.put(wallet)
             return value
 
@@ -855,7 +1097,11 @@ class Economy(MoonCog):
                     tx, guild.id, ctx.author.id, action, amount, now=now
                 ),
             )
-        await card(ctx, "owo.bank", f"👛 {user.wallet:,} MC · 🏦 {user.bank:,} MC")
+        await card(
+            ctx,
+            "owo.bank",
+            f"👛 {format_mooncoin_balance(user.wallet, user.infinite_balance)} · 🏦 {user.bank:,} MC",
+        )
 
     @commands.command(name="dep", extras={"category": "ECONOMY"})
     async def deposit(self, ctx: commands.Context, amount: str) -> None:
