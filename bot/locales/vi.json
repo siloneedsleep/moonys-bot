@@ -2031,5 +2031,16 @@
   "tet.config.modal_title": "Giới Hạn Cược Bầu Cua",
   "tet.config.modal_min_label": "Mức cược tối thiểu (MoonCoin)",
   "tet.config.modal_max_label": "Mức cược tối đa mỗi ván (MoonCoin)",
-  "tet.config.err_invalid_limits": "❌ Giới hạn cược không hợp lệ (`1 <= tối thiểu <= tối đa <= 100,000,000`)."
+  "tet.config.err_invalid_limits": "❌ Giới hạn cược không hợp lệ (`1 <= tối thiểu <= tối đa <= 100,000,000`).",
+  "help.cmd.miniapp": "Mở Moonys Mini App & Web Hub đồng bộ trực tiếp ví MoonCoin, Hôn nhân, Giftcode & Sảnh Game.",
+  "miniapp.title": "MOONYS MINI APP & WEB HUB",
+  "miniapp.subtitle": "Đồng bộ thời gian thực cùng hệ sinh thái Moonys BOT",
+  "miniapp.body": "• **Thành viên:** {user}\n• **Ví MoonCoin:** `{balance}` *(Ngân hàng: `{bank} MC`)*\n• **Cấp độ:** **Level {level}** · `{xp_bar}` `{xp}/{xp_req} EXP`\n• **Trạng thái tài khoản:** {debt_status}\n\n{voice_hint}",
+  "miniapp.debt_status_ok": "🟢 Bình thường — Mở khóa đầy đủ Sảnh Game & Kèo cược",
+  "miniapp.debt_status_debt": "🔴 Đang nợ `{debt} MC` — Vẫn mở Daily, Work, Giftcode & Giao hữu miễn phí để xóa nợ",
+  "miniapp.voice_ready": "🎮 **Đã phát hiện kênh thoại:** Nhấn nút bên dưới để mở Moonys Activity trực tiếp ngay trong phòng Voice!",
+  "miniapp.voice_tip": "💡 *Mẹo:* Vào một kênh thoại trước khi gõ `/miniapp` (hoặc `mapp`) để nhận liên kết mở nhanh Mini App trong Voice.",
+  "miniapp.btn_voice": "🎮 Mở Mini App Trong Voice",
+  "miniapp.btn_web": "🌐 Mở Moonys Web App",
+  "miniapp.btn_profile": "👤 Hồ Sơ Công Khai"
 }

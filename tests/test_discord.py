@@ -170,9 +170,10 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_command_inventory_and_setup_payloads(self) -> None:
-        self.assertEqual(len(self.bot.cogs), 41)
+        self.assertEqual(len(self.bot.cogs), 42)
         self.assertLessEqual(len(self.bot.tree.get_commands()), 100)
         self.assertIsNone(self.bot.help_command)
+        self.assertIn("bot.cogs.miniapp", self.bot.extensions)
         self.assertIn("bot.cogs.tet", self.bot.extensions)
         self.assertIn("bot.cogs.quests", self.bot.extensions)
         self.assertIn("bot.cogs.bug_report", self.bot.extensions)

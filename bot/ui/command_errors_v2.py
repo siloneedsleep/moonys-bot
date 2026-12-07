@@ -40,6 +40,7 @@ MEMBER_V2_COMMANDS = frozenset(
         "gieoque",
         "tettop",
         "tetconfig",
+        "miniapp",
     }
 )
 

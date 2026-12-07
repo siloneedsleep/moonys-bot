@@ -55,6 +55,10 @@ DEBT_ALLOWED_QUALIFIED_NAMES: frozenset[str] = frozenset(
         "level",
         "rank",
         "help",
+        "miniapp",
+        "app",
+        "activity",
+        "web",
         "setbal",
         "admin",
     }

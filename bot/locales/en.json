@@ -2031,5 +2031,16 @@
   "tet.config.modal_title": "Bau Cua Bet Limits",
   "tet.config.modal_min_label": "Minimum bet (MoonCoin)",
   "tet.config.modal_max_label": "Maximum bet per round (MoonCoin)",
-  "tet.config.err_invalid_limits": "❌ Invalid bet limits (`1 <= min <= max <= 100,000,000`)."
+  "tet.config.err_invalid_limits": "❌ Invalid bet limits (`1 <= min <= max <= 100,000,000`).",
+  "help.cmd.miniapp": "Launch the Moonys Mini App & Web Hub synced live with MoonCoin, Marriage, Giftcodes & Game Hub.",
+  "miniapp.title": "MOONYS MINI APP & WEB HUB",
+  "miniapp.subtitle": "Real-time two-way sync with the Moonys BOT ecosystem",
+  "miniapp.body": "• **Member:** {user}\n• **MoonCoin Wallet:** `{balance}` *(Bank: `{bank} MC`)*\n• **Progression:** **Level {level}** · `{xp_bar}` `{xp}/{xp_req} EXP`\n• **Account Status:** {debt_status}\n\n{voice_hint}",
+  "miniapp.debt_status_ok": "🟢 Active — Full Game Hub & MoonCoin Wagers unlocked",
+  "miniapp.debt_status_debt": "🔴 In debt (`{debt} MC`) — Daily, Work, Giftcodes & Free Play remain open to clear debt",
+  "miniapp.voice_ready": "🎮 **Voice channel detected:** Click the button below to launch the Moonys Activity right inside your Voice room!",
+  "miniapp.voice_tip": "💡 *Tip:* Join a voice channel before running `/miniapp` (or `mapp`) to get a direct Voice Activity invite link.",
+  "miniapp.btn_voice": "🎮 Launch Mini App in Voice",
+  "miniapp.btn_web": "🌐 Open Moonys Web App",
+  "miniapp.btn_profile": "👤 Public Profile"
 }
