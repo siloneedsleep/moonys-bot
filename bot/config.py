@@ -14,6 +14,7 @@ DEFAULT_TARGET_GUILD_ID = ALLOWED_GUILD_ID
 ALLOWED_GUILD_IDS: frozenset[int] = frozenset({ALLOWED_GUILD_ID})
 BUG_REPORT_FALLBACK_CHANNEL_ID: int = 1578032712822825140
 DEFAULT_LEVEL_UP_CHANNEL_ID: int = 1576965922059718727
+DEFAULT_LOAN_REMINDER_CHANNEL_ID: int = 1579511565865197701
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,6 +36,7 @@ class Settings:
     gemini_keys_file: Path = field(default_factory=lambda: Path(DEFAULT_GEMINI_KEYS_FILE))
     bug_report_fallback_channel_id: int = BUG_REPORT_FALLBACK_CHANNEL_ID
     level_up_channel_id: int = DEFAULT_LEVEL_UP_CHANNEL_ID
+    loan_reminder_channel_id: int = DEFAULT_LOAN_REMINDER_CHANNEL_ID
 
     @property
     def dev_guild_id(self) -> int | None:
@@ -68,6 +70,12 @@ class Settings:
             if level_up_ch_raw.isdigit() and int(level_up_ch_raw) > 0
             else DEFAULT_LEVEL_UP_CHANNEL_ID
         )
+        loan_rem_ch_raw = os.getenv("LOAN_REMINDER_CHANNEL_ID", "").strip()
+        loan_rem_ch_id = (
+            int(loan_rem_ch_raw)
+            if loan_rem_ch_raw.isdigit() and int(loan_rem_ch_raw) > 0
+            else DEFAULT_LOAN_REMINDER_CHANNEL_ID
+        )
         prefix_raw = os.getenv("COMMAND_PREFIX", "").strip()
         prefix = (
             DEFAULT_PREFIX
@@ -93,4 +101,5 @@ class Settings:
             Path(os.getenv("GEMINI_KEYS_FILE", "").strip() or DEFAULT_GEMINI_KEYS_FILE),
             fallback_ch_id,
             level_up_ch_id,
+            loan_rem_ch_id,
         )

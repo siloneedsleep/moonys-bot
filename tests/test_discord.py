@@ -170,9 +170,11 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_command_inventory_and_setup_payloads(self) -> None:
-        self.assertEqual(len(self.bot.cogs), 42)
+        self.assertEqual(len(self.bot.cogs), 44)
         self.assertLessEqual(len(self.bot.tree.get_commands()), 100)
         self.assertIsNone(self.bot.help_command)
+        self.assertIn("bot.cogs.loan", self.bot.extensions)
+        self.assertIn("bot.cogs.web_sync", self.bot.extensions)
         self.assertIn("bot.cogs.miniapp", self.bot.extensions)
         self.assertIn("bot.cogs.tet", self.bot.extensions)
         self.assertIn("bot.cogs.quests", self.bot.extensions)
@@ -266,6 +268,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             "warn",
             "warnings",
             "welcome",
+            "voan",
         ):
             self.assertIsNotNone(self.bot.get_command(name))
             self.assertIsNotNone(self.bot.tree.get_command(name))
@@ -4032,12 +4035,12 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("ơi đâu rồi", back_embed.description)
         self.assertIsNone(await self.bot.db.find(UserAFKData, guild.id, member_a.id))
 
-        # 2. /setbal locked to Owner Server / Owner BOT; supports set, add, remove (clamped at 0)
+        # 2. /setbal locked to Bot Admin / Owner Server / Owner BOT; supports set, add, remove (negative debt)
         with self.assertRaises(RankDenied) as sb_err:
             await econ_cog.setbal.callback(
                 econ_cog, _make_ctx(member_a), member_b, "set", 500
             )
-        self.assertEqual(sb_err.exception.rank, "Owner Server")
+        self.assertEqual(sb_err.exception.rank, "Bot Admin")
         with self.assertRaises(Problem):
             await econ_cog.setbal.callback(
                 econ_cog, _make_ctx(guild_owner), bot_member, "set", 500
@@ -4290,7 +4293,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
 
         # 5. /help visibility & compact badges
         owner_vis = await help_cog._visible_commands(guild_owner)
-        self.assertEqual(owner_vis["setbal"].badge, "[Owner Server]")
+        self.assertEqual(owner_vis["setbal"].badge, "[Bot Admin]")
         self.assertIn("afk", await help_cog._visible_commands(member_a))
         self.assertNotIn("ban", await help_cog._visible_commands(member_a))
         self.assertIn("ban", await help_cog._visible_commands(mod_member))
@@ -4693,11 +4696,11 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             await cog.on_message(msg1)
             msg1.reply.assert_awaited_once()
             r_kwargs = msg1.reply.await_args.kwargs
-            self.assertFalse(r_kwargs["mention_author"])
-            self.assertTrue(r_kwargs["allowed_mentions"].users)
-            self.assertEqual(r_kwargs["allowed_mentions"].users, [member_regular])
-            self.assertFalse(r_kwargs["allowed_mentions"].roles)
+            self.assertTrue(r_kwargs["mention_author"])
+            self.assertIs(r_kwargs["allowed_mentions"].users, True)
+            self.assertIs(r_kwargs["allowed_mentions"].roles, True)
             self.assertFalse(r_kwargs["allowed_mentions"].everyone)
+            self.assertTrue(r_kwargs["allowed_mentions"].replied_user)
             self.assertIn(f"<@{member_regular.id}>", r_kwargs["content"])
             self.assertIn(member_regular.display_name, r_kwargs["content"])
             self.assertIn("<#201>", r_kwargs["content"])

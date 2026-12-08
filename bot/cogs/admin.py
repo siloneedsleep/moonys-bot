@@ -62,6 +62,7 @@ from bot.utils.i18n import (
     normalize_lang,
     t,
 )
+from bot.utils.mention_helper import resolve_guild_mentions
 from bot.utils.time_parser import parse_duration
 
 if TYPE_CHECKING:
@@ -83,35 +84,7 @@ def typing_delay(text: str) -> float:
     return min(max(len(text) * 0.04, 0.8), 3.5)
 
 
-def _resolve_mentions(guild: discord.Guild, text: str) -> str:
-    if "@" not in text:
-        return text
-    lower_text = text.lower()
-    entries: dict[str, str] = {}
-    for member in guild.members:
-        mention = f"<@{member.id}>"
-        for raw_name in (member.name, member.global_name, member.display_name):
-            if not raw_name:
-                continue
-            key = raw_name.strip().lower()
-            if key and key not in ("everyone", "here") and f"@{key}" in lower_text:
-                entries.setdefault(key, mention)
-    for role in guild.roles:
-        if role.is_default():
-            continue
-        key = role.name.strip().lower()
-        if key and key not in ("everyone", "here") and f"@{key}" in lower_text:
-            entries.setdefault(key, f"<@&{role.id}>")
-    if not entries:
-        return text
-
-    parts: list[str] = []
-    for key in sorted(entries, key=len, reverse=True):
-        escaped = re.escape(key)
-        tail = r"(?!\w)" if key[-1].isalnum() else r"(?=$|\s|[,!?;:.)\]}\"'<])"
-        parts.append(f"(?:{escaped}{tail})")
-    pattern = re.compile(rf"(?<![\w<])@({'|'.join(parts)})", re.IGNORECASE)
-    return pattern.sub(lambda match: entries[match.group(1).lower()], text)
+_resolve_mentions = resolve_guild_mentions
 
 
 def _needs_mention_everyone(

@@ -24,7 +24,14 @@ from bot.economy.engine import format_mooncoin_balance, record_daily_action
 from bot.services.accounts import card
 from bot.services.leveling import calculate_level_progress
 from bot.ui.v2_factory import ComponentV2Factory, V2Palette, user_avatar_url
-from bot.utils.checks import MoonCog, command_guard, guild_of, hybrid
+from bot.utils.checks import (
+    MoonCog,
+    command_guard,
+    guild_of,
+    hybrid,
+    is_owner_equivalent,
+)
+from bot.utils.debt_guard import build_profile_debt_lockout_v2_view, is_user_in_debt
 from bot.utils.discord_io import Problem
 from bot.utils.graphics_engine import (
     attach_gallery_to_v2,
@@ -122,6 +129,31 @@ class FunSocial(MoonCog):
         lang = await guild_lang(self.bot, guild.id)
 
         wallet = await self.bot.db.get(UserEconomy, guild.id, target.id)
+        if target.id == ctx.author.id and not await is_owner_equivalent(
+            self.bot, guild, ctx.author
+        ):
+            open_loan = await self.bot.db.get_active_or_overdue_loan(
+                guild.id, target.id
+            )
+            is_overdue = open_loan is not None and open_loan.status == "overdue"
+            if is_user_in_debt(wallet) or is_overdue:
+                debt_amount = (
+                    wallet.wallet
+                    if wallet.wallet < 0
+                    else -(open_loan.remaining if open_loan else 1)
+                )
+                lock_view = build_profile_debt_lockout_v2_view(
+                    debt_amount,
+                    lang=lang,
+                    brand=guild.name,
+                )
+                await ComponentV2Factory.send_v2(
+                    ctx,
+                    lock_view,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                    action="Hiển thị yêu cầu trả nợ trên hồ sơ bị khóa",
+                )
+                return
         level_data = await self.bot.db.get(UserLevelData, guild.id, target.id)
         zoo_data = await self.bot.db.get(UserZooData, guild.id, target.id)
         rows = await self.bot.db.ranked(UserLevelData, guild.id, None)
@@ -262,7 +294,7 @@ class FunSocial(MoonCog):
             action="Gửi thẻ hồ sơ thành viên",
         )
 
-    @hybrid("UTILITY", name="profile", aliases=["pf"])
+    @hybrid("UTILITY", name="profile", aliases=["pf", "p", "hoso"])
     @app_commands.describe(member="Thành viên muốn xem hồ sơ tổng hợp (mặc định là bạn)")
     async def profile(
         self, ctx: commands.Context, member: discord.Member | None = None

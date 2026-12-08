@@ -56,9 +56,10 @@ from bot.utils.checks import (
     MoonCog,
     guild_of,
     hybrid,
-    is_guild_owner,
+    is_bot_admin,
+    is_owner_equivalent,
     member_of,
-    require_guild_owner,
+    require_bot_admin,
     restriction,
 )
 from bot.utils.debt_guard import debt_notification_scope, is_user_in_debt
@@ -839,8 +840,96 @@ class Economy(MoonCog):
             ctx, view, action="Gửi bảng xếp hạng MoonCoin"
         )
 
+    async def _send_setbal_guard_card(
+        self,
+        ctx: commands.Context[Any],
+        guild: discord.Guild,
+        *,
+        title: str,
+        emoji: str,
+        body: str,
+        accent_color: int,
+        lang: str,
+        action: str,
+    ) -> None:
+        card_view = ComponentV2Factory.build_card(
+            title=title,
+            emoji=emoji,
+            sections=[body],
+            accent_color=accent_color,
+            brand=guild.name,
+            lang=lang,
+        )
+        await ComponentV2Factory.send_v2(
+            ctx,
+            card_view,
+            private=ctx.interaction is not None,
+            allowed_mentions=discord.AllowedMentions.none(),
+            action=action,
+        )
+
+    async def _dispatch_setbal_audit(
+        self,
+        guild: discord.Guild,
+        *,
+        actor: discord.abc.User,
+        target: discord.Member,
+        action: str,
+        previous_text: str,
+        new_text: str,
+        prev_wallet: int,
+        prev_inf: bool,
+        new_wallet: int,
+        new_inf: bool,
+        lang: str,
+    ) -> None:
+        cfg = await self.bot.db.config(guild.id)
+        log_channel_id = cfg.security_log_channel_id
+        if not log_channel_id:
+            return
+        log_channel = guild.get_channel(log_channel_id)
+        if not isinstance(log_channel, discord.abc.Messageable):
+            return
+        in_debt = not new_inf and new_wallet < 0
+        cleared_debt = not prev_inf and prev_wallet < 0 and (new_inf or new_wallet >= 0)
+        if in_debt:
+            debt_status = t(lang, "economy.setbal_audit_debt_locked")
+            accent = V2Palette.WARNING
+        elif cleared_debt:
+            debt_status = t(lang, "economy.setbal_audit_debt_cleared")
+            accent = V2Palette.SUCCESS
+        else:
+            debt_status = t(lang, "economy.setbal_audit_debt_none")
+            accent = V2Palette.BRAND
+        audit_card = ComponentV2Factory.build_card(
+            title=t(lang, "economy.setbal_audit_title"),
+            emoji="🧾",
+            sections=[
+                t(
+                    lang,
+                    "economy.setbal_audit_body",
+                    actor=actor.mention,
+                    target=target.mention,
+                    action=t(lang, f"economy.setbal_action.{action}"),
+                    previous=previous_text,
+                    new_balance=new_text,
+                    debt_status=debt_status,
+                )
+            ],
+            accent_color=accent,
+            brand=guild.name,
+            lang=lang,
+        )
+        await attempt(
+            "Gửi nhật ký kiểm toán /setbal",
+            log_channel.send(
+                view=audit_card,
+                allowed_mentions=discord.AllowedMentions.none(),
+            ),
+        )
+
     @hybrid(name="setbal")
-    @is_guild_owner()
+    @is_bot_admin()
     @app_commands.choices(
         action=[
             app_commands.Choice(name="Đặt mới (set)", value="set"),
@@ -850,7 +939,7 @@ class Economy(MoonCog):
     )
     @app_commands.describe(
         member="Thành viên cần điều chỉnh số dư MoonCoin",
-        amount="Số MoonCoin (vd: 5000, 50k, -5000, inf / vô cực)",
+        amount="Số MoonCoin (vd: 5000, 50k, -5000, inf / vô cực - chỉ Owner)",
         action="Thao tác: Đặt mới (set), Cộng thêm (add), hoặc Trừ / Ghi nợ (remove)",
     )
     async def setbal(
@@ -860,48 +949,83 @@ class Economy(MoonCog):
         amount: str,
         action: str = "set",
     ) -> None:
-        """Đặt, cộng, trừ/ghi nợ hoặc cấp số dư Vô Cực MoonCoin cho thành viên."""
+        """Đặt, cộng, trừ/ghi nợ MoonCoin cho thành viên (Owner có thêm chế độ Vô Cực)."""
         guild = guild_of(ctx)
-        await require_guild_owner(self.bot, guild, ctx.author)
+        await require_bot_admin(self.bot, ctx.author, guild)
         if member.bot:
             raise Problem.from_key("economy.err.human_member")
         lang = await guild_lang(self.bot, guild.id)
         norm_action, is_inf, parsed_val = parse_setbal_inputs(
             amount, action, max_amount=MAX_ADMIN_AMOUNT
         )
+        caller_is_owner = await is_owner_equivalent(self.bot, guild, ctx.author)
+
+        if not caller_is_owner:
+            if is_inf:
+                await self._send_setbal_guard_card(
+                    ctx,
+                    guild,
+                    title=t(lang, "economy.setbal_inf_owner_only_title"),
+                    emoji="⚠️",
+                    body=t(lang, "economy.err.setbal_inf_owner_only"),
+                    accent_color=V2Palette.WARNING,
+                    lang=lang,
+                    action="Chặn Bot Admin cấp tiền vô cực",
+                )
+                return
+            if await is_owner_equivalent(self.bot, guild, member):
+                await self._send_setbal_guard_card(
+                    ctx,
+                    guild,
+                    title=t(lang, "economy.setbal_denied_title"),
+                    emoji="❌",
+                    body=t(lang, "economy.err.setbal_target_owner"),
+                    accent_color=V2Palette.DANGER,
+                    lang=lang,
+                    action="Chặn Bot Admin chỉnh số dư Owner",
+                )
+                return
+            target_wallet = await self.bot.db.get(UserEconomy, guild.id, member.id)
+            if target_wallet.infinite_balance:
+                await self._send_setbal_guard_card(
+                    ctx,
+                    guild,
+                    title=t(lang, "economy.setbal_denied_title"),
+                    emoji="❌",
+                    body=t(lang, "economy.err.setbal_target_infinite"),
+                    accent_color=V2Palette.DANGER,
+                    lang=lang,
+                    action="Chặn Bot Admin chỉnh tài khoản vô cực",
+                )
+                return
 
         if is_inf and norm_action == "remove":
-            warn_card = ComponentV2Factory.build_card(
+            await self._send_setbal_guard_card(
+                ctx,
+                guild,
                 title=t(lang, "economy.setbal_warn_title"),
                 emoji="⚠️",
-                sections=[
-                    t(
-                        lang,
-                        "economy.err.setbal_remove_inf",
-                        user=member.mention,
-                    )
-                ],
+                body=t(
+                    lang,
+                    "economy.err.setbal_remove_inf",
+                    user=member.mention,
+                ),
                 accent_color=V2Palette.WARNING,
-                brand=guild.name,
                 lang=lang,
-            )
-            await ComponentV2Factory.send_v2(
-                ctx,
-                warn_card,
-                allowed_mentions=discord.AllowedMentions.none(),
                 action="Gửi cảnh báo gỡ trạng thái vô cực",
             )
             return
 
-        prev_wallet, prev_inf, new_wallet, new_inf = (
-            await self.bot.ledger.adjust_balance_state(
-                guild.id,
-                member.id,
-                norm_action,
-                is_inf=is_inf,
-                amount=parsed_val,
+        with debt_notification_scope(ctx.channel):
+            prev_wallet, prev_inf, new_wallet, new_inf = (
+                await self.bot.ledger.adjust_balance_state(
+                    guild.id,
+                    member.id,
+                    norm_action,
+                    is_inf=is_inf,
+                    amount=parsed_val,
+                )
             )
-        )
         previous_text = format_mooncoin_balance(prev_wallet, prev_inf)
         new_text = format_mooncoin_balance(new_wallet, new_inf)
         if new_inf:
@@ -940,6 +1064,19 @@ class Economy(MoonCog):
             v2_card,
             allowed_mentions=discord.AllowedMentions.none(),
             action="Gửi kết quả điều chỉnh số dư",
+        )
+        await self._dispatch_setbal_audit(
+            guild,
+            actor=ctx.author,
+            target=member,
+            action=norm_action,
+            previous_text=previous_text,
+            new_text=new_text,
+            prev_wallet=prev_wallet,
+            prev_inf=prev_inf,
+            new_wallet=new_wallet,
+            new_inf=new_inf,
+            lang=lang,
         )
 
     @hybrid("ECONOMY", aliases=["pay", "chuyentien"], with_app_command=False)

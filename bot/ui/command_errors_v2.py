@@ -41,6 +41,7 @@ MEMBER_V2_COMMANDS = frozenset(
         "tettop",
         "tetconfig",
         "miniapp",
+        "voan",
     }
 )
 

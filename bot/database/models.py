@@ -1,5 +1,6 @@
 import hashlib
 import re
+import secrets
 from dataclasses import dataclass, field, fields
 from typing import Any, ClassVar, Literal
 
@@ -16,6 +17,17 @@ def normalize_redeem_code(raw: str) -> str:
 def redeem_code_key(code: str) -> int:
     normalized = normalize_redeem_code(code)
     digest = hashlib.sha256(normalized.encode("utf-8")).digest()
+    val = int.from_bytes(digest[:8], "big") & 0x7FFF_FFFF_FFFF_FFFF
+    return val or 1
+
+
+def loan_record_key(loan_id: str) -> int:
+    cleaned = str(loan_id or "").strip().lower()
+    if 1 <= len(cleaned) <= 10 and all(ch in "0123456789abcdef" for ch in cleaned):
+        parsed = int(cleaned, 16)
+        if parsed > 0:
+            return parsed
+    digest = hashlib.sha256(cleaned.encode("utf-8")).digest()
     val = int.from_bytes(digest[:8], "big") & 0x7FFF_FFFF_FFFF_FFFF
     return val or 1
 
@@ -2164,7 +2176,61 @@ class RedeemCode(Record):
         return max(1, int(self.created_at)) if self.active else 0
 
 
+@dataclass(slots=True)
+class UserLoan(Record):
+    bucket: ClassVar[str] = "user_loan"
+    loan_id: str = ""
+    user_id: int = 0
+    principal: int = 0
+    remaining: int = 0
+    reason: str | None = None
+    created_at: float = 0.0
+    due_at: float = 0.0
+    warned_24h: bool = False
+    status: Literal["active", "overdue", "repaid"] = "active"
+
+    def __post_init__(self) -> None:
+        self.guild_id = int(self.guild_id)
+        cleaned_id = str(self.loan_id or "").strip().lower()
+        if not cleaned_id:
+            if int(self.id or 0) > 0:
+                cleaned_id = f"{int(self.id):08x}"
+            else:
+                cleaned_id = secrets.token_hex(4)
+        self.loan_id = cleaned_id
+        self.id = int(self.id) if int(self.id or 0) > 0 else loan_record_key(cleaned_id)
+        self.user_id = int(self.user_id or 0)
+        self.principal = max(0, int(self.principal or 0))
+        self.remaining = max(0, int(self.remaining or 0))
+        raw_reason = str(self.reason or "").strip()[:200]
+        self.reason = raw_reason or None
+        try:
+            self.created_at = max(0.0, float(self.created_at or 0.0))
+        except (TypeError, ValueError):
+            self.created_at = 0.0
+        try:
+            self.due_at = max(0.0, float(self.due_at or 0.0))
+        except (TypeError, ValueError):
+            self.due_at = 0.0
+        self.warned_24h = bool(self.warned_24h)
+        raw_status = str(self.status or "active").strip().lower()
+        if raw_status == "overdue":
+            self.status = "overdue"
+        elif raw_status == "repaid":
+            self.status = "repaid"
+            self.remaining = 0
+        else:
+            self.status = "active"
+
+    @property
+    def rank(self) -> int:
+        if self.status in ("active", "overdue"):
+            return max(1, int(self.due_at or self.created_at or 1))
+        return 0
+
+
 _TET_CONFIG_FIELDS = frozenset(f.name for f in fields(TetConfig))
 _USER_TET_FIELDS = frozenset(f.name for f in fields(UserTetData))
 _LIXI_ENVELOPE_FIELDS = frozenset(f.name for f in fields(LixiEnvelope))
 _REDEEM_CODE_FIELDS = frozenset(f.name for f in fields(RedeemCode))
+_USER_LOAN_FIELDS = frozenset(f.name for f in fields(UserLoan))

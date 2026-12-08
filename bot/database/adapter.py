@@ -40,6 +40,7 @@ from bot.database.models import (
     _TET_CONFIG_FIELDS,
     _UPDATE_DRAFT_FIELDS,
     _USER_ECONOMY_FIELDS,
+    _USER_LOAN_FIELDS,
     _USER_QUEST_TRACKER_FIELDS,
     _USER_TET_FIELDS,
     _USER_WINTER_FIELDS,
@@ -85,6 +86,7 @@ from bot.database.models import (
     UserEconomy,
     UserInventoryItem,
     UserLevelData,
+    UserLoan,
     UserNotes,
     UserQuestTracker,
     UserTetData,
@@ -192,6 +194,7 @@ _MODEL_FIELD_FILTERS: dict[type[Record], frozenset[str]] = {
     SecretSantaEntry: _SECRET_SANTA_ENTRY_FIELDS,
     TetConfig: _TET_CONFIG_FIELDS,
     UpdateDraft: _UPDATE_DRAFT_FIELDS,
+    UserLoan: _USER_LOAN_FIELDS,
     UserQuestTracker: _USER_QUEST_TRACKER_FIELDS,
     UserTetData: _USER_TET_FIELDS,
     UserWinterData: _USER_WINTER_FIELDS,
@@ -332,6 +335,7 @@ class Transaction(ABC):
             await self._put_raw(item)
 
             if not old_inf and old_wallet < 0 and (item.infinite_balance or item.wallet >= 0):
+                await self._mark_user_loans_repaid_in_tx(item.guild_id, item.id)
                 self._cleared_debts.append(
                     (
                         item.guild_id,
@@ -372,6 +376,26 @@ class Transaction(ABC):
             return
 
         await self._put_raw(item)
+
+    async def _mark_user_loans_repaid_in_tx(
+        self, guild_id: int, user_id: int
+    ) -> int:
+        rows = await self.ranked(UserLoan.bucket, guild_id, None)
+        updated = 0
+        for row in rows:
+            if int(row.get("user_id", 0) or 0) != int(user_id):
+                continue
+            status = str(row.get("status", "")).strip().lower()
+            if status not in ("active", "overdue"):
+                continue
+            filtered = {k: v for k, v in row.items() if k in _USER_LOAN_FIELDS}
+            loan = UserLoan(**filtered)
+            loan.status = "repaid"
+            loan.remaining = 0
+            loan.__post_init__()
+            await self._put_raw(loan)
+            updated += 1
+        return updated
 
     @abstractmethod
     async def delete(self, item: Record) -> None:
@@ -1279,6 +1303,60 @@ class Repository(ABC):
             cleared,
         )
 
+    async def get_active_or_overdue_loan(
+        self, guild_id: int, user_id: int
+    ) -> UserLoan | None:
+        rows = await self.ranked(UserLoan, guild_id, None)
+        candidates: list[UserLoan] = []
+        for row in rows:
+            if int(row.get("user_id", 0) or 0) != int(user_id):
+                continue
+            filtered = {k: v for k, v in row.items() if k in _USER_LOAN_FIELDS}
+            loan = UserLoan(**filtered)
+            if loan.status in ("active", "overdue"):
+                candidates.append(loan)
+        if not candidates:
+            return None
+        candidates.sort(
+            key=lambda item: (0 if item.status == "overdue" else 1, item.created_at)
+        )
+        return deepcopy(candidates[0])
+
+    async def upsert_user_loan(self, loan: UserLoan) -> UserLoan:
+        loan.__post_init__()
+        await self.mutate(
+            loan.guild_id,
+            (loan.user_id,),
+            lambda tx: tx.put(loan),
+        )
+        return deepcopy(loan)
+
+    async def list_open_loans(
+        self, guild_id: int | None = None
+    ) -> list[UserLoan]:
+        rows = (
+            await self.due(UserLoan, 1 << 62)
+            if guild_id is None
+            else await self.ranked(UserLoan, guild_id, None)
+        )
+        items: list[UserLoan] = []
+        for row in rows:
+            filtered = {k: v for k, v in row.items() if k in _USER_LOAN_FIELDS}
+            loan = UserLoan(**filtered)
+            if loan.status in ("active", "overdue"):
+                items.append(loan)
+        items.sort(key=lambda item: (item.due_at, item.created_at, item.loan_id))
+        return items
+
+    async def mark_user_loans_repaid(
+        self, guild_id: int, user_id: int
+    ) -> int:
+        return await self.mutate(
+            guild_id,
+            (user_id,),
+            lambda tx: tx._mark_user_loans_repaid_in_tx(guild_id, user_id),
+        )
+
     async def get_tet_config(self, guild_id: int) -> TetConfig:
         return await self.get(TetConfig, guild_id)
 
@@ -2102,7 +2180,8 @@ class MongoRepository(Repository):
     def __init__(self, client: AsyncIOMotorClient, database: str) -> None:
         super().__init__()
         self.client = client
-        self.collection = client[database].records
+        self.database = client[database]
+        self.collection = self.database.records
 
     async def run(self, operation: Callable[[Transaction], Awaitable[T]]) -> T:
         cleared_events: list[tuple[int, int, int, int, bool]] = []

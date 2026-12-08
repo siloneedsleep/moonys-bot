@@ -17,10 +17,11 @@ from bot.cogs.animals import Animals
 from bot.cogs.economy import Economy, format_mooncoin_balance, is_give_unlimited_owner
 from bot.cogs.fun_social import FunSocial
 from bot.cogs.gambling import Gambling
+from bot.cogs.help import Help
 from bot.cogs.progression import Progression
 from bot.config import ALLOWED_GUILD_ID, Settings
 from bot.database.adapter import open_repository
-from bot.database.models import CoupleData, UserEconomy
+from bot.database.models import BotSettings, CoupleData, UserEconomy
 from bot.economy.engine import transfer_give
 from bot.main import Moonys
 from bot.ui.v2_factory import V2Palette, extract_v2_text
@@ -29,7 +30,7 @@ from bot.utils.debt_guard import (
     debt_notification_scope,
     is_command_allowed_in_debt,
 )
-from bot.utils.discord_io import Problem
+from bot.utils.discord_io import Problem, RankDenied
 
 PLACEHOLDER_RE = re.compile(r"\{[a-zA-Z0-9_]+\}")
 
@@ -729,6 +730,173 @@ class SetbalInfDebtAndOwnerGiveTests(unittest.IsolatedAsyncioTestCase):
                 set(PLACEHOLDER_RE.findall(en_map[key])),
                 f"Placeholder mismatch in {key}",
             )
+
+    async def test_setbal_bot_admin_permissions_guardrails_help_and_audit(self) -> None:
+        bot_admin = self._member(100000000000000109, "BotAdmin")
+        self.members[bot_admin.id] = bot_admin
+        await self.bot.db.save(BotSettings(0, 0, bot_admin_ids=[bot_admin.id]))
+
+        audit_channel = MagicMock(
+            spec=discord.TextChannel,
+            id=499,
+            guild=self.guild,
+        )
+        audit_channel.send = AsyncMock(
+            return_value=MagicMock(spec=discord.Message, id=990099)
+        )
+        self.guild.get_channel.side_effect = (
+            lambda cid: audit_channel if cid == audit_channel.id else None
+        )
+        await self.bot.db.configure(self.guild.id, logs=audit_channel.id)
+
+        # 1. /help visibility: Bot Admin & Owners see setbal; regular member does not
+        help_cog = self.bot.cog(Help)
+        admin_vis = await help_cog._visible_commands(bot_admin)
+        self.assertIn("setbal", admin_vis)
+        self.assertEqual(admin_vis["setbal"].badge, "[Bot Admin]")
+        regular_vis = await help_cog._visible_commands(self.alice)
+        self.assertNotIn("setbal", regular_vis)
+
+        # 2. Regular member is strictly rejected from /setbal (can_run & callback)
+        setbal_cmd = self.bot.get_command("setbal")
+        assert setbal_cmd is not None
+        reg_ctx = self._ctx(self.alice)
+        reg_ctx.command = setbal_cmd
+        with self.assertRaises(RankDenied) as reg_err:
+            await setbal_cmd.can_run(reg_ctx)
+        self.assertEqual(reg_err.exception.rank, "Bot Admin")
+        with self.assertRaises(RankDenied):
+            await self.econ.setbal.callback(
+                self.econ, self._ctx(self.alice), self.bob, "1000", "set"
+            )
+
+        # 3. Bot Admin can put regular member into debt via set -50000 and remove, then clear back to >= 0
+        admin_ctx = self._ctx(bot_admin)
+        admin_ctx.command = setbal_cmd
+        self.assertTrue(await setbal_cmd.can_run(admin_ctx))
+
+        await self.econ.setbal.callback(
+            self.econ, admin_ctx, self.alice, "-50000", "set"
+        )
+        self.assertEqual(
+            (await self.bot.db.get(UserEconomy, self.guild.id, self.alice.id)).wallet,
+            -50_000,
+        )
+        audit_channel.send.assert_awaited_once()
+        audit_debt_text = extract_v2_text(audit_channel.send.await_args.kwargs["view"])
+        self.assertIn(f"<@{bot_admin.id}>", audit_debt_text)
+        self.assertIn(f"<@{self.alice.id}>", audit_debt_text)
+        self.assertIn("Đang khóa nợ", audit_debt_text)
+
+        audit_channel.send.reset_mock()
+        await self.econ.setbal.callback(
+            self.econ, self._ctx(bot_admin), self.alice, "remove", "5000"
+        )
+        self.assertEqual(
+            (await self.bot.db.get(UserEconomy, self.guild.id, self.alice.id)).wallet,
+            -55_000,
+        )
+        audit_channel.send.assert_awaited_once()
+
+        # Clearing debt back to 0 triggers debt-cleared celebration & logs cleared status
+        self.channel.send.reset_mock()
+        audit_channel.send.reset_mock()
+        await self.econ.setbal.callback(
+            self.econ, self._ctx(bot_admin), self.alice, "0", "set"
+        )
+        self.assertEqual(
+            (await self.bot.db.get(UserEconomy, self.guild.id, self.alice.id)).wallet,
+            0,
+        )
+        self.channel.send.assert_awaited_once()
+        self.assertIn(
+            "Chúc Mừng! Bạn Đã Được Xóa Nợ",
+            extract_v2_text(self.channel.send.await_args.kwargs["view"]),
+        )
+        audit_channel.send.assert_awaited_once()
+        self.assertIn(
+            "Đã xóa nợ",
+            extract_v2_text(audit_channel.send.await_args.kwargs["view"]),
+        )
+
+        # 4. Bot Admin is blocked from granting inf / infinity / vô cực (WARNING V2 card)
+        for inf_token in ("inf", "infinity", "vocuc"):
+            inf_ctx = self._ctx(bot_admin)
+            await self.econ.setbal.callback(
+                self.econ, inf_ctx, self.alice, inf_token, "set"
+            )
+            inf_view = inf_ctx.send.await_args.kwargs["view"]
+            inf_accent = getattr(
+                inf_view.children[0].accent_color,
+                "value",
+                inf_view.children[0].accent_color,
+            )
+            self.assertEqual(inf_accent, int(V2Palette.WARNING))
+            self.assertIn(
+                "Chỉ Owner BOT hoặc Owner Server mới có quyền cấp chế độ tiền vô cực (inf).",
+                extract_v2_text(inf_view),
+            )
+            self.assertFalse(
+                (await self.bot.db.get(UserEconomy, self.guild.id, self.alice.id)).infinite_balance
+            )
+
+        # 5. Bot Admin is blocked from modifying/indebting Owner BOT & Owner Server (DANGER V2 card)
+        for owner_target in (self.bot_owner, self.guild_owner):
+            await self.bot.db.save(
+                UserEconomy(self.guild.id, owner_target.id, wallet=5000)
+            )
+            deny_ctx = self._ctx(bot_admin)
+            await self.econ.setbal.callback(
+                self.econ, deny_ctx, owner_target, "-99999", "set"
+            )
+            deny_view = deny_ctx.send.await_args.kwargs["view"]
+            deny_accent = getattr(
+                deny_view.children[0].accent_color,
+                "value",
+                deny_view.children[0].accent_color,
+            )
+            self.assertEqual(deny_accent, int(V2Palette.DANGER))
+            self.assertIn(
+                "Admin không thể chỉnh số dư hoặc ghi nợ tài khoản của Owner.",
+                extract_v2_text(deny_view),
+            )
+            self.assertEqual(
+                (await self.bot.db.get(UserEconomy, self.guild.id, owner_target.id)).wallet,
+                5000,
+            )
+
+        # 6. Bot Admin is blocked from modifying an account with infinite_balance=True
+        await self.bot.db.save(
+            UserEconomy(self.guild.id, self.bob.id, wallet=0, infinite_balance=True)
+        )
+        inf_target_ctx = self._ctx(bot_admin)
+        await self.econ.setbal.callback(
+            self.econ, inf_target_ctx, self.bob, "100", "set"
+        )
+        inf_target_view = inf_target_ctx.send.await_args.kwargs["view"]
+        inf_target_accent = getattr(
+            inf_target_view.children[0].accent_color,
+            "value",
+            inf_target_view.children[0].accent_color,
+        )
+        self.assertEqual(inf_target_accent, int(V2Palette.DANGER))
+        self.assertTrue(
+            (await self.bot.db.get(UserEconomy, self.guild.id, self.bob.id)).infinite_balance
+        )
+
+        # 7. Owner BOT and Owner Server retain unrestricted /setbal access (inf + debt + clearing inf)
+        await self.econ.setbal.callback(
+            self.econ, self._ctx(self.bot_owner), self.alice, "inf", "set"
+        )
+        self.assertTrue(
+            (await self.bot.db.get(UserEconomy, self.guild.id, self.alice.id)).infinite_balance
+        )
+        await self.econ.setbal.callback(
+            self.econ, self._ctx(self.guild_owner), self.bob, "-2500", "set"
+        )
+        bob_after = await self.bot.db.get(UserEconomy, self.guild.id, self.bob.id)
+        self.assertFalse(bob_after.infinite_balance)
+        self.assertEqual(bob_after.wallet, -2500)
 
 
 if __name__ == "__main__":

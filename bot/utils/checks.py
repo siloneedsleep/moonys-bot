@@ -131,6 +131,15 @@ async def check_event_manager(
     )
 
 
+async def require_bot_admin(
+    bot: Moonys,
+    user: discord.abc.User,
+    guild: discord.Guild | None = None,
+) -> None:
+    if not await check_bot_admin(bot, user, guild):
+        raise RankDenied("Bot Admin")
+
+
 async def require_bot_owner(
     bot: Moonys,
     user: discord.abc.User,
@@ -161,8 +170,7 @@ def _rank_decorator(tier: RankTier) -> Callable[[T], T]:
         if tier == "OWNER_BOT":
             await require_bot_owner(bot, ctx.author, ctx.guild)
         elif tier == "BOT_ADMIN":
-            if not await check_bot_admin(bot, ctx.author, ctx.guild):
-                raise RankDenied("Bot Admin")
+            await require_bot_admin(bot, ctx.author, ctx.guild)
         elif tier == "OWNER_SERVER":
             await require_guild_owner(bot, ctx.guild, ctx.author)
         else:
@@ -174,8 +182,7 @@ def _rank_decorator(tier: RankTier) -> Callable[[T], T]:
         if tier == "OWNER_BOT":
             await require_bot_owner(bot, interaction.user, interaction.guild)
         elif tier == "BOT_ADMIN":
-            if not await check_bot_admin(bot, interaction.user, interaction.guild):
-                raise RankDenied("Bot Admin")
+            await require_bot_admin(bot, interaction.user, interaction.guild)
         elif tier == "OWNER_SERVER":
             await require_guild_owner(bot, interaction.guild, interaction.user)
         else:

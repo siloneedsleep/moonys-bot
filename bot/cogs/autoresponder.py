@@ -22,6 +22,7 @@ from bot.utils.checks import (
 from bot.utils.discord_io import api
 from bot.utils.emoji_helper import resolve_emoji_shortcodes
 from bot.utils.i18n import DEFAULT_LANGUAGE, guild_lang, t
+from bot.utils.mention_helper import extract_discord_mentions, resolve_guild_mentions
 
 if TYPE_CHECKING:
     from bot.main import Moonys
@@ -54,6 +55,7 @@ def render_autoresponder_text(
     for token, value in replacements:
         if token in rendered:
             rendered = rendered.replace(token, value)
+    rendered = resolve_guild_mentions(guild, rendered)
     return resolve_emoji_shortcodes(rendered, guild, bot=bot)
 
 
@@ -280,15 +282,29 @@ class AutoResponder(MoonCog):
                 trigger_deleted = False
 
         lang = cached_cfg.language if cached_cfg is not None else DEFAULT_LANGUAGE
+        allowed_mentions = discord.AllowedMentions(
+            users=True,
+            roles=True,
+            everyone=False,
+            replied_user=matched.reply_to_message,
+        )
         send_kwargs: dict[str, Any] = {
-            "allowed_mentions": discord.AllowedMentions(
-                users=[message.author], roles=False, everyone=False, replied_user=False
-            )
+            "allowed_mentions": allowed_mentions,
         }
         if matched.use_embed:
-            send_kwargs["embed"] = build_autoresponder_embed(
+            embed = build_autoresponder_embed(
                 matched, message, lang=lang, bot=self.bot
             )
+            rendered_source = "\n".join(
+                part
+                for part in (embed.description, embed.title)
+                if isinstance(part, str) and part
+            )
+            extracted_mentions = extract_discord_mentions(rendered_source)
+            send_kwargs["content"] = (
+                " ".join(extracted_mentions) if extracted_mentions else None
+            )
+            send_kwargs["embed"] = embed
         else:
             rendered = render_autoresponder_text(
                 matched.response_text, message, bot=self.bot
@@ -300,7 +316,9 @@ class AutoResponder(MoonCog):
         try:
             if matched.reply_to_message and not trigger_deleted:
                 try:
-                    await message.reply(**send_kwargs, mention_author=False)
+                    await message.reply(
+                        **send_kwargs, mention_author=matched.reply_to_message
+                    )
                 except discord.HTTPException:
                     await message.channel.send(**send_kwargs)
             else:

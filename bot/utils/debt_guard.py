@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-DEBT_ALLOWED_QUALIFIED_NAMES: frozenset[str] = frozenset(
+OVERDUE_LOAN_ALLOWED_QUALIFIED_NAMES: frozenset[str] = frozenset(
     {
         "daily",
         "work",
@@ -49,9 +49,20 @@ DEBT_ALLOWED_QUALIFIED_NAMES: frozenset[str] = frozenset(
         "winter giftbox",
         "winter snowball",
         "winter snowman",
+        "profile",
+        "pf",
+        "p",
+        "hoso",
+        "fun profile",
+        "setbal",
+        "admin",
+    }
+)
+
+DEBT_ALLOWED_QUALIFIED_NAMES: frozenset[str] = OVERDUE_LOAN_ALLOWED_QUALIFIED_NAMES | frozenset(
+    {
         "bal",
         "balance",
-        "profile",
         "level",
         "rank",
         "help",
@@ -59,8 +70,6 @@ DEBT_ALLOWED_QUALIFIED_NAMES: frozenset[str] = frozenset(
         "app",
         "activity",
         "web",
-        "setbal",
-        "admin",
     }
 )
 
@@ -86,6 +95,15 @@ def is_command_allowed_in_debt(qualified_name: str | None) -> bool:
     if not norm:
         return False
     if norm in DEBT_ALLOWED_QUALIFIED_NAMES:
+        return True
+    return norm.startswith("admin ")
+
+
+def is_command_allowed_in_overdue_loan(qualified_name: str | None) -> bool:
+    norm = " ".join((qualified_name or "").strip().lower().split())
+    if not norm:
+        return False
+    if norm in OVERDUE_LOAN_ALLOWED_QUALIFIED_NAMES:
         return True
     return norm.startswith("admin ")
 
@@ -120,6 +138,29 @@ def build_debt_locked_v2_view(
                 lang,
                 "debt.lock_body",
                 debt=format_mooncoin_balance(wallet_amount, False),
+            )
+        ],
+        accent_color=V2Palette.DANGER,
+        footer_text=t(lang, "debt.lock_footer"),
+        brand=brand,
+        lang=lang,
+    )
+
+
+def build_profile_debt_lockout_v2_view(
+    wallet_amount: int,
+    *,
+    lang: str = DEFAULT_LANGUAGE,
+    brand: str = "Moonys BOT",
+) -> BaseV2LayoutView:
+    debt_val = wallet_amount if wallet_amount < 0 else -abs(wallet_amount)
+    return ComponentV2Factory.build_card(
+        title=t(lang, "debt.profile_lock_title"),
+        sections=[
+            t(
+                lang,
+                "debt.profile_lock_body",
+                debt=format_mooncoin_balance(debt_val, False),
             )
         ],
         accent_color=V2Palette.DANGER,
@@ -214,17 +255,32 @@ async def enforce_debt_command_lock(
 
     if guild is None or bot is None or user is None or not hasattr(bot, "db"):
         return
-    if not qualified_name or is_command_allowed_in_debt(qualified_name):
+    if not qualified_name:
         return
     if await is_owner_equivalent(bot, guild, user):
         return
 
-    wallet = await bot.db.get(UserEconomy, guild.id, user.id)
-    if not is_user_in_debt(wallet):
-        return
+    open_loan = await bot.db.get_active_or_overdue_loan(guild.id, user.id)
+    is_overdue = open_loan is not None and open_loan.status == "overdue"
+    if is_overdue:
+        if is_command_allowed_in_overdue_loan(qualified_name):
+            return
+        wallet = await bot.db.get(UserEconomy, guild.id, user.id)
+        effective_debt = (
+            wallet.wallet
+            if wallet.wallet < 0
+            else -max(1, int(open_loan.remaining) if open_loan else 1)
+        )
+    else:
+        if is_command_allowed_in_debt(qualified_name):
+            return
+        wallet = await bot.db.get(UserEconomy, guild.id, user.id)
+        if not is_user_in_debt(wallet):
+            return
+        effective_debt = wallet.wallet
 
     lang = await guild_lang(bot, guild.id)
-    view = build_debt_locked_v2_view(wallet.wallet, lang=lang, brand=guild.name)
+    view = build_debt_locked_v2_view(effective_debt, lang=lang, brand=guild.name)
     if is_slash:
         await ComponentV2Factory.send_v2(
             target,
@@ -241,4 +297,4 @@ async def enforce_debt_command_lock(
             allowed_mentions=discord.AllowedMentions.none(),
             action="Thông báo khóa lệnh do nợ tiền",
         )
-    raise DebtLockedError(wallet.wallet)
+    raise DebtLockedError(effective_debt)
