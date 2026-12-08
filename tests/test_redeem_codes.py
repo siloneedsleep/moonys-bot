@@ -113,7 +113,7 @@ class RedeemCodeSystemTests(unittest.IsolatedAsyncioTestCase):
             (("ab", 100, 1, 0, 0, None, None), "3–32 ký tự"),
             (("BAD CODE!", 100, 1, 0, 0, None, None), "3–32 ký tự"),
             (("ZERO2027", 0, 1, 0, 0, None, None), "ít nhất một phần thưởng"),
-            (("MAXERR", 100, 0, 0, 0, None, None), "1` đến `100,000"),
+            (("MAXERR", 100, -1, 0, 0, None, None), "`0` trở lên"),
             (("DURERR", 100, 1, 0, 0, "5s", None), "Thời hạn không hợp lệ"),
         ):
             ctx = self._ctx(self.owner, slash=True)
@@ -266,6 +266,79 @@ class RedeemCodeSystemTests(unittest.IsolatedAsyncioTestCase):
         await self.econ_cog.redeem.callback(self.econ_cog, ctx_exp, "SHORT_CODE")
         self.assertIn(
             "đã hết hạn", extract_v2_text(ctx_exp.send.await_args.kwargs["view"])
+        )
+
+    async def test_high_max_uses_above_100k_and_unlimited_zero_max_uses(self) -> None:
+        # 1) Arbitrary high max_uses > 100,000 (e.g. 500,000) succeeds without cap
+        ctx_mega = self._ctx(self.owner, slash=True)
+        await self.admin_cog.addcode.callback(
+            self.admin_cog, ctx_mega, "MEGA_500K", 250, 500_000
+        )
+        mega_text = extract_v2_text(ctx_mega.send.await_args.kwargs["view"])
+        self.assertIn("MEGA_500K", mega_text)
+        self.assertIn("500,000", mega_text)
+
+        stored_mega = await self.bot.db.get_redeem_code(self.guild.id, "MEGA_500K")
+        self.assertIsNotNone(stored_mega)
+        assert stored_mega is not None
+        self.assertEqual(stored_mega.max_uses, 500_000)
+
+        ctx_claim_mega = self._ctx(self.alice)
+        await self.econ_cog.redeem.callback(
+            self.econ_cog, ctx_claim_mega, "mega_500k"
+        )
+        self.assertIn(
+            "499,999/500,000",
+            extract_v2_text(ctx_claim_mega.send.await_args.kwargs["view"]),
+        )
+
+        # 2) max_uses == 0 means Unlimited uses (∞ Không giới hạn)
+        ctx_inf = self._ctx(self.owner, slash=True)
+        await self.admin_cog.addcode.callback(
+            self.admin_cog, ctx_inf, "UNLIMITED_INF", 400, 0
+        )
+        inf_text = extract_v2_text(ctx_inf.send.await_args.kwargs["view"])
+        self.assertIn("UNLIMITED_INF", inf_text)
+        self.assertIn("∞ Không giới hạn", inf_text)
+
+        stored_inf = await self.bot.db.get_redeem_code(self.guild.id, "UNLIMITED_INF")
+        self.assertIsNotNone(stored_inf)
+        assert stored_inf is not None
+        self.assertEqual(stored_inf.max_uses, 0)
+
+        for member in (self.alice, self.bob, self.charlie):
+            claim_ctx = self._ctx(member)
+            await self.econ_cog.redeem.callback(
+                self.econ_cog, claim_ctx, "UNLIMITED_INF"
+            )
+            claim_text = extract_v2_text(claim_ctx.send.await_args.kwargs["view"])
+            self.assertIn("Nhập Giftcode Thành Công", claim_text)
+            self.assertIn("∞ Không giới hạn", claim_text)
+
+        # Single-claim per user is still strictly enforced on unlimited codes
+        dup_ctx = self._ctx(self.alice)
+        await self.econ_cog.redeem.callback(self.econ_cog, dup_ctx, "UNLIMITED_INF")
+        self.assertIn(
+            "đã nhập mã giftcode",
+            extract_v2_text(dup_ctx.send.await_args.kwargs["view"]),
+        )
+
+        # /admin listcodes displays unlimited summary cleanly
+        list_ctx = self._ctx(self.owner)
+        await self.admin_cog.listcodes.callback(self.admin_cog, list_ctx)
+        list_text = extract_v2_text(list_ctx.send.await_args.kwargs["view"])
+        self.assertIn("3/∞", list_text)
+        self.assertIn("∞ Không giới hạn", list_text)
+
+        # Expiration is still enforced on unlimited codes
+        await self.admin_cog.addcode.callback(
+            self.admin_cog, self._ctx(self.owner), "UNLIMITED_EXP", 300, 0, 0, 0, "10m"
+        )
+        self.now += 700.0
+        exp_ctx = self._ctx(self.alice)
+        await self.econ_cog.redeem.callback(self.econ_cog, exp_ctx, "UNLIMITED_EXP")
+        self.assertIn(
+            "đã hết hạn", extract_v2_text(exp_ctx.send.await_args.kwargs["view"])
         )
 
     async def test_indebted_user_can_redeem_and_triggers_debt_cleared_unlock(

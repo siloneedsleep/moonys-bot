@@ -461,7 +461,11 @@ class Economy(MoonCog):
             wallet.wallet if wallet is not None else 0,
             wallet.infinite_balance if wallet is not None else False,
         )
-        remaining = max(0, record.max_uses - record.used_count)
+        if record.max_uses <= 0:
+            remaining_text = t(lang, "admin.code.unlimited_uses")
+        else:
+            remaining = max(0, record.max_uses - record.used_count)
+            remaining_text = f"{remaining:,}/{record.max_uses:,}"
         success_body = t(
             lang,
             "redeem.success_body",
@@ -469,8 +473,7 @@ class Economy(MoonCog):
             note_line=note_line,
             rewards=rewards_block,
             balance=balance_text,
-            remaining=remaining,
-            max_uses=record.max_uses,
+            remaining_text=remaining_text,
         )
         success_view = ComponentV2Factory.build_card(
             title=t(lang, "redeem.success_title"),

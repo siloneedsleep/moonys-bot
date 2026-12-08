@@ -1250,7 +1250,7 @@ class Repository(ABC):
                 return "expired", record, None, False
             if user_id in record.claimed_by:
                 return "already_claimed", record, None, False
-            if record.used_count >= record.max_uses:
+            if record.max_uses > 0 and record.used_count >= record.max_uses:
                 return "exhausted", record, None, False
 
             record.used_count += 1

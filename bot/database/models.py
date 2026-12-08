@@ -2143,7 +2143,7 @@ class RedeemCode(Record):
         self.mooncoin = max(0, int(self.mooncoin or 0))
         self.xp = max(0, int(self.xp or 0))
         self.snowflakes = max(0, int(self.snowflakes or 0))
-        self.max_uses = max(1, int(self.max_uses or 1))
+        self.max_uses = 0 if self.max_uses is None else max(0, int(self.max_uses))
         self.used_count = max(0, int(self.used_count or 0))
         seen: set[int] = set()
         cleaned_claimers: list[int] = []

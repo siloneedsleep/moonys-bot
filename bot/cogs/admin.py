@@ -281,7 +281,7 @@ class Admin(MoonCog):
     @app_commands.describe(
         code="Mã giftcode (3-32 ký tự chữ, số, -, _; tự động IN HOA)",
         mooncoin="Số MoonCoin thưởng (>= 0)",
-        max_uses="Tổng số lượt nhập tối đa toàn server (1 - 100,000)",
+        max_uses="Tổng số lượt nhập tối đa toàn server (0 = ∞ Không giới hạn, hoặc số lượt bất kỳ >= 1)",
         xp="Số EXP thưởng thêm (>= 0, tùy chọn)",
         snowflakes="Số Bông Tuyết thưởng thêm (>= 0, tùy chọn)",
         duration="Thời hạn sử dụng (vd: 30m, 12h, 7d; bỏ trống = vĩnh viễn)",
@@ -340,7 +340,7 @@ class Admin(MoonCog):
         if mooncoin == 0 and xp == 0 and snowflakes == 0:
             await _warn("admin.code.err_no_reward")
             return
-        if not 1 <= max_uses <= 100_000:
+        if max_uses < 0:
             await _warn("admin.code.err_max_uses")
             return
 
@@ -388,12 +388,17 @@ class Admin(MoonCog):
             if saved.note
             else ""
         )
+        max_uses_text = (
+            f"`{t(lang, 'admin.code.unlimited_uses')}`"
+            if saved.max_uses <= 0
+            else t(lang, "admin.code.finite_uses", max_uses=saved.max_uses)
+        )
         body = t(
             lang,
             "admin.code.created_body",
             code=saved.code,
             rewards=rewards_text,
-            max_uses=saved.max_uses,
+            max_uses_text=max_uses_text,
             expiry=expiry_text,
             note_line=note_line,
         )
@@ -405,9 +410,10 @@ class Admin(MoonCog):
             brand=guild.name,
             lang=lang,
         )
+        audit_uses = "∞ Không giới hạn" if saved.max_uses <= 0 else f"{saved.max_uses:,}"
         await self.audit(
             ctx,
-            f"🎟️ {ctx.author.mention} tạo giftcode `{saved.code}` · {rewards_text} · Tối đa `{saved.max_uses:,}` lượt · Hạn: {expiry_text}",
+            f"🎟️ {ctx.author.mention} tạo giftcode `{saved.code}` · {rewards_text} · Tối đa `{audit_uses}` lượt · Hạn: {expiry_text}",
         )
         await ComponentV2Factory.send_v2(
             ctx,
@@ -446,9 +452,14 @@ class Admin(MoonCog):
                 action="Báo không tìm thấy giftcode cần xóa",
             )
             return
+        usage_text = (
+            f"{removed.used_count:,}/∞"
+            if removed.max_uses <= 0
+            else f"{removed.used_count:,}/{removed.max_uses:,}"
+        )
         await self.audit(
             ctx,
-            f"🗑️ {ctx.author.mention} đã vô hiệu hóa giftcode `{removed.code}` (đã dùng `{removed.used_count:,}/{removed.max_uses:,}`).",
+            f"🗑️ {ctx.author.mention} đã vô hiệu hóa giftcode `{removed.code}` (đã dùng `{usage_text}`).",
         )
         done_view = ComponentV2Factory.build_card(
             title=t(lang, "admin.code.deleted_title"),
@@ -458,8 +469,7 @@ class Admin(MoonCog):
                     lang,
                     "admin.code.deleted_body",
                     code=removed.code,
-                    used=removed.used_count,
-                    max_uses=removed.max_uses,
+                    usage_text=usage_text,
                 )
             ],
             accent_color=V2Palette.SUCCESS,
@@ -506,7 +516,11 @@ class Admin(MoonCog):
         lines: list[str] = []
         for item in codes[:20]:
             rewards = _format_code_rewards(item.mooncoin, item.xp, item.snowflakes)
-            remaining = max(0, item.max_uses - item.used_count)
+            if item.max_uses <= 0:
+                usage_summary = f"`{item.used_count:,}/∞` (`{t(lang, 'admin.code.unlimited_uses')}`)"
+            else:
+                remaining = max(0, item.max_uses - item.used_count)
+                usage_summary = f"`{item.used_count:,}/{item.max_uses:,}` (còn `{remaining:,}`)"
             if item.expires_at is None:
                 exp_label = t(lang, "admin.code.permanent")
             elif now >= item.expires_at:
@@ -515,7 +529,7 @@ class Admin(MoonCog):
                 exp_label = f"<t:{int(item.expires_at)}:R>"
             note_suffix = f" — *{discord.utils.escape_mentions(item.note)}*" if item.note else ""
             lines.append(
-                f"• `{item.code}` · {rewards} · `{item.used_count:,}/{item.max_uses:,}` (còn `{remaining:,}`) · {exp_label}{note_suffix}"
+                f"• `{item.code}` · {rewards} · {usage_summary} · {exp_label}{note_suffix}"
             )
         list_view = ComponentV2Factory.build_card(
             title=t(lang, "admin.code.list_title"),
