@@ -1,12 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, Self, cast
 
 import discord
 
-from bot.database.models import TetSpecialEventState
+from bot.database.models import (
+    TET_EVENT_KEYS,
+    TetEventKey,
+    TetScheduledEvent,
+    TetSpecialEventState,
+)
 from bot.ui.v2_factory import (
     BaseV2LayoutView,
     ComponentV2Factory,
@@ -16,6 +22,7 @@ from bot.ui.v2_factory import (
 
 if TYPE_CHECKING:
     from bot.cogs.tet_events import AuctionSession, TetEvents
+    from bot.main import Moonys
 
 AuctionPresetKey = Literal["clear_debt", "staff_cosplay", "custom_role", "blind_box"]
 
@@ -515,3 +522,306 @@ async def run_blind_box_countdown(
         await message.edit(view=view)
         await asyncio.sleep(1.0)
     view.countdown_text = None
+
+
+TET_EVENT_BUTTON_META: dict[TetEventKey, tuple[str, str]] = {
+    "daugia": ("🎭", "Đấu Giá"),
+    "arg": ("🕵️", "ARG"),
+    "xongdat": ("✨", "Xông Đất"),
+    "seduyen": ("💘", "Se Duyên"),
+}
+
+
+class TetScheduleEditModal(discord.ui.Modal, title="Đổi Giờ Lịch Sự Kiện Tết 2027"):
+    event_key_input: discord.ui.TextInput[Any] = discord.ui.TextInput(
+        label="Mã sự kiện (daugia / arg / xongdat / seduyen)",
+        placeholder="VD: daugia",
+        max_length=16,
+        required=True,
+    )
+    time_input: discord.ui.TextInput[Any] = discord.ui.TextInput(
+        label="Thời gian mới (DD/MM/YYYY HH:MM hoặc +6m)",
+        placeholder="VD: 04/02/2027 20:30 hoặc +6m để test nhắc 5 phút",
+        max_length=32,
+        required=True,
+    )
+    channel_input: discord.ui.TextInput[Any] = discord.ui.TextInput(
+        label="Channel ID thông báo (bỏ trống = giữ nguyên)",
+        placeholder="VD: 1516046884609720350",
+        max_length=25,
+        required=False,
+    )
+
+    def __init__(self, cog: TetEvents, guild_id: int) -> None:
+        super().__init__()
+        self.cog = cog
+        self.guild_id = guild_id
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        await self.cog.handle_schedule_edit_modal(
+            interaction,
+            guild_id=self.guild_id,
+            raw_key=str(self.event_key_input.value).strip().lower(),
+            raw_time=str(self.time_input.value).strip(),
+            raw_channel=str(self.channel_input.value).strip(),
+        )
+
+
+class TetReminderAllButton(
+    discord.ui.DynamicItem[discord.ui.Button[Any]],
+    template=r"^tetrem:all:(?P<guild_id>\d+)$",
+):
+    def __init__(self, guild_id: int) -> None:
+        super().__init__(
+            discord.ui.Button(
+                label="Nhắc Tất Cả Qua DM",
+                emoji="🔔",
+                style=discord.ButtonStyle.danger,
+                custom_id=f"tetrem:all:{int(guild_id)}",
+            )
+        )
+        self.guild_id = int(guild_id)
+
+    @classmethod
+    async def from_custom_id(
+        cls,
+        interaction: discord.Interaction,
+        item: discord.ui.Item[Any],
+        match: re.Match[str],
+    ) -> Self:
+        return cls(int(match["guild_id"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        bot = cast("Moonys", interaction.client)
+        cog = cast("TetEvents | None", bot.get_cog("TetEvents"))
+        if cog is None:
+            await interaction.response.send_message(
+                view=build_tet_event_card(
+                    "⚠️ Tạm Thời Chưa Sẵn Sàng",
+                    "Phân hệ Sự Kiện Tết đang khởi động lại, vui lòng thử lại sau giây lát.",
+                    accent=int(V2Palette.WARNING),
+                ),
+                ephemeral=True,
+            )
+            return
+        await cog.handle_reminder_toggle_all(interaction, self.guild_id)
+
+
+class TetReminderOneButton(
+    discord.ui.DynamicItem[discord.ui.Button[Any]],
+    template=r"^tetrem:one:(?P<guild_id>\d+):(?P<event_key>daugia|arg|xongdat|seduyen)$",
+):
+    def __init__(self, guild_id: int, event_key: TetEventKey) -> None:
+        emoji, short_label = TET_EVENT_BUTTON_META[event_key]
+        super().__init__(
+            discord.ui.Button(
+                label=short_label,
+                emoji=emoji,
+                style=discord.ButtonStyle.secondary,
+                custom_id=f"tetrem:one:{int(guild_id)}:{event_key}",
+            )
+        )
+        self.guild_id = int(guild_id)
+        self.event_key: TetEventKey = event_key
+
+    @classmethod
+    async def from_custom_id(
+        cls,
+        interaction: discord.Interaction,
+        item: discord.ui.Item[Any],
+        match: re.Match[str],
+    ) -> Self:
+        raw_k = match["event_key"]
+        key: TetEventKey = (
+            "arg"
+            if raw_k == "arg"
+            else "xongdat"
+            if raw_k == "xongdat"
+            else "seduyen"
+            if raw_k == "seduyen"
+            else "daugia"
+        )
+        return cls(int(match["guild_id"]), key)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        bot = cast("Moonys", interaction.client)
+        cog = cast("TetEvents | None", bot.get_cog("TetEvents"))
+        if cog is None:
+            await interaction.response.send_message(
+                view=build_tet_event_card(
+                    "⚠️ Tạm Thời Chưa Sẵn Sàng",
+                    "Phân hệ Sự Kiện Tết đang khởi động lại, vui lòng thử lại sau giây lát.",
+                    accent=int(V2Palette.WARNING),
+                ),
+                ephemeral=True,
+            )
+            return
+        await cog.handle_reminder_toggle_one(interaction, self.guild_id, self.event_key)
+
+
+class TetScheduleEditButton(
+    discord.ui.DynamicItem[discord.ui.Button[Any]],
+    template=r"^tetrem:edit:(?P<guild_id>\d+)$",
+):
+    def __init__(self, guild_id: int) -> None:
+        super().__init__(
+            discord.ui.Button(
+                label="Đổi Giờ Sự Kiện",
+                emoji="🕒",
+                style=discord.ButtonStyle.secondary,
+                custom_id=f"tetrem:edit:{int(guild_id)}",
+            )
+        )
+        self.guild_id = int(guild_id)
+
+    @classmethod
+    async def from_custom_id(
+        cls,
+        interaction: discord.Interaction,
+        item: discord.ui.Item[Any],
+        match: re.Match[str],
+    ) -> Self:
+        return cls(int(match["guild_id"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        bot = cast("Moonys", interaction.client)
+        cog = cast("TetEvents | None", bot.get_cog("TetEvents"))
+        if cog is None:
+            return
+        if not await cog.can_host_tet_event(interaction):
+            return
+        await interaction.response.send_modal(TetScheduleEditModal(cog, self.guild_id))
+
+
+def _format_schedule_status(ev: TetScheduledEvent, now: float) -> str:
+    start_ts = int(ev.start_at)
+    if not ev.enabled:
+        return "⚪ Đang tạm tắt"
+    if now >= ev.end_at:
+        return "✅ Đã kết thúc"
+    if now >= ev.start_at:
+        return f"🔴 **Đang diễn ra** (đến <t:{int(ev.end_at)}:t>)"
+    if ev.start_at - now <= 300:
+        return f"🔔 **Sắp bắt đầu!** (<t:{start_ts}:R>)"
+    return f"⏳ Sắp diễn ra <t:{start_ts}:R>"
+
+
+def build_tet_schedule_countdown_view(
+    guild_id: int,
+    schedules: list[TetScheduledEvent],
+    counts: dict[TetEventKey, int],
+    *,
+    now: float,
+) -> BaseV2LayoutView:
+    view = BaseV2LayoutView(timeout=None)
+    upcoming = [ev for ev in schedules if ev.enabled and ev.end_at > now]
+    upcoming.sort(key=lambda item: item.start_at)
+
+    if upcoming:
+        nxt = upcoming[0]
+        nxt_ts = int(nxt.start_at)
+        hero = (
+            f"🔥 **SỰ KIỆN TIẾP THEO:** **{nxt.title}**\n"
+            f"🕒 Khai màn: <t:{nxt_ts}:F> • **<t:{nxt_ts}:R>**"
+        )
+    else:
+        hero = "🎆 **Chuỗi 4 Đại Sự Kiện Tết Đinh Mùi 2027 đã khép lại trọn vẹn!**"
+
+    by_key = {ev.event_key: ev for ev in schedules}
+    blocks: list[str] = [hero, ""]
+    for idx, key in enumerate(TET_EVENT_KEYS, start=1):
+        ev = by_key.get(key)
+        if ev is None:
+            continue
+        start_ts = int(ev.start_at)
+        sub_count = int(counts.get(key, 0))
+        blocks.append(
+            f"**{idx}. {ev.title}**\n"
+            f"📅 <t:{start_ts}:F> • {_format_schedule_status(ev, now)}\n"
+            f"🔔 `{sub_count}` người đăng ký nhận nhắc DM trước 5 phút"
+        )
+
+    blocks.append(
+        "\n💡 *Bấm nút bên dưới để Moonys tự động nhắn DM nhắc bạn đúng **5 phút** trước giờ G (đồng bộ 2 chiều với `siloneedsleep.xyz/moonys/tet`)!*"
+    )
+
+    container: discord.ui.Container[Any] = discord.ui.Container(
+        accent_color=int(V2Palette.TET_RED)
+    )
+    container.add_item(
+        discord.ui.TextDisplay(
+            content="## 🧧 LỊCH TRÌNH & ĐẾM NGƯỢC ĐẠI SỰ KIỆN TẾT ĐINH MÙI 2027"
+        )
+    )
+    container.add_item(discord.ui.Separator())
+    container.add_item(discord.ui.TextDisplay(content=clamp_text("\n\n".join(blocks), 3300)))
+
+    row_individual: discord.ui.ActionRow[Any] = discord.ui.ActionRow()
+    for key in TET_EVENT_KEYS:
+        row_individual.add_item(TetReminderOneButton(guild_id, key))
+    container.add_item(row_individual)
+
+    row_controls: discord.ui.ActionRow[Any] = discord.ui.ActionRow()
+    row_controls.add_item(TetReminderAllButton(guild_id))
+    row_controls.add_item(
+        discord.ui.Button(
+            label="Xem Đếm Ngược Web",
+            emoji="🌐",
+            style=discord.ButtonStyle.link,
+            url="https://siloneedsleep.xyz/moonys/tet",
+        )
+    )
+    row_controls.add_item(TetScheduleEditButton(guild_id))
+    container.add_item(row_controls)
+
+    view.add_item(container)
+    return view
+
+
+def build_tet_dm_reminder_view(event: TetScheduledEvent) -> BaseV2LayoutView:
+    view = BaseV2LayoutView(timeout=None)
+    start_ts = int(event.start_at)
+    jump_line = (
+        f"📍 Kênh tổ chức: https://discord.com/channels/{event.guild_id}/{event.channel_id}\n"
+        if event.channel_id
+        else ""
+    )
+    body = (
+        f"⏰ **Giờ bắt đầu:** <t:{start_ts}:t> (<t:{start_ts}:R>)\n"
+        f"📝 **Nội dung:** {event.description}\n"
+        f"{jump_line}"
+        "🌐 **Trang sự kiện trực tiếp:** https://siloneedsleep.xyz/moonys/tet\n\n"
+        "✨ *Hãy vào sẵn Discord / Kênh Voice để không bỏ lỡ phần thưởng mở màn nhé!*"
+    )
+    container: discord.ui.Container[Any] = discord.ui.Container(
+        accent_color=int(V2Palette.TET_GOLD)
+    )
+    container.add_item(
+        discord.ui.TextDisplay(
+            content=f"## 🔔 SẮP BẮT ĐẦU TRONG 5 PHÚT: {event.title}"
+        )
+    )
+    container.add_item(discord.ui.Separator())
+    container.add_item(discord.ui.TextDisplay(content=clamp_text(body, 3200)))
+
+    row: discord.ui.ActionRow[Any] = discord.ui.ActionRow()
+    row.add_item(
+        discord.ui.Button(
+            label="Mở Moonys Tết Hub",
+            emoji="🧧",
+            style=discord.ButtonStyle.link,
+            url="https://siloneedsleep.xyz/moonys/tet",
+        )
+    )
+    if event.channel_id:
+        row.add_item(
+            discord.ui.Button(
+                label="Vào Kênh Sự Kiện",
+                emoji="🚀",
+                style=discord.ButtonStyle.link,
+                url=f"https://discord.com/channels/{event.guild_id}/{event.channel_id}",
+            )
+        )
+    container.add_item(row)
+    view.add_item(container)
+    return view

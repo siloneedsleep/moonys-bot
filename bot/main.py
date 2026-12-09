@@ -27,6 +27,11 @@ from bot.ui.command_errors_v2 import (
 from bot.ui.confession_v2 import ConfessionButton
 from bot.ui.pick_role_v2 import PickRoleButton, PickRoleSelect
 from bot.ui.temp_voice_v2 import TempVoiceButton
+from bot.ui.tet_events_v2 import (
+    TetReminderAllButton,
+    TetReminderOneButton,
+    TetScheduleEditButton,
+)
 from bot.ui.tet_v2 import LixiClaimButton
 from bot.ui.ticket_v2 import TicketButton, TicketOpenSelect, TicketRateButton
 from bot.ui.update_tracker_v2 import (
@@ -213,6 +218,9 @@ class Moonys(commands.Bot):
             VoteVotersButton,
             VoteEndButton,
             LixiClaimButton,
+            TetReminderAllButton,
+            TetReminderOneButton,
+            TetScheduleEditButton,
         )
         if isinstance(self.db, MongoRepository):
             self._dashboard_sync_task = asyncio.create_task(dashboard_sync(self))

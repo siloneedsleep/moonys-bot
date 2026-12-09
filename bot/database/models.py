@@ -2,7 +2,9 @@ import hashlib
 import re
 import secrets
 from dataclasses import dataclass, field, fields
+from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Any, ClassVar, Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from bot.config import DEFAULT_LEVEL_UP_CHANNEL_ID
 from bot.utils.i18n import DEFAULT_LANGUAGE, normalize_lang
@@ -2473,6 +2475,118 @@ class UserBotBan(Record):
     @property
     def rank(self) -> int:
         return max(1, int(self.created_at or 1)) if self.active else 0
+
+
+TetEventKey = Literal["daugia", "arg", "xongdat", "seduyen"]
+TET_EVENT_KEYS: tuple[TetEventKey, ...] = ("daugia", "arg", "xongdat", "seduyen")
+
+
+def tet_vn_tz() -> tzinfo:
+    try:
+        return ZoneInfo("Asia/Ho_Chi_Minh")
+    except ZoneInfoNotFoundError:
+        return timezone(timedelta(hours=7))
+
+
+@dataclass(slots=True)
+class TetScheduledEvent:
+    guild_id: int
+    event_key: TetEventKey = "daugia"
+    title: str = ""
+    description: str = ""
+    start_at: float = 0.0
+    end_at: float = 0.0
+    channel_id: int | None = None
+    reminded_5m: bool = False
+    started_notified: bool = False
+    enabled: bool = True
+
+    def __post_init__(self) -> None:
+        self.guild_id = int(self.guild_id)
+        raw_key = str(self.event_key or "daugia").strip().lower()
+        if raw_key == "arg":
+            self.event_key = "arg"
+        elif raw_key == "xongdat":
+            self.event_key = "xongdat"
+        elif raw_key == "seduyen":
+            self.event_key = "seduyen"
+        else:
+            self.event_key = "daugia"
+        self.title = str(self.title or "").strip()[:120]
+        self.description = str(self.description or "").strip()[:400]
+        self.start_at = max(0.0, float(self.start_at or 0.0))
+        self.end_at = max(self.start_at, float(self.end_at or self.start_at))
+        self.channel_id = (
+            int(self.channel_id)
+            if self.channel_id is not None and int(self.channel_id) > 0
+            else None
+        )
+        self.reminded_5m = bool(self.reminded_5m)
+        self.started_notified = bool(self.started_notified)
+        self.enabled = bool(self.enabled)
+
+
+@dataclass(slots=True)
+class TetEventReminder:
+    guild_id: int
+    event_key: TetEventKey = "daugia"
+    user_id: int = 0
+    subscribed_at: float = 0.0
+    notified_5m: bool = False
+
+    def __post_init__(self) -> None:
+        self.guild_id = int(self.guild_id)
+        raw_key = str(self.event_key or "daugia").strip().lower()
+        if raw_key == "arg":
+            self.event_key = "arg"
+        elif raw_key == "xongdat":
+            self.event_key = "xongdat"
+        elif raw_key == "seduyen":
+            self.event_key = "seduyen"
+        else:
+            self.event_key = "daugia"
+        self.user_id = int(self.user_id or 0)
+        self.subscribed_at = max(0.0, float(self.subscribed_at or 0.0))
+        self.notified_5m = bool(self.notified_5m)
+
+
+def default_tet_2027_schedules(guild_id: int) -> list[TetScheduledEvent]:
+    tz = tet_vn_tz()
+    gid = int(guild_id)
+    return [
+        TetScheduledEvent(
+            guild_id=gid,
+            event_key="daugia",
+            title="🎭 Phiên Chợ Túi Mù & Đấu Giá Ngược",
+            description="Tối 28 Tết • Đấu giá ngược Thẻ Xóa Nợ, Cosplay Staff, Role Riêng & khui Túi Mù Thần Tài Live.",
+            start_at=datetime(2027, 2, 4, 20, 30, 0, tzinfo=tz).timestamp(),
+            end_at=datetime(2027, 2, 4, 22, 0, 0, tzinfo=tz).timestamp(),
+        ),
+        TetScheduledEvent(
+            guild_id=gid,
+            event_key="arg",
+            title="🕵️ Điệp Vụ Giải Cứu Giao Thừa (ARG)",
+            description="Đêm 29 Tết • Săn mật mã giải cứu Đồng Hồ Giao Thừa qua tin ghim, Moonys AI (/ask) và Web Tết Hub.",
+            start_at=datetime(2027, 2, 5, 23, 0, 0, tzinfo=tz).timestamp(),
+            end_at=datetime(2027, 2, 6, 0, 0, 0, tzinfo=tz).timestamp(),
+        ),
+        TetScheduledEvent(
+            guild_id=gid,
+            event_key="xongdat",
+            title="✨ Ai Là Thần Tài Xông Đất? (Đua 10 Phút)",
+            description="00:00 Mùng 1 Tết • Đua tốc độ 10 phút hoàn thành 3 thử thách solo nhận danh hiệu Top 3 Thần Tài 2027.",
+            start_at=datetime(2027, 2, 6, 0, 0, 0, tzinfo=tz).timestamp(),
+            end_at=datetime(2027, 2, 6, 0, 10, 0, tzinfo=tz).timestamp(),
+        ),
+        TetScheduledEvent(
+            guild_id=gid,
+            event_key="seduyen",
+            title="💘 Se Duyên Đầu Xuân & Giải Đấu UNO 2v2",
+            description="Tối Mùng 2 Tết • Tài trợ nhẫn cưới miễn phí & giải đấu cặp đôi UNO 2v2 trên Voice.",
+            start_at=datetime(2027, 2, 7, 20, 0, 0, tzinfo=tz).timestamp(),
+            end_at=datetime(2027, 2, 7, 22, 30, 0, tzinfo=tz).timestamp(),
+        ),
+    ]
 
 
 _TET_CONFIG_FIELDS = frozenset(f.name for f in fields(TetConfig))

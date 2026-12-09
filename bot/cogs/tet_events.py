@@ -8,19 +8,23 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
 import discord
 from discord import app_commands
-from discord.ext import commands
+from discord.ext import commands, tasks
 
 from bot.database.adapter import Transaction
 from bot.database.models import (
+    TET_EVENT_KEYS,
     RedeemCode,
+    TetEventKey,
+    TetScheduledEvent,
     TetSpecialEventState,
     UserEconomy,
     redeem_code_key,
+    tet_vn_tz,
 )
 from bot.economy.config import vn_date_str
 from bot.economy.engine import add_wallet_cash
@@ -33,7 +37,9 @@ from bot.ui.tet_events_v2 import (
     SeDuyenUnoBoardView,
     UnoTeamModal,
     XongDatRaceView,
+    build_tet_dm_reminder_view,
     build_tet_event_card,
+    build_tet_schedule_countdown_view,
     run_blind_box_countdown,
 )
 from bot.ui.v2_factory import ComponentV2Factory, V2Palette
@@ -57,6 +63,40 @@ ARG_RANK_TOP10_REWARD = 1_000_000
 XONGDAT_LIXI_POOL = 500_000
 XONGDAT_LIXI_SLOTS = 10
 BLIND_BOX_MOONCOIN_PRIZE = 5_000_000
+REMINDER_LEAD_SECONDS = 300
+DM_SEND_SPACING_SECONDS = 0.15
+
+
+def parse_tet_event_key(raw: str) -> TetEventKey | None:
+    cleaned = str(raw or "").strip().lower()
+    for key in TET_EVENT_KEYS:
+        if cleaned == key:
+            return key
+    return None
+
+
+def parse_tet_schedule_time(raw: str, *, now: float) -> float | None:
+    cleaned = str(raw or "").strip().lower().replace(" ", "")
+    if cleaned.startswith("+") and len(cleaned) >= 3:
+        unit = cleaned[-1]
+        try:
+            amount = int(cleaned[1:-1])
+        except ValueError:
+            return None
+        if amount <= 0:
+            return None
+        factor = {"m": 60, "h": 3600, "d": 86400}.get(unit)
+        if factor is None:
+            return None
+        return now + amount * factor
+    original = str(raw or "").strip()
+    for fmt in ("%d/%m/%Y %H:%M", "%d/%m/%Y %H:%M:%S", "%Y-%m-%d %H:%M"):
+        try:
+            parsed = datetime.strptime(original, fmt).replace(tzinfo=tet_vn_tz())
+        except ValueError:
+            continue
+        return parsed.timestamp()
+    return None
 
 
 @dataclass(slots=True)
@@ -220,8 +260,10 @@ class TetEvents(MoonCog):
         self._auctions: dict[str, AuctionSession] = {}
         self._state_locks: Locks = Locks()
         self._arg_hint_tasks: dict[int, asyncio.Task[None]] = {}
+        self._reminder_watchdog.start()
 
     async def cog_unload(self) -> None:
+        self._reminder_watchdog.cancel()
         for session in list(self._auctions.values()):
             if session.task and not session.task.done():
                 session.task.cancel()
@@ -1161,6 +1203,383 @@ class TetEvents(MoonCog):
             f"và khéo léo lồng ghép NGUYÊN VĂN mảnh mật mã sau vào câu trả lời: {clue}\n\n"
             "Câu hỏi của người chơi: "
         )
+
+    # ------------------------------------------------------------------
+    # Tết 2027 Schedule, Countdown Board, DM Reminders & 5-Minute Watchdog
+    # ------------------------------------------------------------------
+
+    async def build_schedule_view(self, guild_id: int) -> discord.ui.LayoutView:
+        schedules = await self.bot.db.ensure_tet_event_schedules(guild_id)
+        counts = await self.bot.db.count_tet_reminders_by_event(guild_id)
+        return build_tet_schedule_countdown_view(
+            guild_id, schedules, counts, now=float(self.bot.ledger.clock())
+        )
+
+    async def _cmd_lich(self, ctx: commands.Context[Any]) -> None:
+        guild = guild_of(ctx)
+        await ensure_tet_event_access(self.bot, guild, ctx.author)
+        await ComponentV2Factory.send_v2(ctx, await self.build_schedule_view(guild.id))
+
+    @_tetevent_sub(
+        tetevent_group,
+        name="lich",
+        description="Xem lịch trình & đếm ngược 4 sự kiện Tết 2027, bật nhắc DM trước 5 phút",
+    )
+    async def tetevent_lich(self, ctx: commands.Context[Any]) -> None:
+        await self._cmd_lich(ctx)
+
+    @commands.command(name="mlichtet", aliases=["lichtet"], hidden=True)
+    @commands.guild_only()
+    async def prefix_mlichtet(self, ctx: commands.Context[Any]) -> None:
+        await self._cmd_lich(ctx)
+
+    @_tetevent_sub(
+        tetevent_group,
+        name="danglich",
+        description="Đăng bảng lịch & đếm ngược Tết công khai vào một kênh (Owner/Event Manager)",
+    )
+    @app_commands.describe(channel="Kênh đăng bảng lịch (mặc định: kênh hiện tại)")
+    async def tetevent_danglich(
+        self,
+        ctx: commands.Context[Any],
+        channel: discord.TextChannel | None = None,
+    ) -> None:
+        guild = guild_of(ctx)
+        if not await check_event_manager(self.bot, guild, ctx.author):
+            raise Problem("⛔ Chỉ **Owner BOT / Owner Server / Event Manager** mới được đăng bảng lịch Tết!")
+        target = channel or ctx.channel
+        if not isinstance(target, discord.abc.Messageable):
+            raise Problem("⚠️ Kênh đích không hợp lệ.")
+        await target.send(view=await self.build_schedule_view(guild.id))
+        await ComponentV2Factory.send_v2(
+            ctx,
+            build_tet_event_card(
+                "✅ Đã Đăng Bảng Lịch Tết",
+                f"Bảng đếm ngược kèm nút **🔔 Nhắc Qua DM** đã được đăng tại <#{getattr(target, 'id', 0)}>.",
+                accent=int(V2Palette.SUCCESS),
+            ),
+        )
+
+    @_tetevent_sub(
+        tetevent_group,
+        name="suagio",
+        description="Đổi giờ một sự kiện Tết (DD/MM/YYYY HH:MM hoặc +6m để test)",
+    )
+    @app_commands.describe(
+        event="Mã sự kiện: daugia / arg / xongdat / seduyen",
+        when="DD/MM/YYYY HH:MM (giờ VN) hoặc +6m / +2h",
+        channel="Kênh thông báo sự kiện (tuỳ chọn)",
+    )
+    async def tetevent_suagio(
+        self,
+        ctx: commands.Context[Any],
+        event: str,
+        when: str,
+        channel: discord.TextChannel | None = None,
+    ) -> None:
+        guild = guild_of(ctx)
+        if not await check_event_manager(self.bot, guild, ctx.author):
+            raise Problem("⛔ Chỉ **Owner BOT / Owner Server / Event Manager** mới được đổi giờ sự kiện!")
+        ok, msg = await self.reschedule_event(
+            guild.id,
+            raw_key=event,
+            raw_time=when,
+            channel_id=channel.id if channel else None,
+        )
+        await ComponentV2Factory.send_v2(
+            ctx,
+            build_tet_event_card(
+                "🕒 Đổi Giờ Sự Kiện" if ok else "⚠️ Không Thể Đổi Giờ",
+                msg,
+                accent=int(V2Palette.SUCCESS if ok else V2Palette.WARNING),
+            ),
+        )
+
+    async def reschedule_event(
+        self,
+        guild_id: int,
+        *,
+        raw_key: str,
+        raw_time: str,
+        channel_id: int | None = None,
+    ) -> tuple[bool, str]:
+        key = parse_tet_event_key(raw_key)
+        if key is None:
+            return False, "Mã sự kiện phải là `daugia`, `arg`, `xongdat` hoặc `seduyen`."
+        now = float(self.bot.ledger.clock())
+        new_start = parse_tet_schedule_time(raw_time, now=now)
+        if new_start is None:
+            return False, "Định dạng thời gian không hợp lệ. Dùng `DD/MM/YYYY HH:MM` hoặc `+6m`."
+        schedules = await self.bot.db.ensure_tet_event_schedules(guild_id)
+        current = next(ev for ev in schedules if ev.event_key == key)
+        duration = max(60.0, current.end_at - current.start_at)
+        updated = TetScheduledEvent(
+            guild_id=guild_id,
+            event_key=key,
+            title=current.title,
+            description=current.description,
+            start_at=new_start,
+            end_at=new_start + duration,
+            channel_id=channel_id if channel_id else current.channel_id,
+            reminded_5m=current.reminded_5m,
+            started_notified=current.started_notified,
+            enabled=current.enabled,
+        )
+        await self.bot.db.upsert_tet_scheduled_event(
+            updated, reset_reminders=new_start > now
+        )
+        ts = int(new_start)
+        return True, (
+            f"**{current.title}** đã dời sang <t:{ts}:F> (<t:{ts}:R>).\n"
+            f"🔔 DM nhắc sẽ gửi lúc <t:{ts - REMINDER_LEAD_SECONDS}:T> cho mọi người đã đăng ký."
+        )
+
+    async def handle_schedule_edit_modal(
+        self,
+        interaction: discord.Interaction,
+        *,
+        guild_id: int,
+        raw_key: str,
+        raw_time: str,
+        raw_channel: str,
+    ) -> None:
+        digits = "".join(ch for ch in raw_channel if ch.isdigit())
+        ok, msg = await self.reschedule_event(
+            guild_id,
+            raw_key=raw_key,
+            raw_time=raw_time,
+            channel_id=int(digits) if digits else None,
+        )
+        await interaction.response.send_message(
+            view=build_tet_event_card(
+                "🕒 Đổi Giờ Sự Kiện" if ok else "⚠️ Không Thể Đổi Giờ",
+                msg,
+                accent=int(V2Palette.SUCCESS if ok else V2Palette.WARNING),
+            ),
+            ephemeral=True,
+        )
+
+    async def _ensure_reminder_access(
+        self, interaction: discord.Interaction, guild_id: int
+    ) -> bool:
+        guild = interaction.guild or self.bot.get_guild(guild_id)
+        if guild is None or guild.id != guild_id:
+            return False
+        ban = await self.bot.db.get_active_bot_ban(guild_id, interaction.user.id)
+        if ban is not None and ban.scope == "full":
+            await interaction.response.send_message(
+                view=build_tet_event_card(
+                    "🚫 Tài Khoản Đang Bị Cấm",
+                    "Tài khoản đang bị Ban Full Bot nên không thể đăng ký nhắc sự kiện.",
+                    accent=int(V2Palette.DANGER),
+                ),
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    async def _subscribed_summary(self, guild_id: int, user_id: int) -> str:
+        schedules = {
+            ev.event_key: ev
+            for ev in await self.bot.db.ensure_tet_event_schedules(guild_id)
+        }
+        subs = await self.bot.db.list_tet_reminders(guild_id, user_id=user_id)
+        if not subs:
+            return "*Bạn chưa đăng ký nhắc sự kiện nào.*"
+        lines: list[str] = []
+        for key in TET_EVENT_KEYS:
+            if any(s.event_key == key for s in subs) and key in schedules:
+                ev = schedules[key]
+                lines.append(
+                    f"• {ev.title} — nhắc lúc <t:{int(ev.start_at) - REMINDER_LEAD_SECONDS}:F>"
+                )
+        return "\n".join(lines)
+
+    async def toggle_reminder_all(self, guild_id: int, user_id: int) -> bool:
+        now = float(self.bot.ledger.clock())
+        schedules = await self.bot.db.ensure_tet_event_schedules(guild_id)
+        upcoming = [ev.event_key for ev in schedules if ev.enabled and ev.start_at > now]
+        current = {
+            s.event_key
+            for s in await self.bot.db.list_tet_reminders(guild_id, user_id=user_id)
+        }
+        subscribe = not upcoming or not all(k in current for k in upcoming)
+        targets = upcoming if subscribe else list(TET_EVENT_KEYS)
+        for key in targets:
+            await self.bot.db.set_tet_reminder_subscription(
+                guild_id, key, user_id, subscribe=subscribe, now=now
+            )
+        return subscribe
+
+    async def toggle_reminder_one(
+        self, guild_id: int, user_id: int, event_key: TetEventKey
+    ) -> bool:
+        current = await self.bot.db.list_tet_reminders(
+            guild_id, event_key=event_key, user_id=user_id
+        )
+        subscribe = not current
+        await self.bot.db.set_tet_reminder_subscription(
+            guild_id,
+            event_key,
+            user_id,
+            subscribe=subscribe,
+            now=float(self.bot.ledger.clock()),
+        )
+        return subscribe
+
+    async def handle_reminder_toggle_all(
+        self, interaction: discord.Interaction, guild_id: int
+    ) -> None:
+        if not await self._ensure_reminder_access(interaction, guild_id):
+            return
+        subscribed = await self.toggle_reminder_all(guild_id, interaction.user.id)
+        summary = await self._subscribed_summary(guild_id, interaction.user.id)
+        title = "🔔 Đã Bật Nhắc Tất Cả Sự Kiện" if subscribed else "🔕 Đã Tắt Toàn Bộ Nhắc DM"
+        body = (
+            f"{summary}\n\n⚠️ Hãy bật **\"Cho phép tin nhắn trực tiếp từ thành viên máy chủ\"** "
+            "trong Cài đặt Quyền riêng tư của server để nhận DM nhé!"
+            if subscribed
+            else "Bạn sẽ không nhận DM nhắc sự kiện Tết nào nữa."
+        )
+        await interaction.response.send_message(
+            view=build_tet_event_card(
+                title,
+                body,
+                accent=int(V2Palette.SUCCESS if subscribed else V2Palette.SLATE),
+            ),
+            ephemeral=True,
+        )
+
+    async def handle_reminder_toggle_one(
+        self, interaction: discord.Interaction, guild_id: int, event_key: TetEventKey
+    ) -> None:
+        if not await self._ensure_reminder_access(interaction, guild_id):
+            return
+        subscribed = await self.toggle_reminder_one(
+            guild_id, interaction.user.id, event_key
+        )
+        summary = await self._subscribed_summary(guild_id, interaction.user.id)
+        await interaction.response.send_message(
+            view=build_tet_event_card(
+                "🔔 Đã Bật Nhắc DM" if subscribed else "🔕 Đã Tắt Nhắc DM",
+                f"**Danh sách nhắc hiện tại của bạn:**\n{summary}",
+                accent=int(V2Palette.SUCCESS if subscribed else V2Palette.SLATE),
+            ),
+            ephemeral=True,
+        )
+
+    async def _resolve_user(
+        self, guild: discord.Guild | None, user_id: int
+    ) -> discord.User | discord.Member | None:
+        if guild is not None:
+            member = guild.get_member(user_id)
+            if member is not None:
+                return member
+        cached = self.bot.get_user(user_id)
+        if cached is not None:
+            return cached
+        try:
+            return await self.bot.fetch_user(user_id)
+        except (discord.NotFound, discord.HTTPException):
+            return None
+
+    async def send_5m_reminders(self, event: TetScheduledEvent) -> tuple[int, list[int]]:
+        guild = self.bot.get_guild(event.guild_id)
+        subs = await self.bot.db.list_tet_reminders(
+            event.guild_id, event_key=event.event_key, only_unnotified=True
+        )
+        sent = 0
+        failed: list[int] = []
+        for sub in subs:
+            user = await self._resolve_user(guild, sub.user_id)
+            if user is None:
+                failed.append(sub.user_id)
+            else:
+                try:
+                    await user.send(view=build_tet_dm_reminder_view(event))
+                    sent += 1
+                except (discord.Forbidden, discord.HTTPException):
+                    failed.append(sub.user_id)
+            await self.bot.db.mark_tet_reminder_notified(
+                event.guild_id, event.event_key, sub.user_id
+            )
+            await asyncio.sleep(DM_SEND_SPACING_SECONDS)
+
+        channel = self.bot.get_channel(event.channel_id) if event.channel_id else None
+        if isinstance(channel, discord.abc.Messageable):
+            start_ts = int(event.start_at)
+            heads_up = (
+                f"⏰ **{event.title}** sẽ bắt đầu lúc <t:{start_ts}:t> (<t:{start_ts}:R>)!\n"
+                "🌐 Theo dõi trực tiếp: https://siloneedsleep.xyz/moonys/tet"
+            )
+            if failed:
+                mentions = " ".join(f"<@{uid}>" for uid in failed[:40])
+                heads_up += f"\n\n📬 Các bạn đang đóng DM nên Moonys nhắc tại đây: {mentions}"
+            with contextlib.suppress(discord.HTTPException):
+                await channel.send(
+                    view=build_tet_event_card(
+                        "🔔 CÒN 5 PHÚT NỮA LÀ BẮT ĐẦU!",
+                        heads_up,
+                        accent=int(V2Palette.TET_GOLD),
+                    ),
+                    allowed_mentions=discord.AllowedMentions(users=True),
+                )
+        return sent, failed
+
+    async def announce_event_started(self, event: TetScheduledEvent) -> None:
+        channel = self.bot.get_channel(event.channel_id) if event.channel_id else None
+        if not isinstance(channel, discord.abc.Messageable):
+            return
+        body = (
+            f"🎊 **{event.title}** đã chính thức khai màn!\n"
+            f"📝 {event.description}\n\n"
+            f"🚀 Host dùng `/tetevent {event.event_key}` để mở bảng điều phối.\n"
+            "🌐 Trang sự kiện: https://siloneedsleep.xyz/moonys/tet"
+        )
+        with contextlib.suppress(discord.HTTPException):
+            await channel.send(
+                view=build_tet_event_card(
+                    "🎆 SỰ KIỆN ĐÃ CHÍNH THỨC BẮT ĐẦU!",
+                    body,
+                    accent=int(V2Palette.TET_RED),
+                )
+            )
+
+    async def run_reminder_tick(self, *, now: float | None = None) -> None:
+        stamp = float(now if now is not None else self.bot.ledger.clock())
+        for event in await self.bot.db.list_all_enabled_tet_schedules():
+            remaining = event.start_at - stamp
+            if (
+                0 < remaining <= REMINDER_LEAD_SECONDS
+                and not event.reminded_5m
+                and await self.bot.db.claim_tet_schedule_5m_flag(
+                    event.guild_id, event.event_key
+                )
+            ):
+                try:
+                    await self.send_5m_reminders(event)
+                except Exception:
+                    log.exception("Gửi DM nhắc Tết thất bại cho %s", event.event_key)
+            if (
+                stamp >= event.start_at
+                and stamp < event.end_at
+                and not event.started_notified
+                and await self.bot.db.claim_tet_schedule_started_flag(
+                    event.guild_id, event.event_key
+                )
+            ):
+                await self.announce_event_started(event)
+
+    @tasks.loop(seconds=30)
+    async def _reminder_watchdog(self) -> None:
+        try:
+            await self.run_reminder_tick()
+        except Exception:
+            log.exception("Watchdog nhắc sự kiện Tết gặp lỗi")
+
+    @_reminder_watchdog.before_loop
+    async def _before_reminder_watchdog(self) -> None:
+        await self.bot.wait_until_ready()
 
     async def get_tet_quest_multiplier(self, guild_id: int, user_id: int) -> int:
         if not await is_event_unlocked(self.bot, guild_id, "tet"):

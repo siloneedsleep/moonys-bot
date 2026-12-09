@@ -50,6 +50,7 @@ from bot.database.models import (
     _VOICE_AI_CONFIG_FIELDS,
     _WINTER_CONFIG_FIELDS,
     _ZOO_FIELDS,
+    TET_EVENT_KEYS,
     AutoResponderRule,
     AutoResponderStore,
     BirthdayConfig,
@@ -80,6 +81,9 @@ from bot.database.models import (
     TempVoiceRoom,
     TempVoiceUserPreset,
     TetConfig,
+    TetEventKey,
+    TetEventReminder,
+    TetScheduledEvent,
     TetSpecialEventState,
     TicketConfig,
     TicketRecord,
@@ -101,6 +105,7 @@ from bot.database.models import (
     VoiceAIConfig,
     VotePollRecord,
     WinterConfig,
+    default_tet_2027_schedules,
     normalize_redeem_code,
     redeem_code_key,
 )
@@ -1454,6 +1459,69 @@ class Repository(ABC):
     ) -> None:
         raise NotImplementedError
 
+    @abstractmethod
+    async def ensure_tet_event_schedules(
+        self, guild_id: int
+    ) -> list[TetScheduledEvent]:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def list_all_enabled_tet_schedules(self) -> list[TetScheduledEvent]:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def upsert_tet_scheduled_event(
+        self, event: TetScheduledEvent, *, reset_reminders: bool = False
+    ) -> TetScheduledEvent:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def claim_tet_schedule_5m_flag(
+        self, guild_id: int, event_key: TetEventKey
+    ) -> bool:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def claim_tet_schedule_started_flag(
+        self, guild_id: int, event_key: TetEventKey
+    ) -> bool:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def list_tet_reminders(
+        self,
+        guild_id: int,
+        *,
+        event_key: TetEventKey | None = None,
+        user_id: int | None = None,
+        only_unnotified: bool = False,
+    ) -> list[TetEventReminder]:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def count_tet_reminders_by_event(
+        self, guild_id: int
+    ) -> dict[TetEventKey, int]:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def set_tet_reminder_subscription(
+        self,
+        guild_id: int,
+        event_key: TetEventKey,
+        user_id: int,
+        *,
+        subscribe: bool,
+        now: float | None = None,
+    ) -> bool:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def mark_tet_reminder_notified(
+        self, guild_id: int, event_key: TetEventKey, user_id: int
+    ) -> None:
+        raise NotImplementedError
+
     async def create_lixi_envelope(self, env: LixiEnvelope) -> LixiEnvelope:
         env.__post_init__()
 
@@ -2366,6 +2434,243 @@ class SQLiteRepository(Repository):
             )
             await conn.commit()
 
+    @staticmethod
+    def _row_to_tet_schedule(row: Any) -> TetScheduledEvent:
+        return TetScheduledEvent(
+            guild_id=int(row[0]),
+            event_key=row[1],
+            title=str(row[2] or ""),
+            description=str(row[3] or ""),
+            start_at=float(row[4] or 0.0),
+            end_at=float(row[5] or 0.0),
+            channel_id=int(row[6]) if row[6] is not None else None,
+            reminded_5m=bool(row[7]),
+            started_notified=bool(row[8]),
+            enabled=bool(row[9]),
+        )
+
+    async def ensure_tet_event_schedules(
+        self, guild_id: int
+    ) -> list[TetScheduledEvent]:
+        gid = int(guild_id)
+        defaults = {ev.event_key: ev for ev in default_tet_2027_schedules(gid)}
+        async with self.lock:
+            conn = self.tx.connection
+            async with conn.execute(
+                "SELECT guild_id, event_key, title, description, start_at, end_at, "
+                "channel_id, reminded_5m, started_notified, enabled "
+                "FROM tet_event_schedules WHERE guild_id=?",
+                (gid,),
+            ) as cursor:
+                rows = await cursor.fetchall()
+            existing = {
+                ev.event_key: ev
+                for ev in (self._row_to_tet_schedule(r) for r in rows)
+            }
+            inserted = False
+            for key in TET_EVENT_KEYS:
+                if key not in existing:
+                    ev = defaults[key]
+                    await conn.execute(
+                        "INSERT INTO tet_event_schedules "
+                        "(guild_id, event_key, title, description, start_at, end_at, "
+                        "channel_id, reminded_5m, started_notified, enabled) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            ev.guild_id,
+                            ev.event_key,
+                            ev.title,
+                            ev.description,
+                            ev.start_at,
+                            ev.end_at,
+                            ev.channel_id,
+                            int(ev.reminded_5m),
+                            int(ev.started_notified),
+                            int(ev.enabled),
+                        ),
+                    )
+                    existing[key] = ev
+                    inserted = True
+            if inserted:
+                await conn.commit()
+        return [existing[k] for k in TET_EVENT_KEYS]
+
+    async def list_all_enabled_tet_schedules(self) -> list[TetScheduledEvent]:
+        async with self.lock:
+            conn = self.tx.connection
+            async with conn.execute(
+                "SELECT guild_id, event_key, title, description, start_at, end_at, "
+                "channel_id, reminded_5m, started_notified, enabled "
+                "FROM tet_event_schedules WHERE enabled=1"
+            ) as cursor:
+                rows = await cursor.fetchall()
+        return [self._row_to_tet_schedule(r) for r in rows]
+
+    async def upsert_tet_scheduled_event(
+        self, event: TetScheduledEvent, *, reset_reminders: bool = False
+    ) -> TetScheduledEvent:
+        event.__post_init__()
+        if reset_reminders:
+            event.reminded_5m = False
+            event.started_notified = False
+        async with self.lock:
+            conn = self.tx.connection
+            await conn.execute(
+                "INSERT INTO tet_event_schedules "
+                "(guild_id, event_key, title, description, start_at, end_at, "
+                "channel_id, reminded_5m, started_notified, enabled) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(guild_id, event_key) DO UPDATE SET "
+                "title=excluded.title, description=excluded.description, "
+                "start_at=excluded.start_at, end_at=excluded.end_at, "
+                "channel_id=excluded.channel_id, reminded_5m=excluded.reminded_5m, "
+                "started_notified=excluded.started_notified, enabled=excluded.enabled",
+                (
+                    event.guild_id,
+                    event.event_key,
+                    event.title,
+                    event.description,
+                    event.start_at,
+                    event.end_at,
+                    event.channel_id,
+                    int(event.reminded_5m),
+                    int(event.started_notified),
+                    int(event.enabled),
+                ),
+            )
+            if reset_reminders:
+                await conn.execute(
+                    "UPDATE tet_event_reminders SET notified_5m=0 "
+                    "WHERE guild_id=? AND event_key=?",
+                    (event.guild_id, event.event_key),
+                )
+            await conn.commit()
+        return deepcopy(event)
+
+    async def claim_tet_schedule_5m_flag(
+        self, guild_id: int, event_key: TetEventKey
+    ) -> bool:
+        async with self.lock:
+            conn = self.tx.connection
+            cur = await conn.execute(
+                "UPDATE tet_event_schedules SET reminded_5m=1 "
+                "WHERE guild_id=? AND event_key=? AND reminded_5m=0",
+                (int(guild_id), event_key),
+            )
+            await conn.commit()
+            return bool(cur.rowcount and cur.rowcount > 0)
+
+    async def claim_tet_schedule_started_flag(
+        self, guild_id: int, event_key: TetEventKey
+    ) -> bool:
+        async with self.lock:
+            conn = self.tx.connection
+            cur = await conn.execute(
+                "UPDATE tet_event_schedules SET started_notified=1 "
+                "WHERE guild_id=? AND event_key=? AND started_notified=0",
+                (int(guild_id), event_key),
+            )
+            await conn.commit()
+            return bool(cur.rowcount and cur.rowcount > 0)
+
+    async def list_tet_reminders(
+        self,
+        guild_id: int,
+        *,
+        event_key: TetEventKey | None = None,
+        user_id: int | None = None,
+        only_unnotified: bool = False,
+    ) -> list[TetEventReminder]:
+        clauses = ["guild_id=?"]
+        params: list[Any] = [int(guild_id)]
+        if event_key is not None:
+            clauses.append("event_key=?")
+            params.append(event_key)
+        if user_id is not None:
+            clauses.append("user_id=?")
+            params.append(int(user_id))
+        if only_unnotified:
+            clauses.append("notified_5m=0")
+        sql = (
+            "SELECT guild_id, event_key, user_id, subscribed_at, notified_5m "
+            f"FROM tet_event_reminders WHERE {' AND '.join(clauses)}"
+        )
+        async with self.lock:
+            conn = self.tx.connection
+            async with conn.execute(sql, tuple(params)) as cursor:
+                rows = await cursor.fetchall()
+        return [
+            TetEventReminder(
+                guild_id=int(r[0]),
+                event_key=r[1],
+                user_id=int(r[2]),
+                subscribed_at=float(r[3] or 0.0),
+                notified_5m=bool(r[4]),
+            )
+            for r in rows
+        ]
+
+    async def count_tet_reminders_by_event(
+        self, guild_id: int
+    ) -> dict[TetEventKey, int]:
+        counts: dict[TetEventKey, int] = {k: 0 for k in TET_EVENT_KEYS}
+        async with self.lock:
+            conn = self.tx.connection
+            async with conn.execute(
+                "SELECT event_key, COUNT(*) FROM tet_event_reminders "
+                "WHERE guild_id=? GROUP BY event_key",
+                (int(guild_id),),
+            ) as cursor:
+                rows = await cursor.fetchall()
+        for r in rows:
+            k = str(r[0])
+            if k in counts:
+                counts[k] = int(r[1] or 0)  # type: ignore[index]
+        return counts
+
+    async def set_tet_reminder_subscription(
+        self,
+        guild_id: int,
+        event_key: TetEventKey,
+        user_id: int,
+        *,
+        subscribe: bool,
+        now: float | None = None,
+    ) -> bool:
+        gid = int(guild_id)
+        uid = int(user_id)
+        stamp = float(now if now is not None else time.time())
+        async with self.lock:
+            conn = self.tx.connection
+            if subscribe:
+                await conn.execute(
+                    "INSERT INTO tet_event_reminders "
+                    "(guild_id, event_key, user_id, subscribed_at, notified_5m) "
+                    "VALUES (?, ?, ?, ?, 0) "
+                    "ON CONFLICT(guild_id, event_key, user_id) DO NOTHING",
+                    (gid, event_key, uid, stamp),
+                )
+            else:
+                await conn.execute(
+                    "DELETE FROM tet_event_reminders "
+                    "WHERE guild_id=? AND event_key=? AND user_id=?",
+                    (gid, event_key, uid),
+                )
+            await conn.commit()
+        return subscribe
+
+    async def mark_tet_reminder_notified(
+        self, guild_id: int, event_key: TetEventKey, user_id: int
+    ) -> None:
+        async with self.lock:
+            conn = self.tx.connection
+            await conn.execute(
+                "UPDATE tet_event_reminders SET notified_5m=1 "
+                "WHERE guild_id=? AND event_key=? AND user_id=?",
+                (int(guild_id), event_key, int(user_id)),
+            )
+            await conn.commit()
+
 
 class MongoTransaction(Transaction):
     def __init__(self, collection: Any, session: AsyncIOMotorClientSession) -> None:
@@ -2681,6 +2986,223 @@ class MongoRepository(Repository):
             upsert=True,
         )
 
+    @staticmethod
+    def _doc_to_tet_schedule(doc: Document) -> TetScheduledEvent:
+        raw_ch = doc.get("channel_id")
+        return TetScheduledEvent(
+            guild_id=int(doc["guild_id"]),
+            event_key=doc.get("event_key", "daugia"),
+            title=str(doc.get("title") or ""),
+            description=str(doc.get("description") or ""),
+            start_at=float(doc.get("start_at") or 0.0),
+            end_at=float(doc.get("end_at") or 0.0),
+            channel_id=int(raw_ch) if raw_ch is not None and int(raw_ch) > 0 else None,
+            reminded_5m=bool(doc.get("reminded_5m", False)),
+            started_notified=bool(doc.get("started_notified", False)),
+            enabled=bool(doc.get("enabled", True)),
+        )
+
+    async def ensure_tet_event_schedules(
+        self, guild_id: int
+    ) -> list[TetScheduledEvent]:
+        gid = int(guild_id)
+        col = self.database["tet_event_schedules"]
+        docs = await col.find({"guild_id": {"$in": [gid, str(gid)]}}).to_list(length=20)
+        existing = {
+            ev.event_key: ev for ev in (self._doc_to_tet_schedule(d) for d in docs)
+        }
+        defaults = {ev.event_key: ev for ev in default_tet_2027_schedules(gid)}
+        for key in TET_EVENT_KEYS:
+            if key not in existing:
+                ev = defaults[key]
+                await col.update_one(
+                    {"guild_id": gid, "event_key": key},
+                    {
+                        "$setOnInsert": {
+                            "guild_id": gid,
+                            "event_key": ev.event_key,
+                            "title": ev.title,
+                            "description": ev.description,
+                            "start_at": ev.start_at,
+                            "end_at": ev.end_at,
+                            "channel_id": ev.channel_id,
+                            "reminded_5m": False,
+                            "started_notified": False,
+                            "enabled": True,
+                        }
+                    },
+                    upsert=True,
+                )
+                existing[key] = ev
+        return [existing[k] for k in TET_EVENT_KEYS]
+
+    async def list_all_enabled_tet_schedules(self) -> list[TetScheduledEvent]:
+        col = self.database["tet_event_schedules"]
+        docs = await col.find({"enabled": True}).to_list(length=500)
+        return [self._doc_to_tet_schedule(d) for d in docs]
+
+    async def upsert_tet_scheduled_event(
+        self, event: TetScheduledEvent, *, reset_reminders: bool = False
+    ) -> TetScheduledEvent:
+        event.__post_init__()
+        if reset_reminders:
+            event.reminded_5m = False
+            event.started_notified = False
+        gid = event.guild_id
+        col = self.database["tet_event_schedules"]
+        await col.update_one(
+            {"guild_id": {"$in": [gid, str(gid)]}, "event_key": event.event_key},
+            {
+                "$set": {
+                    "guild_id": gid,
+                    "event_key": event.event_key,
+                    "title": event.title,
+                    "description": event.description,
+                    "start_at": event.start_at,
+                    "end_at": event.end_at,
+                    "channel_id": event.channel_id,
+                    "reminded_5m": event.reminded_5m,
+                    "started_notified": event.started_notified,
+                    "enabled": event.enabled,
+                }
+            },
+            upsert=True,
+        )
+        if reset_reminders:
+            await self.database["tet_event_reminders"].update_many(
+                {"guild_id": {"$in": [gid, str(gid)]}, "event_key": event.event_key},
+                {"$set": {"notified_5m": False}},
+            )
+        return deepcopy(event)
+
+    async def claim_tet_schedule_5m_flag(
+        self, guild_id: int, event_key: TetEventKey
+    ) -> bool:
+        gid = int(guild_id)
+        res = await self.database["tet_event_schedules"].update_one(
+            {
+                "guild_id": {"$in": [gid, str(gid)]},
+                "event_key": event_key,
+                "reminded_5m": {"$ne": True},
+            },
+            {"$set": {"reminded_5m": True}},
+        )
+        return bool(res.modified_count and res.modified_count > 0)
+
+    async def claim_tet_schedule_started_flag(
+        self, guild_id: int, event_key: TetEventKey
+    ) -> bool:
+        gid = int(guild_id)
+        res = await self.database["tet_event_schedules"].update_one(
+            {
+                "guild_id": {"$in": [gid, str(gid)]},
+                "event_key": event_key,
+                "started_notified": {"$ne": True},
+            },
+            {"$set": {"started_notified": True}},
+        )
+        return bool(res.modified_count and res.modified_count > 0)
+
+    async def list_tet_reminders(
+        self,
+        guild_id: int,
+        *,
+        event_key: TetEventKey | None = None,
+        user_id: int | None = None,
+        only_unnotified: bool = False,
+    ) -> list[TetEventReminder]:
+        gid = int(guild_id)
+        query: dict[str, Any] = {"guild_id": {"$in": [gid, str(gid)]}}
+        if event_key is not None:
+            query["event_key"] = event_key
+        if user_id is not None:
+            uid = int(user_id)
+            query["user_id"] = {"$in": [uid, str(uid)]}
+        if only_unnotified:
+            query["notified_5m"] = {"$ne": True}
+        docs = await self.database["tet_event_reminders"].find(query).to_list(length=5000)
+        return [
+            TetEventReminder(
+                guild_id=int(d["guild_id"]),
+                event_key=d.get("event_key", "daugia"),
+                user_id=int(d["user_id"]),
+                subscribed_at=float(d.get("subscribed_at") or 0.0),
+                notified_5m=bool(d.get("notified_5m", False)),
+            )
+            for d in docs
+        ]
+
+    async def count_tet_reminders_by_event(
+        self, guild_id: int
+    ) -> dict[TetEventKey, int]:
+        gid = int(guild_id)
+        counts: dict[TetEventKey, int] = {k: 0 for k in TET_EVENT_KEYS}
+        pipeline: list[dict[str, Any]] = [
+            {"$match": {"guild_id": {"$in": [gid, str(gid)]}}},
+            {"$group": {"_id": "$event_key", "total": {"$sum": 1}}},
+        ]
+        docs = await self.database["tet_event_reminders"].aggregate(pipeline).to_list(length=20)
+        for d in docs:
+            k = str(d.get("_id", ""))
+            if k in counts:
+                counts[k] = int(d.get("total", 0) or 0)  # type: ignore[index]
+        return counts
+
+    async def set_tet_reminder_subscription(
+        self,
+        guild_id: int,
+        event_key: TetEventKey,
+        user_id: int,
+        *,
+        subscribe: bool,
+        now: float | None = None,
+    ) -> bool:
+        gid = int(guild_id)
+        uid = int(user_id)
+        col = self.database["tet_event_reminders"]
+        if subscribe:
+            stamp = float(now if now is not None else time.time())
+            await col.update_one(
+                {
+                    "guild_id": {"$in": [gid, str(gid)]},
+                    "event_key": event_key,
+                    "user_id": {"$in": [uid, str(uid)]},
+                },
+                {
+                    "$setOnInsert": {
+                        "guild_id": gid,
+                        "event_key": event_key,
+                        "user_id": uid,
+                        "subscribed_at": stamp,
+                        "notified_5m": False,
+                    }
+                },
+                upsert=True,
+            )
+        else:
+            await col.delete_many(
+                {
+                    "guild_id": {"$in": [gid, str(gid)]},
+                    "event_key": event_key,
+                    "user_id": {"$in": [uid, str(uid)]},
+                }
+            )
+        return subscribe
+
+    async def mark_tet_reminder_notified(
+        self, guild_id: int, event_key: TetEventKey, user_id: int
+    ) -> None:
+        gid = int(guild_id)
+        uid = int(user_id)
+        await self.database["tet_event_reminders"].update_many(
+            {
+                "guild_id": {"$in": [gid, str(gid)]},
+                "event_key": event_key,
+                "user_id": {"$in": [uid, str(uid)]},
+            },
+            {"$set": {"notified_5m": True}},
+        )
+
 
 def _mongo_client_kwargs(uri: str) -> dict[str, Any]:
     kwargs: dict[str, Any] = {"serverSelectionTimeoutMS": 15000}
@@ -2736,6 +3258,12 @@ async def open_repository(settings: Settings) -> Repository:
             await repo.database["tet_special_events"].create_index(
                 [("guild_id", 1)], unique=True
             )
+            await repo.database["tet_event_schedules"].create_index(
+                [("guild_id", 1), ("event_key", 1)], unique=True
+            )
+            await repo.database["tet_event_reminders"].create_index(
+                [("guild_id", 1), ("event_key", 1), ("user_id", 1)], unique=True
+            )
             return repo
         except BaseException:
             client.close()
@@ -2774,6 +3302,25 @@ async def open_repository(settings: Settings) -> Repository:
             "best_2048 INTEGER NOT NULL DEFAULT 0, "
             "connect4_wins INTEGER NOT NULL DEFAULT 0, "
             "PRIMARY KEY(guild_id, user_id));"
+            "CREATE TABLE IF NOT EXISTS tet_event_schedules ("
+            "guild_id INTEGER NOT NULL, "
+            "event_key TEXT NOT NULL, "
+            "title TEXT NOT NULL, "
+            "description TEXT NOT NULL, "
+            "start_at REAL NOT NULL, "
+            "end_at REAL NOT NULL, "
+            "channel_id INTEGER, "
+            "reminded_5m INTEGER NOT NULL DEFAULT 0, "
+            "started_notified INTEGER NOT NULL DEFAULT 0, "
+            "enabled INTEGER NOT NULL DEFAULT 1, "
+            "PRIMARY KEY(guild_id, event_key));"
+            "CREATE TABLE IF NOT EXISTS tet_event_reminders ("
+            "guild_id INTEGER NOT NULL, "
+            "event_key TEXT NOT NULL, "
+            "user_id INTEGER NOT NULL, "
+            "subscribed_at REAL NOT NULL DEFAULT 0, "
+            "notified_5m INTEGER NOT NULL DEFAULT 0, "
+            "PRIMARY KEY(guild_id, event_key, user_id));"
         )
         async with connection.execute("PRAGMA table_info(user_economy)") as cursor:
             existing_cols = {str(row[1]).lower() for row in await cursor.fetchall()}
