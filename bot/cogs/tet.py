@@ -56,6 +56,7 @@ from bot.ui.v2_factory import (
 )
 from bot.utils.checks import MoonCog, guild_of, hybrid, is_guild_owner
 from bot.utils.discord_io import Problem
+from bot.utils.event_gate import ensure_tet_event_access
 from bot.utils.i18n import DEFAULT_LANGUAGE, guild_lang, t
 from bot.utils.security_helpers import Locks
 
@@ -532,7 +533,9 @@ class Tet(MoonCog):
     ) -> None:
         """Mở sòng Bầu Cua Tôm Cá đầu xuân (30 giây đặt cược)."""
         guild = guild_of(ctx)
-        cfg = await self._ensure_event_enabled(guild.id)
+        cfg = await ensure_tet_event_access(
+            self.bot, guild, ctx.author, ctx, now=float(self.clock())
+        )
         lang = await guild_lang(self.bot, guild.id)
 
         if bet is not None and not cfg.baucua_min_bet <= bet <= cfg.baucua_max_bet:
@@ -598,7 +601,9 @@ class Tet(MoonCog):
     ) -> None:
         """Phát bao lì xì đỏ đầu năm cho các thành viên trong kênh."""
         guild = guild_of(ctx)
-        await self._ensure_event_enabled(guild.id)
+        await ensure_tet_event_access(
+            self.bot, guild, ctx.author, ctx, now=float(self.clock())
+        )
         lang = await guild_lang(self.bot, guild.id)
 
         if not 1 <= slots <= LIXI_MAX_SLOTS:
@@ -879,11 +884,22 @@ class Tet(MoonCog):
             sender_avatar_url=user_avatar_url(sender),
             lang=lang,
         )
-        with contextlib.suppress(discord.HTTPException):
-            await interaction.response.edit_message(
-                view=card_view,
-                allowed_mentions=discord.AllowedMentions.none(),
+        await interaction.response.edit_message(
+            view=card_view,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        drop_note = ""
+        kitchen_cog = self.bot.get_cog("TetKitchen")
+        if kitchen_cog is not None and hasattr(
+            kitchen_cog, "maybe_drop_activity_ingredient"
+        ):
+            dropped = await kitchen_cog.maybe_drop_activity_ingredient(
+                interaction.guild.id, interaction.user.id
             )
+            if dropped:
+                from bot.ui.tet_kitchen_v2 import ingredient_label
+
+                drop_note = f"\n\n{t(lang, 'tet.kitchen.activity_drop_line', item=ingredient_label(dropped, lang))}"
         await send_tet_ephemeral(
             interaction,
             title=t(lang, "tet.lixi.claim_success_title"),
@@ -893,7 +909,8 @@ class Tet(MoonCog):
                 amount=f"{share:,}",
                 sender_id=updated_env.sender_id,
                 balance=f"{new_balance:,}",
-            ),
+            )
+            + drop_note,
             accent_color=int(V2Palette.TET_GOLD),
         )
 
@@ -1073,6 +1090,9 @@ class Tet(MoonCog):
     async def gieoque(self, ctx: commands.Context[Any]) -> None:
         """Xin xăm / gieo quẻ đầu xuân Đinh Mùi 2027 & nhận bùa may mắn 12 giờ."""
         guild = guild_of(ctx)
+        await ensure_tet_event_access(
+            self.bot, guild, ctx.author, ctx, now=float(self.clock())
+        )
         lang = await guild_lang(self.bot, guild.id)
         if ctx.interaction is not None and not ctx.interaction.response.is_done():
             await ctx.defer()

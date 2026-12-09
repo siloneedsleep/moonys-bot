@@ -372,6 +372,30 @@ class Economy(MoonCog):
         v2_card = build_earn_v2_card(
             guild, ctx.author, action, body, wallet, lang=lang
         )
+        if action in {"daily", "work"} and (
+            wallet.infinite_balance or wallet.wallet >= 0
+        ):
+            kitchen_cog = self.bot.get_cog("TetKitchen")
+            if kitchen_cog is not None and hasattr(
+                kitchen_cog, "maybe_drop_activity_ingredient"
+            ):
+                dropped = await kitchen_cog.maybe_drop_activity_ingredient(
+                    guild.id, ctx.author.id
+                )
+                if dropped and v2_card.children:
+                    from bot.ui.tet_kitchen_v2 import ingredient_label
+
+                    container = v2_card.children[0]
+                    if isinstance(container, discord.ui.Container):
+                        container.add_item(
+                            discord.ui.TextDisplay(
+                                t(
+                                    lang,
+                                    "tet.kitchen.activity_drop_line",
+                                    item=ingredient_label(dropped, lang),
+                                )
+                            )
+                        )
         await ComponentV2Factory.send_v2(ctx, v2_card, action="Gửi thẻ nhận thưởng")
 
     @hybrid("ECONOMY", aliases=["d", "diemdanh"])

@@ -76,6 +76,7 @@ ECONOMY_BANNED_COGS: frozenset[str] = frozenset(
         "Quests",
         "Progression",
         "Winter",
+        "TetKitchen",
     }
 )
 
@@ -131,6 +132,20 @@ ECONOMY_BANNED_COMMANDS: frozenset[str] = frozenset(
         "baucua",
         "lixi",
         "tettop",
+        "nguyenlieu",
+        "nl",
+        "tuitet",
+        "tui-tet",
+        "goibanh",
+        "gb",
+        "beplua",
+        "bep-lua",
+        "traodoi",
+        "td",
+        "doinguyenlieu",
+        "bepbanh",
+        "bep",
+        "tetchef",
         "marry",
         "love",
         "couple-bank",

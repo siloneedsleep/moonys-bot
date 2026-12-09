@@ -93,8 +93,17 @@ class MoonysTree(app_commands.CommandTree):
         from bot.utils.ban_guard import BotBannedError
         from bot.utils.checks import BotCommandsLockedError
         from bot.utils.debt_guard import DebtLockedError
+        from bot.utils.event_gate import TetEventLockedError
 
-        if isinstance(error, (BotCommandsLockedError, BotBannedError, DebtLockedError)):
+        if isinstance(
+            error,
+            (
+                BotCommandsLockedError,
+                BotBannedError,
+                DebtLockedError,
+                TetEventLockedError,
+            ),
+        ):
             return
         command = interaction.command
         root = command.qualified_name.split()[0] if command else ""

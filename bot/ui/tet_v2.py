@@ -957,6 +957,92 @@ class _TetClearChannelButton(discord.ui.Button["TetConfigView"]):
         )
 
 
+class _TetToggleDropsButton(discord.ui.Button["TetConfigView"]):
+    def __init__(self, active: bool, lang: str) -> None:
+        super().__init__(
+            label=clamp_text(
+                t(
+                    lang,
+                    "tet.config.btn_drops_off" if active else "tet.config.btn_drops_on",
+                ),
+                80,
+            ),
+            emoji="🌿",
+            style=(
+                discord.ButtonStyle.secondary if active else discord.ButtonStyle.success
+            ),
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if self.view is None:
+            return
+        self.view.cfg = await self.view.bot.db.update_tet_config(
+            self.view.guild.id,
+            tet_ingredient_drops_enabled=not self.view.cfg.tet_ingredient_drops_enabled,
+        )
+        self.view.rebuild()
+        await interaction.response.edit_message(
+            view=self.view,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+
+class _TetGrantTestIngredientsButton(discord.ui.Button["TetConfigView"]):
+    def __init__(self, lang: str) -> None:
+        super().__init__(
+            label=clamp_text(t(lang, "tet.config.btn_grant_test_ing"), 80),
+            emoji="🎁",
+            style=discord.ButtonStyle.primary,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if self.view is None:
+            return
+        from bot.database.models import TET_INGREDIENT_KEYS, UserTetInventory
+
+        async def _grant(tx: Any) -> UserTetInventory:
+            inv = await tx.get(
+                UserTetInventory, self.view.guild.id, interaction.user.id  # type: ignore[union-attr]
+            )
+            for key in TET_INGREDIENT_KEYS:
+                inv.ingredients[key] = inv.ingredients.get(key, 0) + 10
+            await tx.put(inv)
+            return inv
+
+        await self.view.bot.db.mutate(
+            self.view.guild.id, (interaction.user.id,), _grant
+        )
+        await send_tet_ephemeral(
+            interaction,
+            title=t(self.view.lang, "tet.config.title"),
+            body=t(self.view.lang, "tet.config.granted_test_ing"),
+            accent_color=int(V2Palette.SUCCESS),
+        )
+
+
+class _TetVipRoleSelect(discord.ui.RoleSelect["TetConfigView"]):
+    def __init__(self, lang: str) -> None:
+        super().__init__(
+            placeholder=clamp_text(t(lang, "tet.config.vip_role_placeholder"), 100),
+            min_values=1,
+            max_values=1,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if self.view is None or not self.values:
+            return
+        picked = self.values[0]
+        self.view.cfg = await self.view.bot.db.update_tet_config(
+            self.view.guild.id,
+            tet_vip_role_id=picked.id,
+        )
+        self.view.rebuild()
+        await interaction.response.edit_message(
+            view=self.view,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+
 class _TetAnnouncementChannelSelect(discord.ui.ChannelSelect["TetConfigView"]):
     def __init__(self, lang: str) -> None:
         super().__init__(
@@ -1028,6 +1114,16 @@ class TetConfigView(BaseV2LayoutView):
             if self.cfg.announcement_channel_id
             else t(self.lang, "tet.config.none")
         )
+        vip_role_text = (
+            f"<@&{self.cfg.tet_vip_role_id}>"
+            if self.cfg.tet_vip_role_id
+            else t(self.lang, "tet.config.none")
+        )
+        drops_text = (
+            t(self.lang, "tet.config.state_on")
+            if self.cfg.tet_ingredient_drops_enabled
+            else t(self.lang, "tet.config.state_off")
+        )
         summary = t(
             self.lang,
             "tet.config.summary",
@@ -1036,11 +1132,14 @@ class TetConfigView(BaseV2LayoutView):
             min_bet=f"{self.cfg.baucua_min_bet:,}",
             max_bet=f"{self.cfg.baucua_max_bet:,}",
             channel=channel_text,
+            vip_role=vip_role_text,
+            drops=drops_text,
         )
 
         row_btns = discord.ui.ActionRow(
             _TetToggleEnabledButton(self.cfg.enabled, self.lang),
             _TetToggleThemeButton(self.cfg.tet_theme_enabled, self.lang),
+            _TetToggleDropsButton(self.cfg.tet_ingredient_drops_enabled, self.lang),
             _TetLimitsModalButton(self.lang),
             _TetClearChannelButton(
                 self.lang,
@@ -1048,6 +1147,8 @@ class TetConfigView(BaseV2LayoutView):
             ),
         )
         row_ch = discord.ui.ActionRow(_TetAnnouncementChannelSelect(self.lang))
+        row_vip = discord.ui.ActionRow(_TetVipRoleSelect(self.lang))
+        row_owner = discord.ui.ActionRow(_TetGrantTestIngredientsButton(self.lang))
 
         accent = (
             int(V2Palette.TET_RED)
@@ -1061,6 +1162,6 @@ class TetConfigView(BaseV2LayoutView):
                 thumbnail_url=guild_icon_url(self.guild),
                 accent_color=accent,
                 brand="Moonys Xuân Đinh Mùi 2027",
-                action_rows=[row_btns, row_ch],
+                action_rows=[row_btns, row_ch, row_vip, row_owner],
             )
         )

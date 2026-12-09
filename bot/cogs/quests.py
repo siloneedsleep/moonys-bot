@@ -234,6 +234,21 @@ class QuestsView(BaseV2LayoutView):
             coins=f"{coins:,}",
             xp=f"{xp:,}",
         )
+        kitchen_cog = self.cog.bot.get_cog("TetKitchen")
+        if kitchen_cog is not None and hasattr(
+            kitchen_cog, "maybe_drop_activity_ingredient"
+        ):
+            dropped = await kitchen_cog.maybe_drop_activity_ingredient(
+                self.guild.id, interaction.user.id
+            )
+            if dropped:
+                from bot.ui.tet_kitchen_v2 import ingredient_label
+
+                self.claim_banner += "\n" + t(
+                    self.lang,
+                    "tet.kitchen.activity_drop_line",
+                    item=ingredient_label(dropped, self.lang),
+                )
         self._rebuild()
         await interaction.edit_original_response(
             view=self, allowed_mentions=discord.AllowedMentions.none()

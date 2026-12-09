@@ -44,6 +44,7 @@ from bot.database.models import (
     _USER_LOAN_FIELDS,
     _USER_QUEST_TRACKER_FIELDS,
     _USER_TET_FIELDS,
+    _USER_TET_INVENTORY_FIELDS,
     _USER_WINTER_FIELDS,
     _VOICE_AI_CONFIG_FIELDS,
     _WINTER_CONFIG_FIELDS,
@@ -92,6 +93,7 @@ from bot.database.models import (
     UserNotes,
     UserQuestTracker,
     UserTetData,
+    UserTetInventory,
     UserWinterData,
     UserZooData,
     VoiceAIConfig,
@@ -200,6 +202,7 @@ _MODEL_FIELD_FILTERS: dict[type[Record], frozenset[str]] = {
     UserLoan: _USER_LOAN_FIELDS,
     UserQuestTracker: _USER_QUEST_TRACKER_FIELDS,
     UserTetData: _USER_TET_FIELDS,
+    UserTetInventory: _USER_TET_INVENTORY_FIELDS,
     UserWinterData: _USER_WINTER_FIELDS,
     VoiceAIConfig: _VOICE_AI_CONFIG_FIELDS,
     WinterConfig: _WINTER_CONFIG_FIELDS,
@@ -1400,6 +1403,29 @@ class Repository(ABC):
         rows = await self.ranked(UserTetData, guild_id, limit)
         return [
             UserTetData(**{k: v for k, v in row.items() if k in _USER_TET_FIELDS})
+            for row in rows
+        ]
+
+    async def get_user_tet_inventory(
+        self, guild_id: int, user_id: int
+    ) -> UserTetInventory:
+        return await self.get(UserTetInventory, guild_id, user_id)
+
+    async def upsert_user_tet_inventory(
+        self, inv: UserTetInventory
+    ) -> UserTetInventory:
+        inv.__post_init__()
+        await self.mutate(inv.guild_id, (inv.id,), lambda tx: tx.put(inv))
+        return deepcopy(inv)
+
+    async def list_user_tet_inventories(
+        self, guild_id: int, *, limit: int | None = None
+    ) -> list[UserTetInventory]:
+        rows = await self.ranked(UserTetInventory, guild_id, limit)
+        return [
+            UserTetInventory(
+                **{k: v for k, v in row.items() if k in _USER_TET_INVENTORY_FIELDS}
+            )
             for row in rows
         ]
 

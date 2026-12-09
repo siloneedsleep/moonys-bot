@@ -302,6 +302,11 @@ class Moonys(commands.Bot):
 
             with debt_notification_scope(message.channel):
                 await self.db.mutate(message.guild.id, (message.author.id,), passive_rewards)
+            kitchen_cog = self.get_cog("TetKitchen")
+            if kitchen_cog is not None and hasattr(
+                kitchen_cog, "maybe_drop_chat_ingredient"
+            ):
+                await kitchen_cog.maybe_drop_chat_ingredient(message, now=now)
             return
         config = await self.db.config(message.guild.id)
         if message.channel.id == config.trap:

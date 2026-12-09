@@ -230,6 +230,13 @@ class Leveling(MoonCog):
                     for member in eligible_voice_members(channel, guild, config):
                         try:
                             await self.award(member, config, config.voice_xp_per_minute, voice=True)
+                            kitchen_cog = self.bot.get_cog("TetKitchen")
+                            if kitchen_cog is not None and hasattr(
+                                kitchen_cog, "maybe_drop_activity_ingredient"
+                            ):
+                                await kitchen_cog.maybe_drop_activity_ingredient(
+                                    guild.id, member.id
+                                )
                         except Exception:
                             log.exception("Could not award voice XP to member %s", member.id)
                             continue

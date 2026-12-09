@@ -1969,6 +1969,13 @@ _NEW_YEAR_CONFIG_FIELDS = frozenset(f.name for f in fields(NewYearConfig))
 _NEW_YEAR_WISH_FIELDS = frozenset(f.name for f in fields(NewYearWish))
 
 VALID_TET_BUFF_TYPES: frozenset[str] = frozenset({"xp_boost", "work_boost"})
+TET_INGREDIENT_KEYS: tuple[str, ...] = (
+    "la_dong",
+    "gao_nep",
+    "lat_tre",
+    "dau_xanh",
+    "thit_mo",
+)
 
 
 @dataclass(slots=True)
@@ -1979,6 +1986,9 @@ class TetConfig(Record):
     announcement_channel_id: int | None = None
     baucua_min_bet: int = 100
     baucua_max_bet: int = 50_000
+    tet_vip_role_id: int | None = None
+    tet_ingredient_drops_enabled: bool = True
+    tet_unlock_at: float | None = None
 
     def __post_init__(self) -> None:
         self.guild_id = int(self.guild_id)
@@ -1990,6 +2000,16 @@ class TetConfig(Record):
             if self.announcement_channel_id
             else None
         )
+        self.tet_vip_role_id = (
+            int(self.tet_vip_role_id) if self.tet_vip_role_id else None
+        )
+        self.tet_ingredient_drops_enabled = bool(self.tet_ingredient_drops_enabled)
+        if self.tet_unlock_at is not None:
+            try:
+                parsed_unlock = float(self.tet_unlock_at)
+                self.tet_unlock_at = parsed_unlock if parsed_unlock > 0 else None
+            except (TypeError, ValueError):
+                self.tet_unlock_at = None
         try:
             min_bet = int(self.baucua_min_bet)
         except (TypeError, ValueError):
@@ -2000,6 +2020,61 @@ class TetConfig(Record):
             max_bet = 50_000
         self.baucua_min_bet = max(1, min_bet)
         self.baucua_max_bet = max(self.baucua_min_bet, max_bet)
+
+
+@dataclass(slots=True)
+class UserTetInventory(Record):
+    bucket: ClassVar[str] = "user_tet_inventory"
+    ingredients: dict[str, int] = field(
+        default_factory=lambda: {key: 0 for key in TET_INGREDIENT_KEYS}
+    )
+    hop_mut: int = 0
+    banh_chung: int = 0
+    mam_co: int = 0
+    raffle_tickets: int = 0
+    chef_points: int = 0
+    last_chat_drop_at: float = 0.0
+    last_activity_drop_at: float = 0.0
+    vip_role_claimed: bool = False
+
+    def __post_init__(self) -> None:
+        self.guild_id = int(self.guild_id)
+        self.id = int(self.id or 0)
+        raw_ing = self.ingredients if isinstance(self.ingredients, dict) else {}
+        cleaned_ing: dict[str, int] = {}
+        for key in TET_INGREDIENT_KEYS:
+            try:
+                cleaned_ing[key] = max(0, int(raw_ing.get(key, 0) or 0))
+            except (TypeError, ValueError):
+                cleaned_ing[key] = 0
+        self.ingredients = cleaned_ing
+        for attr in (
+            "hop_mut",
+            "banh_chung",
+            "mam_co",
+            "raffle_tickets",
+            "chef_points",
+        ):
+            try:
+                val = int(getattr(self, attr) or 0)
+            except (TypeError, ValueError):
+                val = 0
+            setattr(self, attr, max(0, val))
+        for ts_attr in ("last_chat_drop_at", "last_activity_drop_at"):
+            try:
+                ts_val = float(getattr(self, ts_attr) or 0.0)
+            except (TypeError, ValueError):
+                ts_val = 0.0
+            setattr(self, ts_attr, max(0.0, ts_val))
+        self.vip_role_claimed = bool(self.vip_role_claimed)
+
+    @property
+    def user_id(self) -> int:
+        return self.id
+
+    @property
+    def rank(self) -> int:
+        return max(0, self.chef_points)
 
 
 @dataclass(slots=True)
@@ -2273,6 +2348,7 @@ class UserBotBan(Record):
 
 _TET_CONFIG_FIELDS = frozenset(f.name for f in fields(TetConfig))
 _USER_TET_FIELDS = frozenset(f.name for f in fields(UserTetData))
+_USER_TET_INVENTORY_FIELDS = frozenset(f.name for f in fields(UserTetInventory))
 _LIXI_ENVELOPE_FIELDS = frozenset(f.name for f in fields(LixiEnvelope))
 _REDEEM_CODE_FIELDS = frozenset(f.name for f in fields(RedeemCode))
 _USER_LOAN_FIELDS = frozenset(f.name for f in fields(UserLoan))
