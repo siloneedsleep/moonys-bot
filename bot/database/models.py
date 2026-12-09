@@ -2077,6 +2077,135 @@ class UserTetInventory(Record):
         return max(0, self.chef_points)
 
 
+def _clean_int_list(raw: Any, *, unique: bool = True) -> list[int]:
+    if not isinstance(raw, (list, tuple, set)):
+        return []
+    out: list[int] = []
+    seen: set[int] = set()
+    for item in raw:
+        try:
+            val = int(item)
+        except (TypeError, ValueError):
+            continue
+        if val <= 0:
+            continue
+        if unique and val in seen:
+            continue
+        seen.add(val)
+        out.append(val)
+    return out
+
+
+@dataclass(slots=True)
+class TetSpecialEventState(Record):
+    bucket: ClassVar[str] = "tet_special_events"
+    arg_active: bool = False
+    arg_code: str = ""
+    arg_npc_keyword: str = ""
+    arg_npc_reply_clue: str = ""
+    arg_web_clue: str = ""
+    arg_hints: list[str] = field(default_factory=list)
+    arg_hints_sent: int = 0
+    arg_winners: list[int] = field(default_factory=list)
+    arg_channel_id: int | None = None
+    arg_role_id: int | None = None
+    xongdat_active: bool = False
+    xongdat_started_at: float | None = None
+    xongdat_ends_at: float | None = None
+    xongdat_role_id: int | None = None
+    xongdat_winners: list[int] = field(default_factory=list)
+    xongdat_free_lixi_used: list[int] = field(default_factory=list)
+    xongdat_chat_completed: list[int] = field(default_factory=list)
+    seduyen_free_ring_active: bool = False
+    uno_2v2_teams: list[dict[str, Any]] = field(default_factory=list)
+    blind_boxes: list[dict[str, Any]] = field(default_factory=list)
+    updated_at: float = 0.0
+
+    def __post_init__(self) -> None:
+        self.guild_id = int(self.guild_id)
+        self.id = int(self.id or 0)
+        self.arg_active = bool(self.arg_active)
+        self.arg_code = normalize_redeem_code(self.arg_code)
+        self.arg_npc_keyword = str(self.arg_npc_keyword or "").strip()[:120]
+        self.arg_npc_reply_clue = str(self.arg_npc_reply_clue or "").strip()[:300]
+        self.arg_web_clue = str(self.arg_web_clue or "").strip()[:400]
+        raw_hints = self.arg_hints if isinstance(self.arg_hints, list) else []
+        self.arg_hints = [
+            str(h).strip()[:300] for h in raw_hints[:10] if str(h).strip()
+        ]
+        self.arg_hints_sent = max(0, int(self.arg_hints_sent or 0))
+        self.arg_winners = _clean_int_list(self.arg_winners)
+        self.arg_channel_id = (
+            int(self.arg_channel_id) if self.arg_channel_id else None
+        )
+        self.arg_role_id = int(self.arg_role_id) if self.arg_role_id else None
+
+        self.xongdat_active = bool(self.xongdat_active)
+        for ts_attr in ("xongdat_started_at", "xongdat_ends_at"):
+            raw_ts = getattr(self, ts_attr)
+            if raw_ts is not None:
+                try:
+                    parsed = float(raw_ts)
+                    setattr(self, ts_attr, parsed if parsed > 0 else None)
+                except (TypeError, ValueError):
+                    setattr(self, ts_attr, None)
+        self.xongdat_role_id = (
+            int(self.xongdat_role_id) if self.xongdat_role_id else None
+        )
+        self.xongdat_winners = _clean_int_list(self.xongdat_winners)[:3]
+        self.xongdat_free_lixi_used = _clean_int_list(self.xongdat_free_lixi_used)
+        self.xongdat_chat_completed = _clean_int_list(self.xongdat_chat_completed)
+
+        self.seduyen_free_ring_active = bool(self.seduyen_free_ring_active)
+        raw_teams = self.uno_2v2_teams if isinstance(self.uno_2v2_teams, list) else []
+        cleaned_teams: list[dict[str, Any]] = []
+        for entry in raw_teams:
+            if not isinstance(entry, dict):
+                continue
+            cap = int(entry.get("captain_id", 0) or 0)
+            part = int(entry.get("partner_id", 0) or 0)
+            if cap <= 0 or part <= 0:
+                continue
+            cleaned_teams.append(
+                {
+                    "team_id": str(entry.get("team_id") or f"{cap}_{part}"),
+                    "captain_id": cap,
+                    "partner_id": part,
+                    "team_name": str(entry.get("team_name") or "").strip()[:80],
+                    "registered_at": float(entry.get("registered_at", 0.0) or 0.0),
+                }
+            )
+        self.uno_2v2_teams = cleaned_teams
+
+        raw_boxes = self.blind_boxes if isinstance(self.blind_boxes, list) else []
+        cleaned_boxes: list[dict[str, Any]] = []
+        for box in raw_boxes:
+            if not isinstance(box, dict):
+                continue
+            bid = str(box.get("box_id") or "").strip()
+            if not bid:
+                continue
+            ptype = str(box.get("prize_type") or "mooncoin").strip().lower()
+            if ptype not in {"nitro", "mooncoin", "nit_mute"}:
+                ptype = "mooncoin"
+            cleaned_boxes.append(
+                {
+                    "box_id": bid[:32],
+                    "label": str(box.get("label") or "🎁 Túi Mù Thần Tài")[:100],
+                    "owner_id": int(box.get("owner_id", 0) or 0),
+                    "paid_price": max(0, int(box.get("paid_price", 0) or 0)),
+                    "prize_type": ptype,
+                    "prize_amount": max(0, int(box.get("prize_amount", 0) or 0)),
+                    "opened": bool(box.get("opened", False)),
+                }
+            )
+        self.blind_boxes = cleaned_boxes
+        try:
+            self.updated_at = max(0.0, float(self.updated_at or 0.0))
+        except (TypeError, ValueError):
+            self.updated_at = 0.0
+
+
 @dataclass(slots=True)
 class UserTetData(Record):
     bucket: ClassVar[str] = "user_tet_data"
@@ -2349,6 +2478,7 @@ class UserBotBan(Record):
 _TET_CONFIG_FIELDS = frozenset(f.name for f in fields(TetConfig))
 _USER_TET_FIELDS = frozenset(f.name for f in fields(UserTetData))
 _USER_TET_INVENTORY_FIELDS = frozenset(f.name for f in fields(UserTetInventory))
+_TET_SPECIAL_EVENT_FIELDS = frozenset(f.name for f in fields(TetSpecialEventState))
 _LIXI_ENVELOPE_FIELDS = frozenset(f.name for f in fields(LixiEnvelope))
 _REDEEM_CODE_FIELDS = frozenset(f.name for f in fields(RedeemCode))
 _USER_LOAN_FIELDS = frozenset(f.name for f in fields(UserLoan))

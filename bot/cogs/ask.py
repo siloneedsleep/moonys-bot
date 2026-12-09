@@ -178,6 +178,15 @@ class Ask(MoonCog):
                 if reply_quote
                 else display_question
             )
+            events_cog = self.bot.get_cog("TetEvents")
+            if events_cog is not None and hasattr(
+                events_cog, "get_arg_npc_prompt_prefix"
+            ):
+                npc_prefix = await events_cog.get_arg_npc_prompt_prefix(
+                    guild.id, display_question
+                )
+                if npc_prefix:
+                    prompt_question = f"{npc_prefix}{prompt_question}"
             extra_kwargs: dict[str, Any] = {
                 "pool": self.bot.gemini_pool,
                 "fallback_model": self.bot.settings.voice_ai_fallback_model,

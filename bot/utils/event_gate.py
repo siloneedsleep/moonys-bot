@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import functools
 import time
-from typing import TYPE_CHECKING, Any, Literal
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 import discord
 from discord import app_commands
@@ -16,6 +18,7 @@ if TYPE_CHECKING:
     from bot.main import Moonys
 
 EventKey = Literal["tet"]
+F = TypeVar("F", bound=Callable[..., Any])
 
 
 class TetEventLockedError(Handled, app_commands.CheckFailure):
@@ -118,3 +121,19 @@ async def ensure_tet_event_access(
                 action="Thông báo sự kiện Tết chưa mở khóa",
             )
     raise TetEventLockedError(cfg.tet_unlock_at)
+
+
+check_event_access = ensure_tet_event_access
+
+
+def require_event_unlocked(event_name: EventKey = "tet") -> Callable[[F], F]:
+    def decorator(func: F) -> F:
+        @functools.wraps(func)
+        async def wrapper(self: Any, ctx: commands.Context[Any], *args: Any, **kwargs: Any) -> Any:
+            if event_name == "tet" and ctx.guild is not None:
+                await ensure_tet_event_access(ctx.bot, ctx.guild, ctx.author, ctx)
+            return await func(self, ctx, *args, **kwargs)
+
+        return wrapper  # type: ignore[return-value]
+
+    return decorator

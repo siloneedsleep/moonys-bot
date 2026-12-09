@@ -38,6 +38,7 @@ from bot.database.models import (
     _SECRET_SANTA_CONFIG_FIELDS,
     _SECRET_SANTA_ENTRY_FIELDS,
     _TET_CONFIG_FIELDS,
+    _TET_SPECIAL_EVENT_FIELDS,
     _UPDATE_DRAFT_FIELDS,
     _USER_BOT_BAN_FIELDS,
     _USER_ECONOMY_FIELDS,
@@ -79,6 +80,7 @@ from bot.database.models import (
     TempVoiceRoom,
     TempVoiceUserPreset,
     TetConfig,
+    TetSpecialEventState,
     TicketConfig,
     TicketRecord,
     UpdateDraft,
@@ -197,6 +199,7 @@ _MODEL_FIELD_FILTERS: dict[type[Record], frozenset[str]] = {
     SecretSantaConfig: _SECRET_SANTA_CONFIG_FIELDS,
     SecretSantaEntry: _SECRET_SANTA_ENTRY_FIELDS,
     TetConfig: _TET_CONFIG_FIELDS,
+    TetSpecialEventState: _TET_SPECIAL_EVENT_FIELDS,
     UpdateDraft: _UPDATE_DRAFT_FIELDS,
     UserBotBan: _USER_BOT_BAN_FIELDS,
     UserLoan: _USER_LOAN_FIELDS,
@@ -1429,6 +1432,28 @@ class Repository(ABC):
             for row in rows
         ]
 
+    @abstractmethod
+    async def get_tet_special_event(self, guild_id: int) -> TetSpecialEventState:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def upsert_tet_special_event(
+        self, state: TetSpecialEventState
+    ) -> TetSpecialEventState:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def get_user_game_stats(
+        self, guild_id: int, user_id: int
+    ) -> dict[str, int]:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def upsert_user_game_stats(
+        self, guild_id: int, user_id: int, *, best_2048: int = 0, connect4_wins: int = 0
+    ) -> None:
+        raise NotImplementedError
+
     async def create_lixi_envelope(self, env: LixiEnvelope) -> LixiEnvelope:
         env.__post_init__()
 
@@ -2273,6 +2298,74 @@ class SQLiteRepository(Repository):
                 await conn.commit()
         return active_bans
 
+    async def get_tet_special_event(self, guild_id: int) -> TetSpecialEventState:
+        gid = int(guild_id)
+        async with self.lock:
+            conn = self.tx.connection
+            async with conn.execute(
+                "SELECT body FROM tet_special_events WHERE guild_id=?",
+                (gid,),
+            ) as cursor:
+                row = await cursor.fetchone()
+        if not row:
+            return TetSpecialEventState(guild_id=gid, id=0)
+        raw = json.loads(row[0])
+        filtered = {k: v for k, v in raw.items() if k in _TET_SPECIAL_EVENT_FIELDS}
+        filtered["guild_id"] = gid
+        filtered["id"] = 0
+        return TetSpecialEventState(**filtered)
+
+    async def upsert_tet_special_event(
+        self, state: TetSpecialEventState
+    ) -> TetSpecialEventState:
+        state.__post_init__()
+        payload = json.dumps(record_body(state))
+        async with self.lock:
+            conn = self.tx.connection
+            await conn.execute(
+                "INSERT INTO tet_special_events (guild_id, body, updated_at) "
+                "VALUES (?, ?, ?) "
+                "ON CONFLICT(guild_id) DO UPDATE SET body=excluded.body, updated_at=excluded.updated_at",
+                (state.guild_id, payload, state.updated_at),
+            )
+            await conn.commit()
+        return deepcopy(state)
+
+    async def get_user_game_stats(
+        self, guild_id: int, user_id: int
+    ) -> dict[str, int]:
+        gid = int(guild_id)
+        uid = int(user_id)
+        async with self.lock:
+            conn = self.tx.connection
+            async with conn.execute(
+                "SELECT best_2048, connect4_wins FROM user_game_stats WHERE guild_id=? AND user_id=?",
+                (gid, uid),
+            ) as cursor:
+                row = await cursor.fetchone()
+        if not row:
+            return {"best_2048": 0, "connect4_wins": 0}
+        return {
+            "best_2048": max(0, int(row[0] or 0)),
+            "connect4_wins": max(0, int(row[1] or 0)),
+        }
+
+    async def upsert_user_game_stats(
+        self, guild_id: int, user_id: int, *, best_2048: int = 0, connect4_wins: int = 0
+    ) -> None:
+        gid = int(guild_id)
+        uid = int(user_id)
+        async with self.lock:
+            conn = self.tx.connection
+            await conn.execute(
+                "INSERT INTO user_game_stats (guild_id, user_id, best_2048, connect4_wins) "
+                "VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(guild_id, user_id) DO UPDATE SET "
+                "best_2048=excluded.best_2048, connect4_wins=excluded.connect4_wins",
+                (gid, uid, max(0, int(best_2048)), max(0, int(connect4_wins))),
+            )
+            await conn.commit()
+
 
 class MongoTransaction(Transaction):
     def __init__(self, collection: Any, session: AsyncIOMotorClientSession) -> None:
@@ -2518,6 +2611,76 @@ class MongoRepository(Repository):
             )
         return active_bans
 
+    async def get_tet_special_event(self, guild_id: int) -> TetSpecialEventState:
+        gid = int(guild_id)
+        col = self.database["tet_special_events"]
+        doc = await col.find_one({"guild_id": {"$in": [gid, str(gid)]}})
+        if not doc:
+            return TetSpecialEventState(guild_id=gid, id=0)
+        filtered = {k: v for k, v in doc.items() if k in _TET_SPECIAL_EVENT_FIELDS}
+        filtered["guild_id"] = gid
+        filtered["id"] = 0
+        return TetSpecialEventState(**filtered)
+
+    async def upsert_tet_special_event(
+        self, state: TetSpecialEventState
+    ) -> TetSpecialEventState:
+        state.__post_init__()
+        col = self.database["tet_special_events"]
+        payload = record_body(state)
+        payload["guild_id"] = state.guild_id
+        payload.pop("id", None)
+        await col.update_one(
+            {"guild_id": state.guild_id},
+            {"$set": payload},
+            upsert=True,
+        )
+        return deepcopy(state)
+
+    async def get_user_game_stats(
+        self, guild_id: int, user_id: int
+    ) -> dict[str, int]:
+        gid = int(guild_id)
+        uid = int(user_id)
+        col = self.database["user_game_stats"]
+        doc = await col.find_one(
+            {"_id": f"{gid}:{uid}"},
+            projection={"best_2048": 1, "connect4_wins": 1},
+        )
+        if not doc:
+            doc = await col.find_one(
+                {
+                    "guild_id": {"$in": [gid, str(gid)]},
+                    "user_id": {"$in": [uid, str(uid)]},
+                },
+                projection={"best_2048": 1, "connect4_wins": 1},
+            )
+        if not doc:
+            return {"best_2048": 0, "connect4_wins": 0}
+        return {
+            "best_2048": max(0, int(doc.get("best_2048", 0) or 0)),
+            "connect4_wins": max(0, int(doc.get("connect4_wins", 0) or 0)),
+        }
+
+    async def upsert_user_game_stats(
+        self, guild_id: int, user_id: int, *, best_2048: int = 0, connect4_wins: int = 0
+    ) -> None:
+        gid = int(guild_id)
+        uid = int(user_id)
+        col = self.database["user_game_stats"]
+        await col.update_one(
+            {"_id": f"{gid}:{uid}"},
+            {
+                "$set": {
+                    "guild_id": gid,
+                    "user_id": uid,
+                    "best_2048": max(0, int(best_2048)),
+                    "connect4_wins": max(0, int(connect4_wins)),
+                }
+            },
+            upsert=True,
+        )
+
 
 def _mongo_client_kwargs(uri: str) -> dict[str, Any]:
     kwargs: dict[str, Any] = {"serverSelectionTimeoutMS": 15000}
@@ -2570,6 +2733,9 @@ async def open_repository(settings: Settings) -> Repository:
             await ban_col.create_index(
                 [("guild_id", 1), ("active", 1), ("expires_at", 1)]
             )
+            await repo.database["tet_special_events"].create_index(
+                [("guild_id", 1)], unique=True
+            )
             return repo
         except BaseException:
             client.close()
@@ -2599,6 +2765,15 @@ async def open_repository(settings: Settings) -> Repository:
             "PRIMARY KEY(guild_id, user_id));"
             "CREATE INDEX IF NOT EXISTS idx_user_bot_bans_expires "
             "ON user_bot_bans(guild_id, active, expires_at);"
+            "CREATE TABLE IF NOT EXISTS tet_special_events ("
+            "guild_id INTEGER PRIMARY KEY, "
+            "body TEXT NOT NULL, "
+            "updated_at REAL NOT NULL DEFAULT 0);"
+            "CREATE TABLE IF NOT EXISTS user_game_stats ("
+            "guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL, "
+            "best_2048 INTEGER NOT NULL DEFAULT 0, "
+            "connect4_wins INTEGER NOT NULL DEFAULT 0, "
+            "PRIMARY KEY(guild_id, user_id));"
         )
         async with connection.execute("PRAGMA table_info(user_economy)") as cursor:
             existing_cols = {str(row[1]).lower() for row in await cursor.fetchall()}

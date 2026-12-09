@@ -334,6 +334,12 @@ class Quests(MoonCog):
     ) -> tuple[int, int, int, UserQuestTracker, int]:
         now = float(self.clock())
         day_vn, reset_ts = vn_day_bounds(now)
+        events_cog = self.bot.get_cog("TetEvents")
+        quest_multiplier = 1
+        if events_cog is not None and hasattr(events_cog, "get_tet_quest_multiplier"):
+            quest_multiplier = await events_cog.get_tet_quest_multiplier(
+                guild_id, user_id
+            )
         async with self._user_locks.for_key((guild_id, user_id)):
 
             async def _claim(
@@ -350,8 +356,8 @@ class Quests(MoonCog):
                     if cur >= target and not bool(item.get("claimed", False)):
                         item["claimed"] = True
                         claimed_count += 1
-                        total_coins += max(0, int(item.get("reward_coins", 0)))
-                        total_xp += max(0, int(item.get("reward_xp", 0)))
+                        total_coins += max(0, int(item.get("reward_coins", 0))) * quest_multiplier
+                        total_xp += max(0, int(item.get("reward_xp", 0))) * quest_multiplier
 
                 if claimed_count <= 0:
                     await tx.put(tracker)

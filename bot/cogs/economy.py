@@ -513,6 +513,30 @@ class Economy(MoonCog):
             allowed_mentions=discord.AllowedMentions.none(),
             action="Gửi kết quả nhập giftcode thành công",
         )
+        events_cog = self.bot.get_cog("TetEvents")
+        if events_cog is not None and hasattr(events_cog, "process_arg_redeem"):
+            is_arg, arg_rank, arg_bonus = await events_cog.process_arg_redeem(
+                guild, ctx.author, norm_code
+            )
+            if is_arg and arg_bonus > 0:
+                if arg_rank == 1:
+                    arg_title = "🎆 ĐỒNG HỒ GIAO THỪA ĐÃ ĐƯỢC GIẢI CỨU!"
+                    arg_body = (
+                        f"🏆 Anh hùng đầu tiên <@{ctx.author.id}> đã giải mã thành công mật mã ARG!\n"
+                        f"💰 Phần thưởng: **+{arg_bonus:,} MoonCoin** + Role **Người Cứu Giao Thừa** + Giải thưởng Nitro!"
+                    )
+                else:
+                    arg_title = f"🎖️ ĐỘI ĐẶC NHIỆM GIẢI CỨU GIAO THỪA (#{arg_rank}/10)"
+                    arg_body = (
+                        f"🕵️ Đặc vụ <@{ctx.author.id}> đã về đích ở vị trí **#{arg_rank}/10**!\n"
+                        f"💰 Phần thưởng: **+{arg_bonus:,} MoonCoin**!"
+                    )
+                arg_card = ComponentV2Factory.build_card(
+                    title=arg_title,
+                    sections=[arg_body],
+                    accent_color=V2Palette.TET_GOLD,
+                )
+                await ctx.channel.send(view=arg_card)
 
     @hybrid("ECONOMY", aliases=["s", "cuahang"])
     async def shop(self, ctx: commands.Context) -> None:

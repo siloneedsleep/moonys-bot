@@ -77,6 +77,7 @@ ECONOMY_BANNED_COGS: frozenset[str] = frozenset(
         "Progression",
         "Winter",
         "TetKitchen",
+        "TetEvents",
     }
 )
 

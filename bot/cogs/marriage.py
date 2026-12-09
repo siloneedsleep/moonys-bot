@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import discord
 from discord import app_commands
@@ -61,6 +61,26 @@ class Marriage(MoonCog):
         wallet = await self.bot.db.get(UserEconomy, guild.id, ctx.author.id)
         partner = await self.bot.db.get(UserEconomy, guild.id, member.id)
         is_owner_couple = await self._is_owner_couple(ctx.author.id, member.id)
+        if (
+            not wallet.couple
+            and not partner.couple
+            and not is_owner_couple
+            and not has_any_wedding_ring(wallet)
+        ):
+            events_cog = self.bot.get_cog("TetEvents")
+            if (
+                events_cog is not None
+                and hasattr(events_cog, "is_free_wedding_ring_active")
+                and await events_cog.is_free_wedding_ring_active(guild.id)
+            ):
+                async def _grant_free_ring(tx: Any) -> UserEconomy:
+                    w = await tx.get(UserEconomy, guild.id, ctx.author.id)
+                    if not has_any_wedding_ring(w):
+                        w.items["ring"] = int(w.items.get("ring", 0)) + 1
+                        await tx.put(w)
+                    return w
+
+                wallet = await self.bot.db.mutate(guild.id, (ctx.author.id,), _grant_free_ring)
         if (
             wallet.couple
             or partner.couple

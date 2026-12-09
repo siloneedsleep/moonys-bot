@@ -164,7 +164,7 @@ CORE_CATEGORIES: tuple[CategorySpec, ...] = (
         key="tet",
         label_key="help.cat.tet.label",
         desc_key="help.cat.tet.desc",
-        cogs=("Tet", "TetKitchen"),
+        cogs=("Tet", "TetKitchen", "TetEvents"),
         tone=Tone.TET_RED,
     ),
     CategorySpec(

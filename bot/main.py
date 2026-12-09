@@ -307,6 +307,11 @@ class Moonys(commands.Bot):
                 kitchen_cog, "maybe_drop_chat_ingredient"
             ):
                 await kitchen_cog.maybe_drop_chat_ingredient(message, now=now)
+            events_cog = self.get_cog("TetEvents")
+            if events_cog is not None and hasattr(events_cog, "record_xongdat_chat"):
+                await events_cog.record_xongdat_chat(
+                    message.guild.id, message.author.id, now
+                )
             return
         config = await self.db.config(message.guild.id)
         if message.channel.id == config.trap:
