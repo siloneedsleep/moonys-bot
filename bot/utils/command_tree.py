@@ -25,6 +25,7 @@ class MoonysTree(app_commands.CommandTree):
         from typing import cast
 
         from bot.main import Moonys
+        from bot.utils.ban_guard import check_bot_ban, enforce_bot_ban
         from bot.utils.checks import check_bot_commands_lock, is_owner_equivalent
         from bot.utils.debt_guard import (
             enforce_debt_command_lock,
@@ -39,9 +40,19 @@ class MoonysTree(app_commands.CommandTree):
                 cfg = await bot.db.config(interaction.guild.id)
                 if cfg.bot_commands_locked:
                     return False
+                ac_cmd = interaction.command
+                ac_name = getattr(ac_cmd, "qualified_name", "") or "autocomplete"
+                if (
+                    await check_bot_ban(
+                        bot, interaction.guild, interaction.user, ac_name, cmd=ac_cmd
+                    )
+                    is not None
+                ):
+                    return False
             return True
 
         await check_bot_commands_lock(interaction)
+        await enforce_bot_ban(interaction)
         await enforce_debt_command_lock(interaction)
         set_active_notification_channel(
             interaction.channel
@@ -79,10 +90,11 @@ class MoonysTree(app_commands.CommandTree):
     async def on_error(
         self, interaction: discord.Interaction, error: app_commands.AppCommandError
     ) -> None:
+        from bot.utils.ban_guard import BotBannedError
         from bot.utils.checks import BotCommandsLockedError
         from bot.utils.debt_guard import DebtLockedError
 
-        if isinstance(error, (BotCommandsLockedError, DebtLockedError)):
+        if isinstance(error, (BotCommandsLockedError, BotBannedError, DebtLockedError)):
             return
         command = interaction.command
         root = command.qualified_name.split()[0] if command else ""

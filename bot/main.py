@@ -43,6 +43,7 @@ from bot.ui.views import (
     RulesAgreeButton,
 )
 from bot.ui.vote_v2 import VoteEndButton, VoteOptionButton, VoteVotersButton
+from bot.utils.ban_guard import enforce_bot_ban
 from bot.utils.checks import Handled, command_guard
 from bot.utils.command_tree import MoonysTree, sync_global_commands
 from bot.utils.debt_guard import (
@@ -123,6 +124,7 @@ class Moonys(commands.Bot):
         self.before_invoke(self._before_command_invoke)
 
     async def _before_command_invoke(self, ctx: commands.Context[Any]) -> None:
+        await enforce_bot_ban(ctx)
         await enforce_debt_command_lock(ctx)
 
     async def invoke(self, ctx: commands.Context[Any]) -> None:
@@ -267,6 +269,13 @@ class Moonys(commands.Bot):
                 for token in (cmd.name, *cmd.aliases)
             )
             now = float(self.ledger.clock())
+            if (
+                await self.db.get_active_bot_ban(
+                    message.guild.id, message.author.id, now=now
+                )
+                is not None
+            ):
+                return
             rng = self.ledger.random
 
             async def passive_rewards(tx: Any) -> None:

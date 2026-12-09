@@ -2229,8 +2229,51 @@ class UserLoan(Record):
         return 0
 
 
+DEFAULT_BOT_BAN_REASON = "Vi phạm quy định sử dụng Moonys BOT"
+BotBanScope = Literal["economy", "full"]
+
+
+@dataclass(slots=True)
+class UserBotBan(Record):
+    bucket: ClassVar[str] = "user_bot_ban"
+    user_id: int = 0
+    scope: BotBanScope = "full"
+    reason: str = DEFAULT_BOT_BAN_REASON
+    banned_by: int = 0
+    created_at: float = 0.0
+    expires_at: float | None = None
+    active: bool = True
+
+    def __post_init__(self) -> None:
+        self.guild_id = int(self.guild_id)
+        resolved_uid = int(self.user_id or self.id or 0)
+        self.user_id = resolved_uid
+        self.id = resolved_uid
+        raw_scope = str(self.scope or "full").strip().lower()
+        self.scope = "economy" if raw_scope == "economy" else "full"
+        cleaned_reason = str(self.reason or "").strip()[:300]
+        self.reason = cleaned_reason or DEFAULT_BOT_BAN_REASON
+        self.banned_by = int(self.banned_by or 0)
+        try:
+            self.created_at = max(0.0, float(self.created_at or 0.0))
+        except (TypeError, ValueError):
+            self.created_at = 0.0
+        if self.expires_at is not None:
+            try:
+                parsed_exp = float(self.expires_at)
+                self.expires_at = parsed_exp if parsed_exp > 0 else None
+            except (TypeError, ValueError):
+                self.expires_at = None
+        self.active = bool(self.active)
+
+    @property
+    def rank(self) -> int:
+        return max(1, int(self.created_at or 1)) if self.active else 0
+
+
 _TET_CONFIG_FIELDS = frozenset(f.name for f in fields(TetConfig))
 _USER_TET_FIELDS = frozenset(f.name for f in fields(UserTetData))
 _LIXI_ENVELOPE_FIELDS = frozenset(f.name for f in fields(LixiEnvelope))
 _REDEEM_CODE_FIELDS = frozenset(f.name for f in fields(RedeemCode))
 _USER_LOAN_FIELDS = frozenset(f.name for f in fields(UserLoan))
+_USER_BOT_BAN_FIELDS = frozenset(f.name for f in fields(UserBotBan))

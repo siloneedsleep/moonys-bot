@@ -39,6 +39,7 @@ from bot.database.models import (
     _SECRET_SANTA_ENTRY_FIELDS,
     _TET_CONFIG_FIELDS,
     _UPDATE_DRAFT_FIELDS,
+    _USER_BOT_BAN_FIELDS,
     _USER_ECONOMY_FIELDS,
     _USER_LOAN_FIELDS,
     _USER_QUEST_TRACKER_FIELDS,
@@ -83,6 +84,7 @@ from bot.database.models import (
     UpdateProgressRecord,
     UserAnimal,
     UserBirthday,
+    UserBotBan,
     UserEconomy,
     UserInventoryItem,
     UserLevelData,
@@ -194,6 +196,7 @@ _MODEL_FIELD_FILTERS: dict[type[Record], frozenset[str]] = {
     SecretSantaEntry: _SECRET_SANTA_ENTRY_FIELDS,
     TetConfig: _TET_CONFIG_FIELDS,
     UpdateDraft: _UPDATE_DRAFT_FIELDS,
+    UserBotBan: _USER_BOT_BAN_FIELDS,
     UserLoan: _USER_LOAN_FIELDS,
     UserQuestTracker: _USER_QUEST_TRACKER_FIELDS,
     UserTetData: _USER_TET_FIELDS,
@@ -1942,6 +1945,39 @@ class Repository(ABC):
             if qty > 0
         ]
 
+    @abstractmethod
+    async def upsert_bot_ban(self, ban: UserBotBan) -> UserBotBan:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def get_active_bot_ban(
+        self,
+        guild_id: int,
+        user_id: int,
+        *,
+        now: float | None = None,
+    ) -> UserBotBan | None:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def deactivate_bot_ban(
+        self,
+        guild_id: int,
+        user_id: int,
+        *,
+        now: float | None = None,
+    ) -> UserBotBan | None:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def list_active_bot_bans(
+        self,
+        guild_id: int,
+        *,
+        now: float | None = None,
+    ) -> list[UserBotBan]:
+        raise NotImplementedError
+
 
 class SQLiteTransaction(Transaction):
     def __init__(self, connection: aiosqlite.Connection) -> None:
@@ -2089,6 +2125,128 @@ class SQLiteRepository(Repository):
     async def close(self) -> None:
         await self.tx.connection.close()
 
+    @staticmethod
+    def _row_to_bot_ban(row: Sequence[Any]) -> UserBotBan:
+        return UserBotBan(
+            guild_id=int(row[0]),
+            id=int(row[1]),
+            user_id=int(row[1]),
+            scope="economy" if str(row[2]).lower() == "economy" else "full",
+            reason=str(row[3] or ""),
+            banned_by=int(row[4] or 0),
+            created_at=float(row[5] or 0.0),
+            expires_at=float(row[6]) if row[6] is not None else None,
+            active=bool(row[7]),
+        )
+
+    async def upsert_bot_ban(self, ban: UserBotBan) -> UserBotBan:
+        ban.__post_init__()
+        async with self.lock:
+            conn = self.tx.connection
+            await conn.execute(
+                "INSERT INTO user_bot_bans "
+                "(guild_id, user_id, scope, reason, banned_by, created_at, expires_at, active) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(guild_id, user_id) DO UPDATE SET "
+                "scope=excluded.scope, reason=excluded.reason, banned_by=excluded.banned_by, "
+                "created_at=excluded.created_at, expires_at=excluded.expires_at, active=excluded.active",
+                (
+                    ban.guild_id,
+                    ban.user_id,
+                    ban.scope,
+                    ban.reason,
+                    ban.banned_by,
+                    ban.created_at,
+                    ban.expires_at,
+                    1 if ban.active else 0,
+                ),
+            )
+            await conn.commit()
+        return deepcopy(ban)
+
+    async def get_active_bot_ban(
+        self,
+        guild_id: int,
+        user_id: int,
+        *,
+        now: float | None = None,
+    ) -> UserBotBan | None:
+        gid = int(guild_id)
+        uid = int(user_id)
+        stamp = float(time.time() if now is None else now)
+        async with self.lock:
+            conn = self.tx.connection
+            async with conn.execute(
+                "SELECT guild_id, user_id, scope, reason, banned_by, created_at, expires_at, active "
+                "FROM user_bot_bans WHERE guild_id=? AND user_id=?",
+                (gid, uid),
+            ) as cursor:
+                row = await cursor.fetchone()
+            if not row:
+                return None
+            ban = self._row_to_bot_ban(row)
+            if not ban.active:
+                return None
+            if ban.expires_at is not None and stamp >= ban.expires_at:
+                await conn.execute(
+                    "UPDATE user_bot_bans SET active=0 WHERE guild_id=? AND user_id=?",
+                    (gid, uid),
+                )
+                await conn.commit()
+                return None
+            return ban
+
+    async def deactivate_bot_ban(
+        self,
+        guild_id: int,
+        user_id: int,
+        *,
+        now: float | None = None,
+    ) -> UserBotBan | None:
+        existing = await self.get_active_bot_ban(guild_id, user_id, now=now)
+        gid = int(guild_id)
+        uid = int(user_id)
+        async with self.lock:
+            conn = self.tx.connection
+            await conn.execute(
+                "UPDATE user_bot_bans SET active=0 WHERE guild_id=? AND user_id=?",
+                (gid, uid),
+            )
+            await conn.commit()
+        return existing
+
+    async def list_active_bot_bans(
+        self,
+        guild_id: int,
+        *,
+        now: float | None = None,
+    ) -> list[UserBotBan]:
+        gid = int(guild_id)
+        stamp = float(time.time() if now is None else now)
+        expired_uids: list[int] = []
+        active_bans: list[UserBotBan] = []
+        async with self.lock:
+            conn = self.tx.connection
+            async with conn.execute(
+                "SELECT guild_id, user_id, scope, reason, banned_by, created_at, expires_at, active "
+                "FROM user_bot_bans WHERE guild_id=? AND active=1 ORDER BY created_at DESC",
+                (gid,),
+            ) as cursor:
+                rows = await cursor.fetchall()
+            for row in rows:
+                ban = self._row_to_bot_ban(row)
+                if ban.expires_at is not None and stamp >= ban.expires_at:
+                    expired_uids.append(ban.user_id)
+                elif ban.active:
+                    active_bans.append(ban)
+            if expired_uids:
+                await conn.executemany(
+                    "UPDATE user_bot_bans SET active=0 WHERE guild_id=? AND user_id=?",
+                    [(gid, uid) for uid in expired_uids],
+                )
+                await conn.commit()
+        return active_bans
+
 
 class MongoTransaction(Transaction):
     def __init__(self, collection: Any, session: AsyncIOMotorClientSession) -> None:
@@ -2202,6 +2360,138 @@ class MongoRepository(Repository):
     async def close(self) -> None:
         self.client.close()
 
+    @staticmethod
+    def _doc_to_bot_ban(doc: Document) -> UserBotBan:
+        uid = int(doc.get("user_id", 0) or 0)
+        raw_exp = doc.get("expires_at")
+        return UserBotBan(
+            guild_id=int(doc.get("guild_id", 0) or 0),
+            id=uid,
+            user_id=uid,
+            scope="economy" if str(doc.get("scope", "full")).lower() == "economy" else "full",
+            reason=str(doc.get("reason") or ""),
+            banned_by=int(doc.get("banned_by", 0) or 0),
+            created_at=float(doc.get("created_at", 0.0) or 0.0),
+            expires_at=float(raw_exp) if raw_exp is not None else None,
+            active=bool(doc.get("active", False)),
+        )
+
+    async def upsert_bot_ban(self, ban: UserBotBan) -> UserBotBan:
+        ban.__post_init__()
+        col = self.database["user_bot_bans"]
+        payload: Document = {
+            "guild_id": ban.guild_id,
+            "user_id": ban.user_id,
+            "scope": ban.scope,
+            "reason": ban.reason,
+            "banned_by": ban.banned_by,
+            "created_at": ban.created_at,
+            "expires_at": ban.expires_at,
+            "active": bool(ban.active),
+        }
+        await col.delete_many(
+            {
+                "guild_id": {"$in": [ban.guild_id, str(ban.guild_id)]},
+                "user_id": {"$in": [ban.user_id, str(ban.user_id)]},
+                "$or": [
+                    {"guild_id": {"$type": "string"}},
+                    {"user_id": {"$type": "string"}},
+                ],
+            }
+        )
+        await col.update_one(
+            {"guild_id": ban.guild_id, "user_id": ban.user_id},
+            {"$set": payload},
+            upsert=True,
+        )
+        return deepcopy(ban)
+
+    async def get_active_bot_ban(
+        self,
+        guild_id: int,
+        user_id: int,
+        *,
+        now: float | None = None,
+    ) -> UserBotBan | None:
+        gid = int(guild_id)
+        uid = int(user_id)
+        stamp = float(time.time() if now is None else now)
+        col = self.database["user_bot_bans"]
+        doc = await col.find_one(
+            {
+                "guild_id": {"$in": [gid, str(gid)]},
+                "user_id": {"$in": [uid, str(uid)]},
+            }
+        )
+        if not doc:
+            return None
+        ban = self._doc_to_bot_ban(doc)
+        if not ban.active:
+            return None
+        if ban.expires_at is not None and stamp >= ban.expires_at:
+            await col.update_many(
+                {
+                    "guild_id": {"$in": [gid, str(gid)]},
+                    "user_id": {"$in": [uid, str(uid)]},
+                },
+                {"$set": {"active": False}},
+            )
+            return None
+        return ban
+
+    async def deactivate_bot_ban(
+        self,
+        guild_id: int,
+        user_id: int,
+        *,
+        now: float | None = None,
+    ) -> UserBotBan | None:
+        existing = await self.get_active_bot_ban(guild_id, user_id, now=now)
+        gid = int(guild_id)
+        uid = int(user_id)
+        col = self.database["user_bot_bans"]
+        await col.update_many(
+            {
+                "guild_id": {"$in": [gid, str(gid)]},
+                "user_id": {"$in": [uid, str(uid)]},
+            },
+            {"$set": {"active": False}},
+        )
+        return existing
+
+    async def list_active_bot_bans(
+        self,
+        guild_id: int,
+        *,
+        now: float | None = None,
+    ) -> list[UserBotBan]:
+        gid = int(guild_id)
+        stamp = float(time.time() if now is None else now)
+        col = self.database["user_bot_bans"]
+        cursor = col.find(
+            {
+                "guild_id": {"$in": [gid, str(gid)]},
+                "active": True,
+            }
+        ).sort("created_at", DESCENDING)
+        active_bans: list[UserBotBan] = []
+        expired_uids: list[int | str] = []
+        async for doc in cursor:
+            ban = self._doc_to_bot_ban(doc)
+            if ban.expires_at is not None and stamp >= ban.expires_at:
+                expired_uids.extend([ban.user_id, str(ban.user_id)])
+            elif ban.active:
+                active_bans.append(ban)
+        if expired_uids:
+            await col.update_many(
+                {
+                    "guild_id": {"$in": [gid, str(gid)]},
+                    "user_id": {"$in": expired_uids},
+                },
+                {"$set": {"active": False}},
+            )
+        return active_bans
+
 
 def _mongo_client_kwargs(uri: str) -> dict[str, Any]:
     kwargs: dict[str, Any] = {"serverSelectionTimeoutMS": 15000}
@@ -2246,6 +2536,14 @@ async def open_repository(settings: Settings) -> Repository:
             await repo.collection.create_index(
                 [("bucket", 1), ("score", 1), ("key", 1)],
             )
+            ban_col = repo.database["user_bot_bans"]
+            await ban_col.create_index(
+                [("guild_id", 1), ("user_id", 1)], unique=True
+            )
+            await ban_col.create_index([("expires_at", 1)])
+            await ban_col.create_index(
+                [("guild_id", 1), ("active", 1), ("expires_at", 1)]
+            )
             return repo
         except BaseException:
             client.close()
@@ -2264,6 +2562,17 @@ async def open_repository(settings: Settings) -> Repository:
             "wallet INTEGER NOT NULL DEFAULT 0, "
             "infinite_balance INTEGER NOT NULL DEFAULT 0, "
             "PRIMARY KEY(guild, id));"
+            "CREATE TABLE IF NOT EXISTS user_bot_bans ("
+            "guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL, "
+            "scope TEXT NOT NULL DEFAULT 'full', "
+            "reason TEXT NOT NULL, "
+            "banned_by INTEGER NOT NULL DEFAULT 0, "
+            "created_at REAL NOT NULL DEFAULT 0, "
+            "expires_at REAL, "
+            "active INTEGER NOT NULL DEFAULT 1, "
+            "PRIMARY KEY(guild_id, user_id));"
+            "CREATE INDEX IF NOT EXISTS idx_user_bot_bans_expires "
+            "ON user_bot_bans(guild_id, active, expires_at);"
         )
         async with connection.execute("PRAGMA table_info(user_economy)") as cursor:
             existing_cols = {str(row[1]).lower() for row in await cursor.fetchall()}

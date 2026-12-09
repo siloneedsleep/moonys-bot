@@ -396,8 +396,10 @@ async def command_guard(ctx: commands.Context) -> bool:
     if ctx.guild is None:
         raise commands.NoPrivateMessage()
     await check_bot_commands_lock(ctx)
+    from bot.utils.ban_guard import enforce_bot_ban
     from bot.utils.debt_guard import enforce_debt_command_lock
 
+    await enforce_bot_ban(ctx)
     await enforce_debt_command_lock(ctx)
     category = ctx.command.extras.get("category") if ctx.command else None
     if not category:

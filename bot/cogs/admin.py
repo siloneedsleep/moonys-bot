@@ -13,11 +13,14 @@ from discord.ext import commands
 from bot.cogs.giveaway import validate_image_url
 from bot.database.adapter import Transaction
 from bot.database.models import (
+    DEFAULT_BOT_BAN_REASON,
     DEFAULT_BOT_LOCK_NOTICE_CHANNEL_ID,
     DEFAULT_BOT_LOCK_REASON,
     REDEEM_CODE_RE,
+    BotBanScope,
     BotSettings,
     RedeemCode,
+    UserBotBan,
     UserEconomy,
     normalize_redeem_code,
 )
@@ -33,6 +36,11 @@ from bot.ui.v2_factory import (
     user_avatar_url,
 )
 from bot.ui.views import RulesAgreeButton
+from bot.utils.ban_guard import (
+    format_ban_expiry,
+    format_ban_scope_label,
+    parse_ban_duration_seconds,
+)
 from bot.utils.checks import (
     MoonCog,
     check_bot_admin,
@@ -41,6 +49,7 @@ from bot.utils.checks import (
     is_bot_admin,
     is_bot_owner,
     is_guild_owner,
+    is_owner_equivalent,
     require_bot_owner,
     require_guild_owner,
 )
@@ -1239,6 +1248,258 @@ class Admin(MoonCog):
     async def unlock(self, ctx: commands.Context[Any]) -> None:
         """Mở khóa toàn bộ lệnh bot sau khi bảo trì xong."""
         await self._apply_bot_lock(ctx, "off")
+
+    async def _send_botban_audit(
+        self,
+        guild: discord.Guild,
+        *,
+        title: str,
+        body: str,
+        accent_color: int,
+        lang: str,
+    ) -> None:
+        cfg = await self.bot.db.config(guild.id)
+        channel = guild.get_channel(cfg.security_log_channel_id)
+        if isinstance(channel, discord.TextChannel):
+            view = ComponentV2Factory.build_card(
+                title=title,
+                sections=[body],
+                accent_color=accent_color,
+                brand=guild.name,
+                lang=lang,
+            )
+            await attempt(
+                "Ghi nhật ký cấm bot",
+                channel.send(
+                    view=view,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                ),
+            )
+
+    @hybrid(name="banbot", aliases=["botban", "bban"])
+    @is_bot_admin()
+    @app_commands.choices(
+        scope=[
+            app_commands.Choice(name="Ban Full Bot & Web", value="full"),
+            app_commands.Choice(name="Chỉ Ban Economy", value="economy"),
+        ]
+    )
+    @app_commands.describe(
+        user="Thành viên cần áp dụng lệnh cấm sử dụng Moonys BOT",
+        scope="Phạm vi cấm: Ban Full Bot & Web (full) hoặc Chỉ Ban Economy (economy)",
+        duration="Thời hạn cấm (vd: 10m, 1h, 6h, 24h, 3d, 7d, 30d hoặc perm / vĩnh viễn)",
+        reason="Lý do cấm sử dụng Moonys BOT",
+    )
+    async def banbot(
+        self,
+        ctx: commands.Context[Any],
+        user: discord.User,
+        scope: str = "full",
+        duration: str = "24h",
+        *,
+        reason: str = DEFAULT_BOT_BAN_REASON,
+    ) -> None:
+        """Cấm thành viên sử dụng toàn bộ Moonys BOT & Web hoặc chỉ khóa chức năng Economy."""
+        guild = guild_of(ctx)
+        if not await check_bot_admin(self.bot, ctx.author, guild):
+            raise RankDenied("Bot Admin")
+        lang = await guild_lang(self.bot, guild.id)
+        is_slash = ctx.interaction is not None
+
+        async def _warn(key: str, **fmt: Any) -> None:
+            warn_view = ComponentV2Factory.build_card(
+                title=t(lang, "botban.title"),
+                emoji="⚠️",
+                sections=[t(lang, key, **fmt)],
+                accent_color=V2Palette.WARNING,
+                brand=guild.name,
+                lang=lang,
+            )
+            await ComponentV2Factory.send_v2(
+                ctx,
+                warn_view,
+                private=is_slash,
+                allowed_mentions=discord.AllowedMentions.none(),
+                action="Cảnh báo thao tác cấm bot",
+            )
+
+        bot_uid = getattr(self.bot.user, "id", 0)
+        if user.id == ctx.author.id:
+            await _warn("botban.err.self")
+            return
+        if user.id == bot_uid or getattr(user, "bot", False):
+            await _warn("botban.err.bot_target")
+            return
+        if await is_owner_equivalent(self.bot, guild, user):
+            await _warn("botban.err.owner_target")
+            return
+
+        caller_is_owner = await is_owner_equivalent(self.bot, guild, ctx.author)
+        target_entity: discord.abc.User = guild.get_member(user.id) or user
+        if not caller_is_owner and await check_bot_admin(
+            self.bot, target_entity, guild
+        ):
+            await _warn("botban.err.admin_target")
+            return
+
+        raw_scope = str(scope or "full").strip().lower()
+        if raw_scope not in {"economy", "full"}:
+            await _warn("botban.err.invalid_scope")
+            return
+        norm_scope: BotBanScope = "economy" if raw_scope == "economy" else "full"
+
+        try:
+            seconds = parse_ban_duration_seconds(duration)
+        except (Problem, ValueError, OverflowError):
+            await _warn("botban.err.duration")
+            return
+
+        now = float(
+            self.bot.ledger.clock() if hasattr(self.bot, "ledger") else time.time()
+        )
+        expires_at = None if seconds is None else (now + float(seconds))
+        cleaned_reason = (str(reason or "").strip() or DEFAULT_BOT_BAN_REASON)[:300]
+
+        saved = await self.bot.db.upsert_bot_ban(
+            UserBotBan(
+                guild_id=guild.id,
+                id=user.id,
+                user_id=user.id,
+                scope=norm_scope,
+                reason=cleaned_reason,
+                banned_by=ctx.author.id,
+                created_at=now,
+                expires_at=expires_at,
+                active=True,
+            )
+        )
+
+        scope_label = format_ban_scope_label(saved.scope, lang=lang)
+        expiry_label = format_ban_expiry(saved.expires_at, lang=lang)
+        safe_reason = discord.utils.escape_mentions(saved.reason)
+
+        body = t(
+            lang,
+            "botban.banned_body",
+            user=f"<@{saved.user_id}>",
+            user_id=saved.user_id,
+            scope=scope_label,
+            expiry=expiry_label,
+            reason=safe_reason,
+            actor=ctx.author.mention,
+        )
+        ban_view = ComponentV2Factory.build_card(
+            title=t(lang, "botban.banned_title"),
+            sections=[body],
+            accent_color=V2Palette.DANGER,
+            thumbnail_url=user_avatar_url(target_entity),
+            footer_text=t(lang, "botban.blocked_footer"),
+            brand=guild.name,
+            lang=lang,
+        )
+        await self._send_botban_audit(
+            guild,
+            title=t(lang, "botban.audit_ban_title"),
+            body=body,
+            accent_color=V2Palette.DANGER,
+            lang=lang,
+        )
+        await ComponentV2Factory.send_v2(
+            ctx,
+            ban_view,
+            allowed_mentions=discord.AllowedMentions.none(),
+            action="Gửi xác nhận cấm bot",
+        )
+
+    @hybrid(name="unbanbot", aliases=["unbotban", "ubb"])
+    @is_bot_admin()
+    @app_commands.describe(
+        user="Thành viên cần gỡ lệnh cấm sử dụng Moonys BOT",
+        reason="Lý do gỡ lệnh cấm bot (tùy chọn)",
+    )
+    async def unbanbot(
+        self,
+        ctx: commands.Context[Any],
+        user: discord.User,
+        *,
+        reason: str = "Gỡ lệnh cấm bot",
+    ) -> None:
+        """Gỡ lệnh cấm sử dụng Moonys BOT & Mini App cho thành viên."""
+        guild = guild_of(ctx)
+        if not await check_bot_admin(self.bot, ctx.author, guild):
+            raise RankDenied("Bot Admin")
+        lang = await guild_lang(self.bot, guild.id)
+        is_slash = ctx.interaction is not None
+
+        async def _warn(key: str, **fmt: Any) -> None:
+            warn_view = ComponentV2Factory.build_card(
+                title=t(lang, "botban.title"),
+                emoji="⚠️",
+                sections=[t(lang, key, **fmt)],
+                accent_color=V2Palette.WARNING,
+                brand=guild.name,
+                lang=lang,
+            )
+            await ComponentV2Factory.send_v2(
+                ctx,
+                warn_view,
+                private=is_slash,
+                allowed_mentions=discord.AllowedMentions.none(),
+                action="Cảnh báo thao tác gỡ cấm bot",
+            )
+
+        caller_is_owner = await is_owner_equivalent(self.bot, guild, ctx.author)
+        target_entity: discord.abc.User = guild.get_member(user.id) or user
+        if not caller_is_owner and (
+            user.id == ctx.author.id
+            or await check_bot_admin(self.bot, target_entity, guild)
+        ):
+            await _warn("botban.err.unban_hierarchy")
+            return
+
+        now = float(
+            self.bot.ledger.clock() if hasattr(self.bot, "ledger") else time.time()
+        )
+        existing = await self.bot.db.get_active_bot_ban(guild.id, user.id, now=now)
+        if existing is None:
+            await _warn("botban.err.not_banned", user=f"<@{user.id}>")
+            return
+
+        await self.bot.db.deactivate_bot_ban(guild.id, user.id, now=now)
+        cleaned_reason = (str(reason or "").strip() or "Gỡ lệnh cấm bot")[:300]
+        safe_reason = discord.utils.escape_mentions(cleaned_reason)
+        prev_scope = format_ban_scope_label(existing.scope, lang=lang)
+
+        body = t(
+            lang,
+            "botban.unbanned_body",
+            user=f"<@{user.id}>",
+            user_id=user.id,
+            prev_scope=prev_scope,
+            reason=safe_reason,
+            actor=ctx.author.mention,
+        )
+        unban_view = ComponentV2Factory.build_card(
+            title=t(lang, "botban.unbanned_title"),
+            sections=[body],
+            accent_color=V2Palette.SUCCESS,
+            thumbnail_url=user_avatar_url(target_entity),
+            brand=guild.name,
+            lang=lang,
+        )
+        await self._send_botban_audit(
+            guild,
+            title=t(lang, "botban.audit_unban_title"),
+            body=body,
+            accent_color=V2Palette.SUCCESS,
+            lang=lang,
+        )
+        await ComponentV2Factory.send_v2(
+            ctx,
+            unban_view,
+            allowed_mentions=discord.AllowedMentions.none(),
+            action="Gửi xác nhận gỡ cấm bot",
+        )
 
 
 async def setup(bot: Moonys) -> None:
