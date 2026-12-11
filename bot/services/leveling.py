@@ -55,6 +55,8 @@ def rank_progress_bar(current: int, needed: int, width: int = 16) -> str:
 
 
 def gain_xp(user: UserLevelData, amount: int) -> tuple[int, int]:
+    if user.infinite_exp:
+        return user.level, user.level
     before = level_for_xp(user.xp)
     user.xp = max(0, user.xp + max(0, amount))
     user.level = level_for_xp(user.xp)

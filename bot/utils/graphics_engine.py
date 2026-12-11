@@ -359,6 +359,7 @@ def render_profile_card(
     voice_minutes: int = 0,
     wallet: int = 0,
     infinite_balance: bool = False,
+    infinite_exp: bool = False,
     bank: int = 0,
     econ_level: int = 1,
     daily_streak: int = 0,
@@ -413,23 +414,33 @@ def render_profile_card(
     badge_str = f"★ {role_badge}" + ("  •  💎 Server Booster" if booster else "")
     draw.text((210, 92), _fit_text(draw, badge_str, f_badge, 680), font=f_badge, fill=rgb)
 
-    rank_tag = f"#{rank}  •  Level {chat_level}"
+    lvl_str = "∞" if infinite_exp else str(chat_level)
+    rank_tag = f"#{rank}  •  Level {lvl_str}"
     rt_w = draw.textlength(rank_tag, font=f_section)
     draw.rounded_rectangle((922 - int(rt_w) - 28, 46, 926, 86), radius=12, fill="#1E2337")
     draw.text((924 - rt_w - 14, 54), rank_tag, font=f_section, fill="#F5B041")
 
     # XP Progress Bar
-    xp_label = (
-        f"Tiến độ cấp độ máy chủ: {chat_xp_current:,} / {max(1, chat_xp_needed):,} XP"
-        if lang == "vi"
-        else f"Server Level Progress: {chat_xp_current:,} / {max(1, chat_xp_needed):,} XP"
-    )
+    if infinite_exp:
+        xp_label = (
+            "Tiến độ cấp độ máy chủ: ∞ / ∞ EXP"
+            if lang == "vi"
+            else "Server Level Progress: ∞ / ∞ EXP"
+        )
+        xp_ratio = 1.0
+    else:
+        xp_label = (
+            f"Tiến độ cấp độ máy chủ: {chat_xp_current:,} / {max(1, chat_xp_needed):,} XP"
+            if lang == "vi"
+            else f"Server Level Progress: {chat_xp_current:,} / {max(1, chat_xp_needed):,} XP"
+        )
+        xp_ratio = chat_xp_current / max(1, chat_xp_needed)
     draw.text((210, 164), xp_label, font=f_small, fill="#C9CCE0")
     _draw_progress_bar(
         image,
         draw,
         (210, 192, 922, 214),
-        chat_xp_current / max(1, chat_xp_needed),
+        xp_ratio,
         rgb,
     )
 
@@ -453,10 +464,11 @@ def render_profile_card(
         if partner_name
         else ("Độc thân" if lang == "vi" else "Single")
     )
+    econ_lvl_display = "∞" if infinite_exp else str(econ_level)
     if lang == "vi":
         tiles: list[tuple[str, str, str]] = [
             ("VÍ MOONCOIN", wallet_tile_primary, wallet_tile_sub),
-            ("NGÂN HÀNG", f"{bank:,} MC", f"Cấp KT: Lv.{econ_level}"),
+            ("NGÂN HÀNG", f"{bank:,} MC", f"Cấp KT: Lv.{econ_lvl_display}"),
             ("CHUỖI & BÁNH", f"{daily_streak:,} ngày", f"Cookies: {cookies:,}"),
             ("HOẠT ĐỘNG CHAT", f"{messages:,} tin", f"Hạng #{rank}"),
             ("PHÒNG THOẠI", f"{voice_minutes / 60:.1f} giờ", f"{voice_minutes:,} phút"),
@@ -465,7 +477,7 @@ def render_profile_card(
     else:
         tiles = [
             ("WALLET", wallet_tile_primary, wallet_tile_sub),
-            ("BANK", f"{bank:,} MC", f"Econ Lv.{econ_level}"),
+            ("BANK", f"{bank:,} MC", f"Econ Lv.{econ_lvl_display}"),
             ("STREAK & COOKIES", f"{daily_streak:,} days", f"Cookies: {cookies:,}"),
             ("CHAT MESSAGES", f"{messages:,}", f"Rank #{rank}"),
             ("VOICE ACTIVITY", f"{voice_minutes / 60:.1f} hrs", f"{voice_minutes:,} mins"),

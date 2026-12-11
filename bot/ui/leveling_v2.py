@@ -55,7 +55,10 @@ class LeaderboardView(BaseV2LayoutView):
             member = self.guild.get_member(row["id"])
             name = discord.utils.escape_mentions(member.display_name) if member else f"ID {row['id']}"
             medal = {1: "🥇", 2: "🥈", 3: "🥉"}.get(index, f"**#{index}**")
-            lines.append(f"{medal} {name} · Cấp {row.get('level', 0)} · {row.get('xp', 0):,} XP · {row.get('voice_minutes', 0) / 60:.1f}h voice")
+            if bool(row.get("infinite_exp")):
+                lines.append(f"{medal} {name} · Lv. ∞ • ∞ EXP · {row.get('voice_minutes', 0) / 60:.1f}h voice")
+            else:
+                lines.append(f"{medal} {name} · Cấp {row.get('level', 0)} · {row.get('xp', 0):,} XP · {row.get('voice_minutes', 0) / 60:.1f}h voice")
         rank = next((index for index, row in enumerate(self.rows, 1) if row.get("id") == self.author_id), None)
         caption = f"Thứ hạng của bạn: **#{rank}**" if rank else "Bạn chưa có thứ hạng."
         self.add_item(ComponentV2Factory.build_container(title=f"🏆 Bảng cấp độ · {self.page + 1}/{pages}",

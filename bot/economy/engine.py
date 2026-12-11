@@ -958,6 +958,8 @@ def validate_and_apply_give(
     refresh_give_quota(receiver, today_vn)
     if receiver_exempt is None:
         receiver_exempt = sender_exempt
+    sender_exempt = bool(sender_exempt or sender.infinite_exp)
+    receiver_exempt = bool(receiver_exempt or receiver.infinite_exp)
 
     if not owner_unlimited:
         if not sender_exempt:

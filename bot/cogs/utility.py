@@ -44,6 +44,54 @@ AFK_PREFIX = "[AFK] "
 AFK_MENTION_COOLDOWN = 10.0
 AFK_MAX_MENTIONS = 10
 AFK_DEFAULT_REASON = "Đang bận việc cá nhân"
+AFK_PREVIEW_LIMIT = 100
+_IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")
+
+
+def format_afk_message_preview(message: Any) -> str:
+    raw_text = str(getattr(message, "clean_content", "") or "")
+    cleaned = " ".join(raw_text.replace("`", "ʼ").split())
+    if cleaned:
+        if len(cleaned) > AFK_PREVIEW_LIMIT:
+            return cleaned[: AFK_PREVIEW_LIMIT - 1].rstrip() + "…"
+        return cleaned
+
+    attachments = list(getattr(message, "attachments", None) or [])
+    if len(attachments) == 1:
+        att = attachments[0]
+        fname = " ".join(str(getattr(att, "filename", "") or "").replace("`", "ʼ").split())[:60]
+        ctype = str(getattr(att, "content_type", "") or "").lower()
+        is_img = ctype.startswith("image/") or fname.lower().endswith(_IMAGE_SUFFIXES)
+        if is_img:
+            return f"🖼️ {fname}" if fname else "🖼️ Đã gửi 1 hình ảnh"
+        return f"📎 {fname}" if fname else "📎 Đã gửi 1 tệp"
+    if len(attachments) > 1:
+        return f"🖼️ Đã gửi {len(attachments)} hình ảnh/tệp"
+
+    stickers = list(getattr(message, "stickers", None) or [])
+    if stickers:
+        sname = " ".join(str(getattr(stickers[0], "name", "") or "").replace("`", "ʼ").split())[:60]
+        return f"🏷️ Sticker: {sname or 'Sticker'}"
+
+    embeds = list(getattr(message, "embeds", None) or [])
+    if embeds:
+        return "📄 Embed"
+
+    return "(tin nhắn trống)"
+
+
+def format_afk_mention_line(item: dict[str, Any]) -> str:
+    author_id = int(item.get("author_id", 0) or 0)
+    channel_id = int(item.get("channel_id", 0) or 0)
+    jump_url = str(item.get("jump_url", "") or "").strip()
+    snippet = str(item.get("snippet", "") or "").strip() or "(tin nhắn trống)"
+    ts = int(item.get("ts", 0) or 0)
+    channel_part = (
+        f"<#{channel_id}> ([Đi tới tin nhắn]({jump_url}))"
+        if jump_url
+        else f"<#{channel_id}>"
+    )
+    return f"• <@{author_id}> tại {channel_part} (<t:{ts}:R>): {snippet}"
 
 DEFAULT_BOT_NICKNAME = ".gg/moonys"
 BOT_NICK_PACE_SECONDS = 0.35
@@ -324,21 +372,9 @@ class Utility(MoonCog):
                 await self.bot.db.delete(own_afk)
                 if isinstance(message.author, discord.Member):
                     await _try_set_afk_nick(message.author, enable=False)
-                mention_lines: list[str] = []
-                for item in own_afk.mentions[-5:]:
-                    author_id = item.get("author_id", 0)
-                    channel_id = item.get("channel_id", 0)
-                    jump_url = str(item.get("jump_url", ""))
-                    snippet = str(item.get("snippet", "")).strip() or "…"
-                    ts = int(item.get("ts", 0))
-                    link = (
-                        f"[<#{channel_id}>]({jump_url})"
-                        if jump_url
-                        else f"<#{channel_id}>"
-                    )
-                    mention_lines.append(
-                        f"• <@{author_id}> tại {link} (<t:{ts}:R>): {snippet}"
-                    )
+                mention_lines = [
+                    format_afk_mention_line(item) for item in own_afk.mentions[-5:]
+                ]
                 mentions_block = (
                     t(
                         lang,
@@ -365,7 +401,11 @@ class Utility(MoonCog):
                     await message.channel.send(
                         embed=embed,
                         delete_after=10,
-                        allowed_mentions=discord.AllowedMentions(users=True),
+                        allowed_mentions=discord.AllowedMentions(
+                            users=[message.author],
+                            roles=False,
+                            everyone=False,
+                        ),
                     )
                 except (discord.Forbidden, discord.HTTPException):
                     pass
@@ -381,13 +421,13 @@ class Utility(MoonCog):
             if target_afk is None:
                 continue
 
-            snippet = (message.clean_content or "").replace("\n", " ").strip()[:80]
+            snippet = format_afk_message_preview(message)
             target_afk.mentions.append(
                 {
                     "author_id": message.author.id,
                     "channel_id": message.channel.id,
-                    "jump_url": message.jump_url,
-                    "snippet": snippet or "(đính kèm / trống)",
+                    "jump_url": str(getattr(message, "jump_url", "") or ""),
+                    "snippet": snippet,
                     "ts": now_ts,
                 }
             )

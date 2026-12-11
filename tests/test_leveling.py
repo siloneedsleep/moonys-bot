@@ -94,7 +94,10 @@ class LevelingMathTests(unittest.TestCase):
 
     def test_new_prefix_names(self) -> None:
         commands = {command.name: command for command in Leveling.__cog_commands__}
-        self.assertEqual(set(commands), {"rank", "rankcard", "levels", "levelconfig", "leveladmin"})
+        self.assertEqual(
+            set(commands),
+            {"rank", "rankcard", "levels", "levelconfig", "leveladmin", "setexp"},
+        )
         self.assertIn("ranktop", commands["levels"].aliases)
 
     def test_cooldowns_without_io(self) -> None:

@@ -22,10 +22,11 @@ from bot.database.models import (
     RedeemCode,
     UserBotBan,
     UserEconomy,
+    UserLevelData,
     normalize_redeem_code,
 )
 from bot.economy.config import total_xp_for_level, xp_needed_for_level
-from bot.economy.engine import checked_amount, set_wallet_cash
+from bot.economy.engine import checked_amount, is_infinite_keyword, set_wallet_cash
 from bot.services.accounts import accounts, card
 from bot.services.ledger import MAX_ADMIN_AMOUNT
 from bot.ui.embed_builder_v2 import EmbedBuilderView
@@ -186,10 +187,55 @@ class Admin(MoonCog):
             raise RankDenied("Bot Admin")
         if user.bot:
             raise Problem.from_key("economy.err.human_member")
+        guild = guild_of(ctx)
+        caller_is_owner = await is_owner_equivalent(self.bot, guild, ctx.author)
+        target_is_owner = await is_owner_equivalent(self.bot, guild, user)
+
+        if field in ("xp", "level") and is_infinite_keyword(raw):
+            if op == "remove":
+                raise Problem("⛔ Không thể trừ `inf`. Hãy dùng `set <số>` để tắt EXP Vô Cực.")
+            if not caller_is_owner:
+                raise Problem("⛔ Chỉ **Owner BOT** và **Owner Server** mới được kích hoạt EXP Vô Cực (`∞`).")
+            if not target_is_owner:
+                raise Problem("⛔ Chế độ **EXP Vô Cực (`∞`)** chỉ dành riêng cho **Owner BOT** và **Owner Server**.")
+
+            async def set_inf_xp(tx: Transaction) -> str:
+                acc = await tx.get(UserEconomy, guild.id, user.id)
+                lvl_doc = await tx.get(UserLevelData, guild.id, user.id)
+                acc.infinite_exp = True
+                lvl_doc.infinite_exp = True
+                await tx.put(acc)
+                await tx.put(lvl_doc)
+                return f"{ctx.author.mention} · {user.mention} · {field} → ∞ (EXP Vô Cực)"
+
+            inf_res = await self.bot.db.mutate(guild.id, (user.id,), set_inf_xp)
+            await self.audit(ctx, inf_res)
+            await card(ctx, "owo.admin", inf_res)
+            return
+
+        if not caller_is_owner and field in ("xp", "level"):
+            if target_is_owner:
+                raise Problem("⛔ Bạn không thể chỉnh sửa EXP/Level của **Owner BOT / Owner Server**.")
+            lvl_check = await self.bot.db.get(UserLevelData, guild.id, user.id)
+            acc_check = await self.bot.db.get(UserEconomy, guild.id, user.id)
+            if lvl_check.infinite_exp or acc_check.infinite_exp:
+                raise Problem("⛔ Bạn không thể chỉnh sửa tài khoản đang ở chế độ **EXP Vô Cực (`∞`)**.")
+
         maximum = 10_000 if field == "level" else MAX_ADMIN_AMOUNT
         amount = checked_amount(raw, maximum, zero=field != "level")
 
+        async def sync_finite_level(tx: Transaction) -> None:
+            lvl_doc = await tx.get(UserLevelData, guild.id, user.id)
+            if lvl_doc.infinite_exp:
+                lvl_doc.infinite_exp = False
+                await tx.put(lvl_doc)
+
+        if field in ("xp", "level"):
+            await self.bot.db.mutate(guild.id, (user.id,), sync_finite_level)
+
         def change(account: UserEconomy) -> str:
+            if field in ("xp", "level"):
+                account.infinite_exp = False
             if field == "xp":
                 before = total_xp_for_level(account.level) + account.xp
                 target_total = {

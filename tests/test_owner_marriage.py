@@ -327,14 +327,20 @@ class OwnerMarriageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(synced.love_points, OWNER_MIN_LOVE_POINTS)
         self.assertEqual(synced.streak, OWNER_MIN_LOVE_STREAK)
 
-        # /love never drops streak below 365 and keeps love_points >= 999,999.
+        # /love sends lightweight sweet plain text, keeps streak >= 365, and increments love_points >= 1,000,000.
         love_ctx = self._make_ctx(partner)
         await mar.love.callback(mar, love_ctx)
-        love_view: HomeV2View = love_ctx.send.await_args.kwargs["view"]
-        self.assertEqual(love_view.children[0].accent_color, 0xF1C40F)
+        sent_text = (
+            love_ctx.send.await_args.args[0]
+            if love_ctx.send.await_args.args
+            else love_ctx.send.await_args.kwargs["content"]
+        )
+        self.assertIn(f"Người thân yêu {partner.mention} đã gửi 1 điểm yêu thương cho", sent_text)
+        self.assertNotIn("view", love_ctx.send.await_args.kwargs)
+        self.assertNotIn("embed", love_ctx.send.await_args.kwargs)
         after_love = await self.bot.db.find(CoupleData, self.guild.id, 888111)
         assert after_love is not None
-        self.assertGreater(after_love.love_points, OWNER_MIN_LOVE_POINTS)
+        self.assertEqual(after_love.love_points, OWNER_MIN_LOVE_POINTS + 1)
         self.assertGreaterEqual(after_love.streak, OWNER_MIN_LOVE_STREAK)
 
         # Both partners receive maxed +25% house bonus on /daily.

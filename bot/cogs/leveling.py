@@ -13,7 +13,8 @@ from discord.ext import commands, tasks
 
 from bot.config import ALLOWED_GUILD_ID, DEFAULT_LEVEL_UP_CHANNEL_ID
 from bot.database.adapter import get_user_tet_buff
-from bot.database.models import LevelingConfig, UserLevelData
+from bot.database.models import LevelingConfig, UserEconomy, UserLevelData
+from bot.economy.engine import is_infinite_keyword
 from bot.services.leveling import (
     calculate_level_progress,
     eligible_voice_members,
@@ -29,7 +30,14 @@ from bot.ui.v2_factory import (
     V2Palette,
     user_avatar_url,
 )
-from bot.utils.checks import MoonCog, guild_of, hybrid, is_guild_owner
+from bot.utils.checks import (
+    MoonCog,
+    guild_of,
+    hybrid,
+    is_bot_admin,
+    is_guild_owner,
+    is_owner_equivalent,
+)
 from bot.utils.discord_io import Problem
 from bot.utils.i18n import guild_lang, t
 from bot.utils.rank_card import render_rank_card
@@ -194,7 +202,8 @@ class Leveling(MoonCog):
     async def sync_current_rewards(self, member: discord.Member, config: LevelingConfig) -> None:
         async with self._award_locks.for_key((member.guild.id, member.id)):
             user = await self.bot.db.get(UserLevelData, member.guild.id, member.id)
-            await self.grant_rewards(member, config, level_for_xp(user.xp))
+            effective_level = 10_000 if user.infinite_exp else level_for_xp(user.xp)
+            await self.grant_rewards(member, config, effective_level)
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
@@ -254,8 +263,12 @@ class Leveling(MoonCog):
             return
         user = await self.bot.db.get(UserLevelData, guild.id, member.id)
         rows = await self.bot.db.ranked(UserLevelData, guild.id, None)
-        rows.sort(key=lambda row: row.get("xp", 0), reverse=True)
+        rows.sort(
+            key=lambda row: (bool(row.get("infinite_exp")), row.get("xp", 0)),
+            reverse=True,
+        )
         rank = next((i for i, row in enumerate(rows, 1) if row.get("id") == member.id), len(rows) + 1)
+        is_inf_exp = bool(user.infinite_exp)
         user.level, current, needed = calculate_level_progress(user.xp)
         lang = await guild_lang(self.bot, guild.id)
         get_tet = getattr(self.bot.db, "get_tet_config", None)
@@ -279,9 +292,15 @@ class Leveling(MoonCog):
             else None
         )
         has_vip_frost = bool(getattr(u_winter, "vip_frost_frame", False))
+        level_display: int | str = "∞" if is_inf_exp else user.level
+        xp_line = (
+            f"{rank_progress_bar(1, 1)} ∞ / ∞ EXP"
+            if is_inf_exp
+            else f"{rank_progress_bar(current, needed)} {current:,}/{needed:,} XP"
+        )
         view = ComponentV2Factory.build_card(title=t(lang, "rank.title"), sections=[
-            f"**{discord.utils.escape_mentions(member.display_name)}** · #{rank} · {t(lang, 'rank.card_level', level=user.level)}",
-            f"{rank_progress_bar(current, needed)} {current:,}/{needed:,} XP\n" + t(lang, "rank.card_activity", messages=f"{user.total_messages:,}", hours=f"{user.voice_minutes / 60:.1f}")],
+            f"**{discord.utils.escape_mentions(member.display_name)}** · #{rank} · {t(lang, 'rank.card_level', level=level_display)}",
+            f"{xp_line}\n" + t(lang, "rank.card_activity", messages=f"{user.total_messages:,}", hours=f"{user.voice_minutes / 60:.1f}")],
             thumbnail_url=user_avatar_url(member),
             accent_color=card_accent)
         try:
@@ -295,7 +314,8 @@ class Leveling(MoonCog):
                                           booster=getattr(member, "premium_since", None) is not None,
                                           winter_theme=use_winter,
                                           vip_frost_frame=has_vip_frost,
-                                          seasonal_theme=seasonal_theme)
+                                          seasonal_theme=seasonal_theme,
+                                          infinite_exp=is_inf_exp)
             files = [discord.File(io.BytesIO(png), filename="rank.png")]
             container = view.children[0]
             if isinstance(container, discord.ui.Container):
@@ -324,31 +344,139 @@ class Leveling(MoonCog):
         """Xem bảng xếp hạng cấp độ của server."""
         guild = guild_of(ctx)
         rows = await self.bot.db.ranked(UserLevelData, guild.id, None)
-        rows.sort(key=lambda row: row.get("xp", 0), reverse=True)
+        rows.sort(
+            key=lambda row: (bool(row.get("infinite_exp")), row.get("xp", 0)),
+            reverse=True,
+        )
         await ComponentV2Factory.send_v2(ctx, LeaderboardView(ctx.author.id, guild, rows, page))
+
+    async def _mutate_member_exp(
+        self,
+        ctx: commands.Context,
+        action: Literal["add", "set", "reset"],
+        member: discord.Member,
+        raw_amount: int | str | None,
+    ) -> None:
+        guild = guild_of(ctx)
+        caller_is_owner = await is_owner_equivalent(self.bot, guild, ctx.author.id)
+        target_is_owner = await is_owner_equivalent(self.bot, guild, member.id)
+        amount_str = "" if raw_amount is None else str(raw_amount).strip()
+        is_inf = action != "reset" and bool(amount_str) and is_infinite_keyword(amount_str)
+
+        if is_inf:
+            if not caller_is_owner:
+                raise Problem(
+                    "❌ Chỉ **Owner BOT** và **Owner Server** mới được cấp hoặc bật chế độ **EXP Vô Cực (`∞`)**!"
+                )
+            if not target_is_owner:
+                raise Problem(
+                    "❌ Chế độ **EXP Vô Cực (`∞`)** chỉ dành riêng cho 2 Owner (**Owner BOT** & **Owner Server**)!"
+                )
+            parsed_amount = 0
+        elif action == "reset":
+            parsed_amount = 0
+        else:
+            cleaned = amount_str.replace(",", "").replace("_", "").replace(".", "")
+            if not cleaned or not cleaned.isdigit():
+                await ComponentV2Factory.send_v2(
+                    ctx,
+                    ComponentV2Factory.build_card(
+                        title="XP không hợp lệ",
+                        sections=["Nhập số XP từ 0 đến 1.000.000.000.000 (hoặc `inf` cho Owner)."],
+                    ),
+                    private=True,
+                )
+                return
+            parsed_amount = int(cleaned)
+            if not 0 <= parsed_amount <= 1_000_000_000_000:
+                await ComponentV2Factory.send_v2(
+                    ctx,
+                    ComponentV2Factory.build_card(
+                        title="XP không hợp lệ",
+                        sections=["Nhập số XP từ 0 đến 1.000.000.000.000."],
+                    ),
+                    private=True,
+                )
+                return
+
+        if not caller_is_owner and target_is_owner:
+            raise Problem("❌ Quản trị viên không được phép chỉnh sửa EXP của Owner!")
+
+        async with self._award_locks.for_key((guild.id, member.id)):
+            async def change(tx: Any) -> tuple[str, str, str, int]:
+                user = await tx.get(UserLevelData, guild.id, member.id)
+                econ = await tx.get(UserEconomy, guild.id, member.id)
+                if not caller_is_owner and (user.infinite_exp or econ.infinite_exp):
+                    raise Problem(
+                        "❌ Quản trị viên không được phép chỉnh sửa tài khoản đang ở chế độ EXP Vô Cực (`∞`)!"
+                    )
+                before_label = "∞" if user.infinite_exp else str(level_for_xp(user.xp))
+                if is_inf:
+                    user.infinite_exp = True
+                    econ.infinite_exp = True
+                    after_label = "∞"
+                    xp_label = "∞ EXP"
+                    effective_level = 10_000
+                else:
+                    user.infinite_exp = False
+                    econ.infinite_exp = False
+                    if action == "reset":
+                        next_xp = 0
+                    elif action == "add":
+                        next_xp = min(1_000_000_000_000, user.xp + parsed_amount)
+                    else:
+                        next_xp = parsed_amount
+                    user.xp = next_xp
+                    user.level = level_for_xp(next_xp)
+                    econ.xp = next_xp
+                    econ.level = user.level
+                    after_label = str(user.level)
+                    xp_label = f"{next_xp:,} XP"
+                    effective_level = user.level
+                await tx.put(user)
+                await tx.put(econ)
+                return before_label, after_label, xp_label, effective_level
+
+            before_lvl, after_lvl, xp_text, reward_lvl = await self.bot.db.mutate(
+                guild.id, (member.id,), change
+            )
+            config = await self.bot.db.get(LevelingConfig, guild.id)
+            await self.grant_rewards(member, config, reward_lvl)
+
+        await ComponentV2Factory.send_v2(
+            ctx,
+            ComponentV2Factory.build_card(
+                title="✅ Đã cập nhật XP",
+                sections=[
+                    f"{discord.utils.escape_mentions(member.display_name)} · Level {before_lvl} → {after_lvl} · **{xp_text}**"
+                ],
+                accent_color=V2Palette.GOLD if is_inf else V2Palette.SUCCESS,
+            ),
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
 
     @hybrid("UTILITY")
     @is_guild_owner()
-    async def leveladmin(self, ctx: commands.Context, action: Literal["add", "set", "reset"], member: discord.Member, amount: int | None = None) -> None:
-        """Thêm, đặt hoặc đặt lại XP thành viên."""
-        if action != "reset" and (amount is None or not 0 <= amount <= 1_000_000_000_000):
-            await ComponentV2Factory.send_v2(ctx, ComponentV2Factory.build_card(title="XP không hợp lệ", sections=["Nhập số XP từ 0 đến 1.000.000.000.000."]), private=True)
-            return
-        guild = guild_of(ctx)
-        async with self._award_locks.for_key((guild.id, member.id)):
-            async def change(tx: Any) -> tuple[int, int, int]:
-                user = await tx.get(UserLevelData, guild.id, member.id)
-                before = level_for_xp(user.xp)
-                user.xp = 0 if action == "reset" else (user.xp + (amount or 0) if action == "add" else (amount or 0))
-                user.level = level_for_xp(user.xp)
-                await tx.put(user)
-                return before, user.level, user.xp
-            before, after, xp = await self.bot.db.mutate(guild.id, (member.id,), change)
-            config = await self.bot.db.get(LevelingConfig, guild.id)
-            await self.grant_rewards(member, config, after)
-        await ComponentV2Factory.send_v2(ctx, ComponentV2Factory.build_card(title="✅ Đã cập nhật XP", sections=[
-            f"{discord.utils.escape_mentions(member.display_name)} · Level {before} → {after} · **{xp:,} XP**"]),
-            allowed_mentions=discord.AllowedMentions.none())
+    async def leveladmin(
+        self,
+        ctx: commands.Context,
+        action: Literal["add", "set", "reset"],
+        member: discord.Member,
+        amount: str | None = None,
+    ) -> None:
+        """Thêm, đặt hoặc đặt lại XP thành viên (hỗ trợ inf cho Owner)."""
+        await self._mutate_member_exp(ctx, action, member, amount)
+
+    @hybrid("UTILITY", name="setexp", aliases=["setxp"])
+    @is_bot_admin()
+    async def setexp(
+        self,
+        ctx: commands.Context,
+        member: discord.Member,
+        amount: str,
+    ) -> None:
+        """Đặt EXP cho thành viên (hỗ trợ inf / ∞ dành riêng cho 2 Owner)."""
+        await self._mutate_member_exp(ctx, "set", member, amount)
 
     @hybrid("UTILITY")
     @is_guild_owner()

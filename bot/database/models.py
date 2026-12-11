@@ -10,6 +10,7 @@ from bot.config import DEFAULT_LEVEL_UP_CHANNEL_ID
 from bot.utils.i18n import DEFAULT_LANGUAGE, normalize_lang
 
 REDEEM_CODE_RE = re.compile(r"^[A-Z0-9_-]{3,32}$")
+INFINITE_RANK_SCORE = 1 << 60
 
 
 def normalize_redeem_code(raw: str) -> str:
@@ -344,6 +345,7 @@ class UserLevelData(Record):
     bucket: ClassVar[str] = "user_level_data"
     xp: int = 0
     level: int = 0
+    infinite_exp: bool = False
     total_messages: int = 0
     voice_minutes: int = 0
     card_accent_hex: str = "#C8B6FF"
@@ -351,9 +353,12 @@ class UserLevelData(Record):
     last_message_at: float = 0
     last_voice_bucket: int = -1
 
+    def __post_init__(self) -> None:
+        self.infinite_exp = bool(self.infinite_exp)
+
     @property
     def rank(self) -> int:
-        return max(0, self.xp)
+        return INFINITE_RANK_SCORE if self.infinite_exp else max(0, self.xp)
 
 
 @dataclass(slots=True)
@@ -814,15 +819,13 @@ class BotSettings(Record):
         self.bot_admin_ids = list(dict.fromkeys(int(x) for x in (self.bot_admin_ids or [])))
 
 
-INFINITE_RANK_SCORE = 1 << 60
-
-
 @dataclass(slots=True)
 class UserEconomy(Record):
     bucket: ClassVar[str] = "wallet"
     balance: int = 0
     wallet: int = 0
     infinite_balance: bool = False
+    infinite_exp: bool = False
     bank: int = 0
     essence: int = 0
     lootboxes: int = 0
@@ -869,6 +872,7 @@ class UserEconomy(Record):
 
     def __post_init__(self) -> None:
         self.infinite_balance = bool(self.infinite_balance)
+        self.infinite_exp = bool(self.infinite_exp)
         for signed_field in ("balance", "wallet"):
             sv = getattr(self, signed_field)
             try:
@@ -996,10 +1000,12 @@ class CoupleData(Record):
     married_at: int = 0
     love_points: int = 0
     last_love: int = -1
+    last_love_at: float = 0.0
     streak: int = 0
     bank: int = 0
     tier: int = 0
     ring: str = "ring"
+    ring_customized: bool = False
 
     def __post_init__(self) -> None:
         raw_ring = str(self.ring or "ring").strip()
@@ -1007,6 +1013,11 @@ class CoupleData(Record):
             self.ring = "owner_bot"
         else:
             self.ring = raw_ring or "ring"
+        self.ring_customized = bool(self.ring_customized)
+        try:
+            self.last_love_at = max(0.0, float(self.last_love_at or 0.0))
+        except (TypeError, ValueError):
+            self.last_love_at = 0.0
 
     @property
     def house_tier(self) -> int:

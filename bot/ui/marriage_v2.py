@@ -15,6 +15,7 @@ from bot.services.ledger import (
     OWNER_MIN_LOVE_STREAK,
     OWNER_RING_ID,
     OWNER_RING_NAME,
+    RING_TIERS,
     house_tier_name,
     ring_display_name,
 )
@@ -107,7 +108,7 @@ async def load_couple_for_user(
     if not couple or user_id not in couple.partners:
         raise Problem.from_key("marriage.err.not_active")
     if await is_owner_couple_record(bot, couple) and (
-        couple.ring != OWNER_RING_ID
+        (not couple.ring_customized and couple.ring != OWNER_RING_ID)
         or couple.tier < MAX_HOUSE_TIER
         or couple.love_points < OWNER_MIN_LOVE_POINTS
         or couple.streak < OWNER_MIN_LOVE_STREAK
@@ -338,6 +339,172 @@ class ProposalV2View(BaseV2LayoutView):
             )
 
 
+class HomeRingSwapButton(discord.ui.Button["HomeV2View"]):
+    def __init__(self, label: str) -> None:
+        super().__init__(
+            label=label[:80],
+            emoji="💍",
+            style=discord.ButtonStyle.secondary,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        assert self.view is not None
+        await self.view.open_ring_picker(interaction)
+
+
+RING_EMOJI_MAP: dict[str, str] = {
+    "ring": "💍",
+    "silver_ring": "🥈",
+    "gold_ring": "🥇",
+    "diamond_ring": "💎",
+    OWNER_RING_ID: "👑",
+}
+
+
+class RingSwapSelect(discord.ui.Select["RingSwapPickerView"]):
+    def __init__(
+        self,
+        options: list[discord.SelectOption],
+        *,
+        placeholder: str,
+    ) -> None:
+        super().__init__(
+            placeholder=placeholder[:150],
+            min_values=1,
+            max_values=1,
+            options=options[:25],
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        assert self.view is not None
+        await self.view.apply_selection(interaction, self.values[0])
+
+
+class RingSwapPickerView(BaseV2LayoutView):
+    def __init__(
+        self,
+        home_view: HomeV2View,
+        caller_id: int,
+        options: list[discord.SelectOption],
+        *,
+        home_message: discord.Message | None,
+        current_ring_name: str,
+        lang: str = DEFAULT_LANGUAGE,
+        timeout: float = 120.0,
+    ) -> None:
+        super().__init__(author_id=caller_id, lang=lang, timeout=timeout)
+        self.home_view = home_view
+        self.home_message = home_message
+        self.options = options
+        self.current_ring_name = current_ring_name
+        self._build_picker()
+
+    def _build_picker(self) -> None:
+        self.clear_items()
+        select = RingSwapSelect(
+            self.options,
+            placeholder=t(self.lang, "marriage.v2.ring_picker_placeholder"),
+        )
+        self.add_item(
+            ComponentV2Factory.build_container(
+                title=t(self.lang, "marriage.v2.ring_picker_title"),
+                sections=[
+                    t(
+                        self.lang,
+                        "marriage.v2.ring_picker_body",
+                        current=self.current_ring_name,
+                    )
+                ],
+                action_rows=[discord.ui.ActionRow(select)],
+                accent_color=(
+                    ComponentV2Factory.GOLD
+                    if self.home_view.is_owner_couple
+                    else V2Palette.LOVE
+                ),
+                footer_text=t(self.lang, "marriage.v2.footer"),
+                brand=self.home_view.guild.name,
+            )
+        )
+
+    async def apply_selection(
+        self, interaction: discord.Interaction, selected_ring_id: str
+    ) -> None:
+        if self.done:
+            raise Problem.from_key("buttons.choice_recorded")
+        bot = self.home_view.bot
+        guild = self.home_view.guild
+        reason = await restriction(
+            bot, interaction.user, interaction.channel, "MARRIAGE"
+        )
+        if reason:
+            raise Problem(reason)
+        await acknowledge(interaction)
+        async with bot.locks.for_key(
+            ("couple", guild.id, self.home_view.couple.id)
+        ):
+            is_owner = await is_owner_couple_ids(
+                bot, self.home_view.couple.partners
+            )
+            updated = await bot.ledger.swap_couple_ring(
+                guild.id,
+                interaction.user.id,
+                selected_ring_id,
+                owner_privilege=is_owner,
+            )
+            current_lang = await guild_lang(bot, guild.id)
+            new_ring_label = ring_display_name(updated.ring, current_lang)
+            confirm_text = t(
+                current_lang,
+                "marriage.v2.ring_swap_success",
+                ring=new_ring_label,
+            )
+
+            self.home_view.lang = current_lang
+            self.home_view.couple = updated
+            self.home_view.is_owner_couple = (
+                is_owner or updated.ring == OWNER_RING_ID
+            )
+            self.home_view.notice = confirm_text
+            cert_file = (
+                await build_marriage_certificate_file(
+                    guild,
+                    updated,
+                    is_owner_couple=self.home_view.is_owner_couple,
+                    lang=current_lang,
+                )
+                if self.home_view.has_certificate
+                else None
+            )
+            if self.home_view.has_certificate:
+                self.home_view.has_certificate = cert_file is not None
+            self.home_view._build()
+            target_msg = self.home_message or self.home_view.message
+            if target_msg is not None:
+                try:
+                    if cert_file is not None:
+                        await target_msg.edit(
+                            view=self.home_view, attachments=[cert_file]
+                        )
+                    else:
+                        await target_msg.edit(view=self.home_view)
+                except discord.HTTPException:
+                    log.debug("Could not refresh parent /home message after ring swap")
+
+            self.done = True
+            self.stop()
+            self.clear_items()
+            self.add_item(
+                ComponentV2Factory.build_container(
+                    title=t(current_lang, "marriage.v2.ring_picker_title"),
+                    sections=[confirm_text],
+                    accent_color=V2Palette.SUCCESS,
+                    footer_text=t(current_lang, "marriage.v2.footer"),
+                    brand=guild.name,
+                )
+            )
+            await ComponentV2Factory.edit_v2(interaction, self)
+
+
 class HomeActionButton(discord.ui.Button["HomeV2View"]):
     def __init__(
         self,
@@ -476,6 +643,7 @@ class HomeV2View(BaseV2LayoutView):
                 style=discord.ButtonStyle.success,
                 disabled=self.couple.tier >= MAX_HOUSE_TIER,
             ),
+            HomeRingSwapButton(t(self.lang, "marriage.v2.btn_swap_ring")),
         )
         base_subtitle = t(
             self.lang,
@@ -529,6 +697,85 @@ class HomeV2View(BaseV2LayoutView):
             self.notice = result
             self._build()
             await ComponentV2Factory.edit_v2(interaction, self)
+
+    async def open_ring_picker(self, interaction: discord.Interaction) -> None:
+        if interaction.message is not None:
+            self.message = interaction.message
+        reason = await restriction(
+            self.bot, interaction.user, interaction.channel, "MARRIAGE"
+        )
+        if reason:
+            raise Problem(reason)
+        current_lang = await guild_lang(self.bot, self.guild.id)
+        couple = await load_couple_for_user(
+            self.bot, self.guild.id, interaction.user.id
+        )
+        self.couple = couple
+        is_owner = await is_owner_couple_ids(self.bot, couple.partners)
+        self.is_owner_couple = is_owner or couple.ring == OWNER_RING_ID
+        wallet = await self.bot.db.get(
+            UserEconomy, self.guild.id, interaction.user.id
+        )
+        current_ring_label = ring_display_name(couple.ring, current_lang)
+
+        options: list[discord.SelectOption] = []
+        if is_owner and couple.ring != OWNER_RING_ID:
+            options.append(
+                discord.SelectOption(
+                    label="Nhẫn Owner BOT",
+                    value=OWNER_RING_ID,
+                    emoji="👑",
+                    description=t(
+                        current_lang, "marriage.v2.ring_option_owner_desc"
+                    )[:100],
+                )
+            )
+        for r_key, r_love in RING_TIERS:
+            qty = int(wallet.inventory.get(r_key, 0) or 0)
+            if qty > 0 and r_key != couple.ring:
+                r_label = ring_display_name(r_key, current_lang)
+                options.append(
+                    discord.SelectOption(
+                        label=r_label[:100],
+                        value=r_key,
+                        emoji=RING_EMOJI_MAP.get(r_key, "💍"),
+                        description=t(
+                            current_lang,
+                            "marriage.v2.ring_option_desc",
+                            qty=qty,
+                            bonus=r_love,
+                        )[:100],
+                    )
+                )
+
+        if not options:
+            empty_card = ComponentV2Factory.build_card(
+                title=t(current_lang, "marriage.v2.ring_none_title"),
+                sections=[
+                    t(
+                        current_lang,
+                        "marriage.v2.ring_none_body",
+                        current=current_ring_label,
+                    )
+                ],
+                accent_color=V2Palette.BRAND,
+                footer_text=t(current_lang, "marriage.v2.footer"),
+                brand=self.guild.name,
+            )
+            await ComponentV2Factory.send_v2(
+                interaction, empty_card, private=True
+            )
+            return
+
+        picker = RingSwapPickerView(
+            self,
+            interaction.user.id,
+            options,
+            home_message=interaction.message or self.message,
+            current_ring_name=current_ring_label,
+            lang=current_lang,
+        )
+        await ComponentV2Factory.send_v2(interaction, picker, private=True)
 
 
 class DivorceButton(discord.ui.Button["DivorceV2View"]):

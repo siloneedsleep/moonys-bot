@@ -152,9 +152,12 @@ class Progression(MoonCog):
                         row.get("bank") or 0
                     )
             elif key == "level":
-                val = total_xp_for_level(int(row.get("level") or 1)) + int(
-                    row.get("xp") or 0
-                )
+                if bool(row.get("infinite_exp")):
+                    val = INFINITE_RANK_SCORE
+                else:
+                    val = total_xp_for_level(int(row.get("level") or 1)) + int(
+                        row.get("xp") or 0
+                    )
             elif key == "streak":
                 val = int(row.get("daily_streak") or row.get("streak") or 0)
             elif key == "cookie":
@@ -185,7 +188,14 @@ class Progression(MoonCog):
                 lines.append(f"**{i}.** {who} · {value:,}{ring_suffix}")
         else:
             lines = [
-                f"**{i}.** <@{uid}> · {format_mooncoin_balance(0, True) if (key == 'mooncoin' and value >= INFINITE_RANK_SCORE) else f'{value:,}'}"
+                f"**{i}.** <@{uid}> · "
+                + (
+                    format_mooncoin_balance(0, True)
+                    if (key == "mooncoin" and value >= INFINITE_RANK_SCORE)
+                    else "Lv. ∞ • ∞ EXP"
+                    if (key == "level" and value >= INFINITE_RANK_SCORE)
+                    else f"{value:,}"
+                )
                 for i, (uid, value) in enumerate(rows[:10], 1)
             ]
         return ComponentV2Factory.build_card(

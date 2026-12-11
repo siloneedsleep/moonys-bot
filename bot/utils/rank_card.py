@@ -169,6 +169,7 @@ def render_rank_card(
     winter_theme: bool = False,
     vip_frost_frame: bool = False,
     seasonal_theme: SeasonalTheme = "none",
+    infinite_exp: bool = False,
 ) -> bytes:
     """Render the rank image synchronously; callers must use asyncio.to_thread."""
     from PIL import Image, ImageDraw, ImageFont, ImageOps
@@ -291,9 +292,10 @@ def render_rank_card(
         if theme == "tet"
         else ((165, 216, 255) if theme == "winter" else rgb)
     )
+    level_label = "∞" if infinite_exp else level
     draw.text(
         (235, 100),
-        f"#{rank}     {t(lang, 'rank.card_level', level=level)}",
+        f"#{rank}     {t(lang, 'rank.card_level', level=level_label)}",
         font=font,
         fill=level_fill,
     )
@@ -319,9 +321,10 @@ def render_rank_card(
         if theme == "tet"
         else ("#29384d" if theme == "winter" else "#414452")
     )
+    xp_display = "∞ / ∞ EXP" if infinite_exp else f"{current:,} / {needed:,} XP"
     draw.text(
         (235, 143),
-        f"{current:,} / {needed:,} XP",
+        xp_display,
         font=small,
         fill=xp_text_fill,
     )
@@ -330,7 +333,8 @@ def render_rank_card(
         radius=10,
         fill=track_fill,
     )
-    width = int(655 * min(1.0, max(0.0, current / max(1, needed))))
+    ratio = 1.0 if infinite_exp else min(1.0, max(0.0, current / max(1, needed)))
+    width = int(655 * ratio)
     if width:
         gradient = Image.new("RGB", (width, 21))
         gradient_draw = ImageDraw.Draw(gradient)

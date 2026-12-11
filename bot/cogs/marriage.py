@@ -76,7 +76,7 @@ class Marriage(MoonCog):
                 async def _grant_free_ring(tx: Any) -> UserEconomy:
                     w = await tx.get(UserEconomy, guild.id, ctx.author.id)
                     if not has_any_wedding_ring(w):
-                        w.items["ring"] = int(w.items.get("ring", 0)) + 1
+                        w.inventory["ring"] = int(w.inventory.get("ring", 0)) + 1
                         await tx.put(w)
                     return w
 
@@ -102,10 +102,69 @@ class Marriage(MoonCog):
             action="Gửi lời cầu hôn",
         )
 
+    async def _resolve_partner_plain_name(
+        self, guild: discord.Guild, partner_id: int
+    ) -> str:
+        member = guild.get_member(partner_id)
+        if member is not None:
+            raw_name = member.display_name or member.name
+        else:
+            user = self.bot.get_user(partner_id)
+            if user is None:
+                try:
+                    user = await self.bot.fetch_user(partner_id)
+                except discord.HTTPException:
+                    user = None
+            raw_name = (
+                (user.global_name or user.name)
+                if user is not None
+                else f"Người thương #{partner_id}"
+            )
+        return discord.utils.escape_mentions(raw_name)
+
     @hybrid("MARRIAGE", aliases=["lv", "yeu"])
     async def love(self, ctx: commands.Context) -> None:
-        """Tương tác tình cảm cặp đôi mỗi ngày UTC."""
-        await self.house(ctx, "love")
+        """Gửi 1 điểm yêu thương ngọt ngào cho người bạn đời."""
+        guild = guild_of(ctx)
+        wallet = await self.bot.db.get(UserEconomy, guild.id, ctx.author.id)
+        existing = (
+            await self.bot.db.find(CoupleData, guild.id, wallet.couple)
+            if wallet.couple
+            else None
+        )
+        owner_privilege = (
+            await is_owner_couple_record(self.bot, existing)
+            if existing is not None
+            else False
+        )
+        status, _couple, payload_int, sweet_line = await self.bot.ledger.send_love_point(
+            guild.id,
+            ctx.author.id,
+            owner_privilege=owner_privilege,
+        )
+        if status == "single":
+            await ctx.send(
+                "💞 Bạn hiện đang độc thân! Hãy dùng lệnh `/marry @người_ấy` để kết hôn trước khi gửi điểm yêu thương nhé.",
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return
+        if status == "cooldown":
+            await ctx.send(
+                f"⏳ Bạn vừa gửi điểm yêu thương gần đây rồi! Hãy chờ <t:{payload_int}:R> để tiếp tục gửi lời yêu thương nhé 💕",
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return
+
+        partner_name = await self._resolve_partner_plain_name(guild, payload_int)
+        await ctx.send(
+            f"Người thân yêu {ctx.author.mention} đã gửi 1 điểm yêu thương cho {partner_name}. {sweet_line}",
+            allowed_mentions=discord.AllowedMentions(
+                users=[ctx.author],
+                roles=False,
+                everyone=False,
+                replied_user=False,
+            ),
+        )
 
     @hybrid("MARRIAGE", name="couple-bank", aliases=["cb", "nganhang"])
     @app_commands.choices(

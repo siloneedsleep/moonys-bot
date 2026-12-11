@@ -78,6 +78,38 @@ RING_PRESTIGE_RANK: dict[str, int] = {
     "diamond_ring": 4,
     OWNER_RING_ID: 99,
 }
+SHOP_RING_BONUS_MAP: dict[str, int] = dict(RING_TIERS)
+LOVE_COMMAND_COOLDOWN_SECONDS = 1800
+SWEET_LOVE_LINES: tuple[str, ...] = (
+    "1 nụ hôn thật nồng thắm 💕",
+    "1 cái ôm thật chặt từ phía sau 🫂",
+    "1 cái xoa đầu đầy dịu dàng 🫶",
+    "1 cái nắm tay thật chặt không muốn rời 🤝💖",
+    "1 ánh nhìn chứa chan tình cảm ✨",
+    "1 ly trà sữa full topping để dỗ dành 🧋💗",
+    "1 lời chúc một ngày thật bình yên và vui vẻ 🌸",
+    "1 chiếc hôn nhẹ lên trán siêu ngọt ngào 😘",
+    "1 cái bẹo má đáng yêu hết nấc 🎀",
+    "1 bó hoa tươi thắm gửi tặng người thương 💐",
+    "1 cái tựa vai êm ái sau ngày dài mệt mỏi 🌙",
+    "1 chiếc chăn ấm cho những đêm trở gió ❄️💞",
+    "1 nụ cười tỏa nắng chỉ dành riêng cho cậu ☀️",
+    "1 lời nhắn nhủ nhớ ăn uống đầy đủ nhé 🍜💕",
+    "1 cái nháy mắt đầy ẩn ý 😉💘",
+    "1 chiếc tim bay thẳng tới góc trái màn hình 💓",
+    "1 bài hát ngọt lịm gửi qua làn gió đêm 🎵",
+    "1 cuộc hẹn đi dạo dưới ánh trăng 🌌💞",
+    "1 miếng bánh ngọt chia đôi cho cả hai 🍰",
+    "1 lời hứa sẽ luôn ở bên lắng nghe cậu 🤍",
+    "1 chiếc ôm sạc đầy 100% pin năng lượng ⚡💖",
+    "1 cái cụng đầu siêu dễ thương 🐱💕",
+    "1 lời khen hôm nay cậu đáng yêu quá trời luôn 🌟",
+    "1 hộp kẹo ngọt tan chảy như tình cảm này 🍬",
+    "1 mảnh ghép hoàn hảo cho ngày hôm nay 🧩❤️",
+    "1 chiếc gối êm cùng lời chúc ngủ thật ngon 🌙💗",
+    "1 cái ngoắc tay hứa bên nhau thật lâu nhé 🤙💞",
+    "1 làn gió mát mang theo ngàn nỗi nhớ nhung 🍃💖",
+)
 
 MAX_AMOUNT = 1_000_000_000
 MAX_ADMIN_AMOUNT = 100_000_000_000
@@ -115,7 +147,7 @@ def house_tier_name(tier: int, lang: str = DEFAULT_LANGUAGE) -> str:
 
 def apply_owner_couple_defaults(couple: CoupleData) -> bool:
     changed = False
-    if couple.ring != OWNER_RING_ID:
+    if not couple.ring_customized and couple.ring != OWNER_RING_ID:
         couple.ring = OWNER_RING_ID
         changed = True
     if couple.tier < MAX_HOUSE_TIER:
@@ -710,6 +742,134 @@ class Ledger:
 
         account = await self.repo.get(UserEconomy, guild, user)
         household = await self.repo.find(CoupleData, guild, account.couple)
+        partners = tuple(household.partners) if household else (user,)
+        return await self.repo.mutate(guild, (user, *partners), update)
+
+    async def send_love_point(
+        self,
+        guild: int,
+        user: int,
+        *,
+        owner_privilege: bool = False,
+    ) -> tuple[Literal["single", "cooldown", "ok"], CoupleData | None, int, str]:
+        now = float(self.clock())
+        now_int = int(now)
+
+        async def update(
+            tx: Transaction,
+        ) -> tuple[Literal["single", "cooldown", "ok"], CoupleData | None, int, str]:
+            wallet = await tx.get(UserEconomy, guild, user)
+            couple = (
+                await tx.find(CoupleData, guild, wallet.couple)
+                if wallet.couple
+                else None
+            )
+            if not couple or user not in couple.partners:
+                return "single", None, 0, ""
+
+            last_cmd = int(wallet.timers.get("love_cmd", 0) or 0)
+            ready_ts = last_cmd + LOVE_COMMAND_COOLDOWN_SECONDS
+            if last_cmd > 0 and now_int < ready_ts:
+                return "cooldown", couple, ready_ts, ""
+
+            is_owner = owner_privilege or couple.ring == OWNER_RING_ID
+            vn_day = (now_int + 7 * 3600) // 86400
+            prev_vn_day = (
+                (int(couple.last_love_at) + 7 * 3600) // 86400
+                if couple.last_love_at > 0
+                else -1
+            )
+
+            if prev_vn_day < 0:
+                if couple.streak <= 0:
+                    couple.streak = OWNER_MIN_LOVE_STREAK if is_owner else 1
+            elif vn_day > prev_vn_day:
+                if vn_day == prev_vn_day + 1:
+                    couple.streak += 1
+                else:
+                    couple.streak = OWNER_MIN_LOVE_STREAK if is_owner else 1
+
+            if is_owner:
+                couple.streak = max(OWNER_MIN_LOVE_STREAK, couple.streak)
+                couple.love_points = max(OWNER_MIN_LOVE_POINTS, couple.love_points) + 1
+                apply_owner_couple_defaults(couple)
+            else:
+                couple.love_points += 1
+
+            couple.last_love_at = now
+            wallet.timers["love_cmd"] = now_int
+            await tx.put(wallet)
+            await tx.put(couple)
+
+            partner_id = next(
+                (pid for pid in couple.partners if pid != user),
+                couple.partners[0],
+            )
+            sweet_line = self.random.choice(SWEET_LOVE_LINES)
+            return "ok", couple, partner_id, sweet_line
+
+        account = await self.repo.get(UserEconomy, guild, user)
+        household = (
+            await self.repo.find(CoupleData, guild, account.couple)
+            if account.couple
+            else None
+        )
+        partners = tuple(household.partners) if household else (user,)
+        return await self.repo.mutate(guild, (user, *partners), update)
+
+    async def swap_couple_ring(
+        self,
+        guild: int,
+        user: int,
+        new_ring_id: str,
+        *,
+        owner_privilege: bool = False,
+    ) -> CoupleData:
+        norm_new = str(new_ring_id or "").strip()
+
+        async def update(tx: Transaction) -> CoupleData:
+            wallet = await tx.get(UserEconomy, guild, user)
+            couple = (
+                await tx.find(CoupleData, guild, wallet.couple)
+                if wallet.couple
+                else None
+            )
+            if not couple or user not in couple.partners:
+                raise Problem.from_key("marriage.err.not_active")
+            is_owner = owner_privilege or couple.ring == OWNER_RING_ID
+            old_ring = str(couple.ring or "").strip()
+            if norm_new == old_ring:
+                raise Problem.from_key("marriage.err.ring_already_equipped")
+
+            if norm_new == OWNER_RING_ID:
+                if not is_owner:
+                    raise Problem.from_key("marriage.err.ring_not_owned")
+            elif norm_new in SHOP_RING_BONUS_MAP:
+                if wallet.inventory.get(norm_new, 0) < 1:
+                    raise Problem.from_key("marriage.err.ring_not_owned")
+                wallet.inventory[norm_new] -= 1
+                if wallet.inventory[norm_new] <= 0:
+                    wallet.inventory.pop(norm_new, None)
+            else:
+                raise Problem.from_key("marriage.err.ring_not_owned")
+
+            if old_ring in SHOP_RING_BONUS_MAP:
+                wallet.inventory[old_ring] = wallet.inventory.get(old_ring, 0) + 1
+
+            couple.ring = norm_new
+            couple.ring_customized = True
+            if is_owner:
+                apply_owner_couple_defaults(couple)
+            await tx.put(wallet)
+            await tx.put(couple)
+            return couple
+
+        account = await self.repo.get(UserEconomy, guild, user)
+        household = (
+            await self.repo.find(CoupleData, guild, account.couple)
+            if account.couple
+            else None
+        )
         partners = tuple(household.partners) if household else (user,)
         return await self.repo.mutate(guild, (user, *partners), update)
 

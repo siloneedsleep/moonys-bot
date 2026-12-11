@@ -156,8 +156,15 @@ class FunSocial(MoonCog):
                 return
         level_data = await self.bot.db.get(UserLevelData, guild.id, target.id)
         zoo_data = await self.bot.db.get(UserZooData, guild.id, target.id)
+        is_inf_xp = bool(level_data.infinite_exp or wallet.infinite_exp)
         rows = await self.bot.db.ranked(UserLevelData, guild.id, None)
-        rows.sort(key=lambda row: int(row.get("xp", 0)), reverse=True)
+        rows.sort(
+            key=lambda row: (
+                not bool(row.get("infinite_exp")),
+                -int(row.get("xp", 0)),
+                int(row.get("id", 0)),
+            )
+        )
         rank = next(
             (idx for idx, row in enumerate(rows, 1) if int(row.get("id", 0)) == target.id),
             len(rows) + 1,
@@ -214,8 +221,16 @@ class FunSocial(MoonCog):
             role_badge = getattr(top_role, "name", None) or "Member"
 
         is_booster = getattr(target, "premium_since", None) is not None
-        summary_sections = [
-            t(
+        rank_section = (
+            (
+                f"🏆 **Hạng máy chủ:** `#{rank}` • **Level ∞** (`∞ EXP`)\n"
+                f"💬 **Tin nhắn:** `{level_data.total_messages:,}` • 🎙️ **Thoại:** `{level_data.voice_minutes / 60:.1f}h`"
+                if lang == "vi"
+                else f"🏆 **Server Rank:** `#{rank}` • **Level ∞** (`∞ EXP`)\n"
+                f"💬 **Messages:** `{level_data.total_messages:,}` • 🎙️ **Voice:** `{level_data.voice_minutes / 60:.1f}h`"
+            )
+            if is_inf_xp
+            else t(
                 lang,
                 "profile.section_rank",
                 rank=rank,
@@ -224,7 +239,10 @@ class FunSocial(MoonCog):
                 need_xp=need_xp,
                 messages=level_data.total_messages,
                 hours=f"{level_data.voice_minutes / 60:.1f}",
-            ),
+            )
+        )
+        summary_sections = [
+            rank_section,
             t(
                 lang,
                 "profile.section_economy",
@@ -236,7 +254,7 @@ class FunSocial(MoonCog):
                     else f"{wallet.wallet:,} MC"
                 ),
                 bank=wallet.bank,
-                econ_level=wallet.level,
+                econ_level="∞" if is_inf_xp else wallet.level,
                 streak=wallet.daily_streak,
                 zoo=zoo_data.zoo_points,
                 cookies=wallet.cookies_received,
@@ -270,6 +288,7 @@ class FunSocial(MoonCog):
                 voice_minutes=level_data.voice_minutes,
                 wallet=wallet.wallet,
                 infinite_balance=wallet.infinite_balance,
+                infinite_exp=is_inf_xp,
                 bank=wallet.bank,
                 econ_level=wallet.level,
                 daily_streak=wallet.daily_streak,
