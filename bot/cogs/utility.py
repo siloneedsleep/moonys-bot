@@ -24,6 +24,7 @@ from bot.utils.checks import (
     MoonCog,
     guild_of,
     hybrid,
+    is_bot_owner_id,
     is_guild_owner,
     member_of,
     require_guild_owner,
@@ -621,15 +622,20 @@ class Utility(MoonCog):
             inline=False,
         )
 
+        footer_key = (
+            "ownerinfo.footer_papa"
+            if is_bot_owner_id(ctx.author.id, bot=self.bot)
+            else "ownerinfo.footer"
+        )
         requester_icon = user_avatar_url(ctx.author)
         if requester_icon:
             embed.set_footer(
-                text=t(lang, "ownerinfo.footer", user=ctx.author.display_name),
+                text=t(lang, footer_key, user=ctx.author.display_name),
                 icon_url=requester_icon,
             )
         else:
             embed.set_footer(
-                text=t(lang, "ownerinfo.footer", user=ctx.author.display_name)
+                text=t(lang, footer_key, user=ctx.author.display_name)
             )
 
         view = OwnerInfoLinksView(lang=lang)

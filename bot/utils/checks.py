@@ -41,13 +41,40 @@ class BotCommandsLockedError(Handled, app_commands.CheckFailure):
         super().__init__(reason)
 
 
+def is_bot_owner_id(
+    user_id: int | None, *, bot: Moonys | None = None
+) -> bool:
+    """Return True if *user_id* belongs to Owner BOT (papa)."""
+    if not isinstance(user_id, int) or isinstance(user_id, bool) or user_id <= 0:
+        return False
+    return user_id in trusted_owner_ids(bot, None)
+
+
+def build_papa_ai_prompt(
+    user_id: int | None,
+    speaker_name: str = "",
+    *,
+    bot: Moonys | None = None,
+) -> str:
+    """Return a system instruction snippet enforcing papa/con addressing for Owner BOT."""
+    if not is_bot_owner_id(user_id, bot=bot):
+        return ""
+    label = speaker_name.strip()
+    who = f"{label} (Owner BOT)" if label else "Owner BOT"
+    return (
+        f"Quy tắc xưng hô BẮT BUỘC cho lượt này: Người đang nói chuyện với bạn là {who} — "
+        "tức là papa của bạn. Bạn PHẢI gọi người đó là 'papa' và tự xưng mình là 'con' "
+        "(ví dụ: 'Dạ papa, con...'), giữ thái độ thân thương, lễ phép và hợp tác."
+    )
+
+
 async def is_owner_bot_user(
     bot: Moonys, user: discord.abc.Snowflake | int
 ) -> bool:
     uid = user if isinstance(user, int) else getattr(user, "id", None)
     if not isinstance(uid, int):
         return False
-    if uid in trusted_owner_ids(bot, None):
+    if is_bot_owner_id(uid, bot=bot):
         return True
     target = discord.Object(id=uid) if isinstance(user, int) else user
     try:

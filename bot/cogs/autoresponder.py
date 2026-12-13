@@ -30,6 +30,64 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 COMPACT_PREFIX = "m"
+
+
+def is_command_message(bot: Moonys, message: discord.Message) -> bool:
+    content = message.content.strip()
+    if not content:
+        return False
+    lowered = content.lower()
+    if bot.user is not None:
+        uid = bot.user.id
+        if lowered.startswith((f"<@{uid}>", f"<@!{uid}>")):
+            return True
+    explicit = bot.settings.prefix.lower()
+    for pfx in (explicit, "m!"):
+        if pfx and lowered.startswith(pfx):
+            return True
+    if lowered.startswith(COMPACT_PREFIX):
+        remainder = lowered[len(COMPACT_PREFIX) :].lstrip()
+        if remainder:
+            first_word = remainder.split(None, 1)[0]
+            if first_word in bot.all_commands:
+                return True
+    return False
+
+
+def matches_rule_text(
+    *,
+    guild_id: int,
+    rule_id: str,
+    trigger: str,
+    match_mode: str,
+    content: str,
+    regex_cache: dict[tuple[int, str, str], regex.Pattern[str] | None],
+) -> bool:
+    if not trigger:
+        return False
+    if match_mode == "exact":
+        return content.strip().casefold() == trigger.casefold()
+    if match_mode == "contains":
+        return trigger.casefold() in content.casefold()
+    if match_mode == "startswith":
+        return content.strip().casefold().startswith(trigger.casefold())
+    if match_mode == "regex":
+        cache_key = (guild_id, rule_id, trigger)
+        pattern = regex_cache.get(cache_key)
+        if pattern is None and cache_key not in regex_cache:
+            try:
+                pattern = regex.compile(trigger, regex.IGNORECASE)
+            except regex.error:
+                pattern = None
+            regex_cache[cache_key] = pattern
+        if pattern is None:
+            return False
+        try:
+            return pattern.search(content, timeout=0.02) is not None
+        except TimeoutError:
+            log.warning("Rule regex timed out for rule %s", rule_id)
+            return False
+    return False
 def render_autoresponder_text(
     template: str,
     message: discord.Message,
@@ -157,52 +215,17 @@ class AutoResponder(MoonCog):
         return deleted, refreshed
 
     def _is_command_invocation(self, message: discord.Message) -> bool:
-        content = message.content.strip()
-        if not content:
-            return False
-        lowered = content.lower()
-        if self.bot.user is not None:
-            uid = self.bot.user.id
-            if lowered.startswith((f"<@{uid}>", f"<@!{uid}>")):
-                return True
-        explicit = self.bot.settings.prefix.lower()
-        for pfx in (explicit, "m!"):
-            if pfx and lowered.startswith(pfx):
-                return True
-        if lowered.startswith(COMPACT_PREFIX):
-            remainder = lowered[len(COMPACT_PREFIX) :].lstrip()
-            if remainder:
-                first_word = remainder.split(None, 1)[0]
-                if first_word in self.bot.all_commands:
-                    return True
-        return False
+        return is_command_message(self.bot, message)
 
     def _matches_rule(self, rule: AutoResponderRule, content: str) -> bool:
-        if not rule.trigger:
-            return False
-        if rule.match_mode == "exact":
-            return content.strip().casefold() == rule.trigger.casefold()
-        if rule.match_mode == "contains":
-            return rule.trigger.casefold() in content.casefold()
-        if rule.match_mode == "startswith":
-            return content.strip().casefold().startswith(rule.trigger.casefold())
-        if rule.match_mode == "regex":
-            cache_key = (rule.guild_id, rule.rule_id, rule.trigger)
-            pattern = self._regex_cache.get(cache_key)
-            if pattern is None and cache_key not in self._regex_cache:
-                try:
-                    pattern = regex.compile(rule.trigger, regex.IGNORECASE)
-                except regex.error:
-                    pattern = None
-                self._regex_cache[cache_key] = pattern
-            if pattern is None:
-                return False
-            try:
-                return pattern.search(content, timeout=0.02) is not None
-            except TimeoutError:
-                log.warning("Autoresponder regex timed out for rule %s", rule.rule_id)
-                return False
-        return False
+        return matches_rule_text(
+            guild_id=rule.guild_id,
+            rule_id=rule.rule_id,
+            trigger=rule.trigger,
+            match_mode=rule.match_mode,
+            content=content,
+            regex_cache=self._regex_cache,
+        )
 
     def _prune_cooldowns(self, now: float) -> None:
         if len(self._cooldowns) <= 4096:

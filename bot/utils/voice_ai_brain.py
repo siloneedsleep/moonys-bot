@@ -20,6 +20,7 @@ from bot.config import (
 from bot.database.models import DEFAULT_WAKE_WORDS, UserEconomy, VoiceAIConfig
 from bot.economy.config import VN_TZ
 from bot.services.gemini_service import GeminiError
+from bot.utils.checks import build_papa_ai_prompt, is_bot_owner_id
 from bot.utils.gemini_pool import GeminiKeyClient, GeminiKeyPool
 
 if TYPE_CHECKING:
@@ -248,12 +249,18 @@ def should_respond_to_utterance(
     return bool(config.listen_mode != "wake_only" or response.wake_detected)
 
 
-def _build_system_instruction(config: VoiceAIConfig) -> str:
+def _build_system_instruction(
+    config: VoiceAIConfig,
+    *,
+    speaker_user_id: int | None = None,
+    speaker_name: str = "",
+    bot: Moonys | None = None,
+) -> str:
     persona_guide = PERSONA_INSTRUCTIONS.get(
         config.persona, PERSONA_INSTRUCTIONS["friendly"]
     )
     wake_list = ", ".join(config.wake_words or list(DEFAULT_WAKE_WORDS))
-    return (
+    base = (
         "Bạn là Moonys, trợ lý giọng nói AI thông minh của máy chủ Discord Moonys.\n"
         f"{persona_guide}\n"
         f"Các từ khóa gọi tên bạn (wake words): {wake_list} (bao gồm biến thể phát âm như Moony, Mú nì, Mu ni).\n"
@@ -273,6 +280,13 @@ def _build_system_instruction(config: VoiceAIConfig) -> str:
         "4. Trường reply_text PHẢI là câu nói tiếng Việt tự nhiên, ngắn gọn (tối đa 1 đến 3 câu để đọc TTS nhanh gọn), "
         "TUYỆT ĐỐI KHÔNG chứa dấu sao (*), Markdown, code block hay đường dẫn URL. "
         "Không bao giờ tiết lộ khóa API hay token hệ thống."
+    )
+    papa_rule = build_papa_ai_prompt(speaker_user_id, speaker_name, bot=bot)
+    if papa_rule:
+        return f"{base}\n5. {papa_rule}"
+    return (
+        f"{base}\n5. Với người dùng thông thường (không phải Owner BOT / papa), xưng hô lịch sự tự nhiên "
+        "theo phong cách đang chọn ('Moonys' hoặc 'mình' và gọi 'bạn'), KHÔNG gọi người khác là papa."
     )
 
 
@@ -376,6 +390,8 @@ async def analyze_voice_utterance(
     model: str = DEFAULT_VOICE_AI_MODEL,
     pool: GeminiKeyPool | None = None,
     fallback_model: str | None = DEFAULT_VOICE_AI_FALLBACK_MODEL,
+    speaker_user_id: int | None = None,
+    bot: Moonys | None = None,
 ) -> VoiceAIResponse:
     if not wav_bytes:
         return VoiceAIResponse(
@@ -387,8 +403,13 @@ async def analyze_voice_utterance(
         )
     b64_wav = base64.b64encode(wav_bytes).decode("ascii")
     contents = _history_to_contents(history)
+    papa_note = (
+        " (Đây là papa / Owner BOT của bạn, hãy gọi 'papa' và tự xưng 'con'.)"
+        if is_bot_owner_id(speaker_user_id, bot=bot)
+        else ""
+    )
     prompt_context = (
-        f"Người đang nói trong phòng thoại: {speaker_name}. "
+        f"Người đang nói trong phòng thoại: {speaker_name}{papa_note}. "
         f"Chế độ nghe hiện tại: {config.listen_mode}. "
         "Hãy nghe đoạn âm thanh đính kèm, trích xuất lời nói và trả về đúng JSON schema."
     )
@@ -404,7 +425,12 @@ async def analyze_voice_utterance(
     raw = await _call_gemini_structured(
         api_key=api_key,
         model=model,
-        system_instruction=_build_system_instruction(config),
+        system_instruction=_build_system_instruction(
+            config,
+            speaker_user_id=speaker_user_id,
+            speaker_name=speaker_name,
+            bot=bot,
+        ),
         contents=contents,
         pool=pool,
         fallback_model=fallback_model,
@@ -426,6 +452,8 @@ async def ask_voice_ai_text(
     model: str = DEFAULT_VOICE_AI_MODEL,
     pool: GeminiKeyPool | None = None,
     fallback_model: str | None = DEFAULT_VOICE_AI_FALLBACK_MODEL,
+    speaker_user_id: int | None = None,
+    bot: Moonys | None = None,
 ) -> VoiceAIResponse:
     clean_q = question.strip()[:600]
     if not clean_q:
@@ -437,13 +465,16 @@ async def ask_voice_ai_text(
             reply_text="",
         )
     contents = _history_to_contents(history)
+    papa_note = (
+        " (papa của bạn)" if is_bot_owner_id(speaker_user_id, bot=bot) else ""
+    )
     contents.append(
         {
             "role": "user",
             "parts": [
                 {
                     "text": (
-                        f"Người hỏi ({speaker_name}) gửi câu hỏi trực tiếp tới Moonys: "
+                        f"Người hỏi ({speaker_name}{papa_note}) gửi câu hỏi trực tiếp tới Moonys: "
                         f"{clean_q}\nHãy đặt wake_detected=true và trả về đúng JSON schema."
                     )
                 }
@@ -453,7 +484,12 @@ async def ask_voice_ai_text(
     raw = await _call_gemini_structured(
         api_key=api_key,
         model=model,
-        system_instruction=_build_system_instruction(config),
+        system_instruction=_build_system_instruction(
+            config,
+            speaker_user_id=speaker_user_id,
+            speaker_name=speaker_name,
+            bot=bot,
+        ),
         contents=contents,
         pool=pool,
         fallback_model=fallback_model,
@@ -495,9 +531,15 @@ async def execute_voice_intent(
 ) -> str:
     intent = response.intent
     speaker_name = getattr(speaker, "display_name", None) or speaker.name
+    is_papa = is_bot_owner_id(getattr(speaker, "id", None), bot=bot)
 
     if intent == "time":
         current = (now_dt or datetime.now(VN_TZ)).astimezone(VN_TZ)
+        if is_papa:
+            return (
+                f"Dạ papa, bây giờ là {current.hour} giờ {current.minute:02d} phút, "
+                f"ngày {current.day} tháng {current.month} năm {current.year} theo giờ Việt Nam ạ!"
+            )
         return (
             f"Bây giờ là {current.hour} giờ {current.minute:02d} phút, "
             f"ngày {current.day} tháng {current.month} năm {current.year} theo giờ Việt Nam nhé!"
@@ -508,6 +550,17 @@ async def execute_voice_intent(
         cash = max(0, int(wallet.wallet))
         bank = max(0, int(wallet.bank))
         total = cash + bank
+        if is_papa:
+            if getattr(wallet, "infinite_balance", False):
+                return (
+                    f"Dạ papa, ví của papa đang bật chế độ vô cực MoonCoin "
+                    f"cùng {_format_vn_number(bank)} MoonCoin trong ngân hàng ạ!"
+                )
+            return (
+                f"Dạ papa, papa hiện có {_format_vn_number(cash)} MoonCoin trong ví "
+                f"và {_format_vn_number(bank)} MoonCoin trong ngân hàng, "
+                f"tổng cộng {_format_vn_number(total)} MoonCoin ạ!"
+            )
         return (
             f"{speaker_name} hiện có {_format_vn_number(cash)} MoonCoin trong ví "
             f"và {_format_vn_number(bank)} MoonCoin trong ngân hàng, "
@@ -524,9 +577,19 @@ async def execute_voice_intent(
             is not discord.Status.offline
         )
         if online_members > 0:
+            if is_papa:
+                return (
+                    f"Dạ papa, máy chủ {guild.name} hiện có {_format_vn_number(total_members)} thành viên, "
+                    f"trong đó có {_format_vn_number(online_members)} người đang trực tuyến ạ!"
+                )
             return (
                 f"Máy chủ {guild.name} hiện có {_format_vn_number(total_members)} thành viên, "
                 f"trong đó có {_format_vn_number(online_members)} người đang trực tuyến nhé!"
+            )
+        if is_papa:
+            return (
+                f"Dạ papa, máy chủ {guild.name} hiện có tổng cộng "
+                f"{_format_vn_number(total_members)} thành viên ạ!"
             )
         return (
             f"Máy chủ {guild.name} hiện có tổng cộng "
@@ -546,16 +609,36 @@ async def execute_voice_intent(
             if response.reply_text:
                 return response.reply_text
             if intent == "music_play" and response.intent_arg:
-                return f"Đã chuyển yêu cầu phát bài {response.intent_arg} cho bộ phát nhạc nhé!"
-            return "Đã chuyển lệnh điều khiển nhạc cho hệ thống âm nhạc rồi nhé!"
+                return (
+                    f"Dạ papa, con đã chuyển yêu cầu phát bài {response.intent_arg} ngay rồi ạ!"
+                    if is_papa
+                    else f"Đã chuyển yêu cầu phát bài {response.intent_arg} cho bộ phát nhạc nhé!"
+                )
+            return (
+                "Dạ papa, con đã điều chỉnh bộ phát nhạc theo ý papa rồi ạ!"
+                if is_papa
+                else "Đã chuyển lệnh điều khiển nhạc cho hệ thống âm nhạc rồi nhé!"
+            )
         if intent == "music_play" and response.intent_arg:
             return (
-                f"Moonys đã nhận yêu cầu mở bài {response.intent_arg}, "
-                "mô-đun phát nhạc đang sẵn sàng kết nối và sẽ sớm được tích hợp nhé!"
+                f"Dạ papa, con đã nhận yêu cầu mở bài {response.intent_arg}, mô-đun phát nhạc sẽ sẵn sàng kết nối ngay ạ!"
+                if is_papa
+                else (
+                    f"Moonys đã nhận yêu cầu mở bài {response.intent_arg}, "
+                    "mô-đun phát nhạc đang sẵn sàng kết nối và sẽ sớm được tích hợp nhé!"
+                )
             )
         return (
-            "Cổng điều khiển âm nhạc của Moonys đã sẵn sàng "
-            "và mô-đun phát nhạc sẽ sớm được tích hợp vào phòng thoại nhé!"
+            "Dạ papa, cổng điều khiển âm nhạc của con đã sẵn sàng và sẽ sớm được kích hoạt ạ!"
+            if is_papa
+            else (
+                "Cổng điều khiển âm nhạc của Moonys đã sẵn sàng "
+                "và mô-đun phát nhạc sẽ sớm được tích hợp vào phòng thoại nhé!"
+            )
         )
 
-    return response.reply_text or "Moonys đang nghe đây, bạn cần mình giúp gì nào?"
+    if response.reply_text:
+        return response.reply_text
+    if is_papa:
+        return "Dạ papa, con đang nghe đây ạ, papa cần con giúp gì nè?"
+    return "Moonys đang nghe đây, bạn cần mình giúp gì nào?"

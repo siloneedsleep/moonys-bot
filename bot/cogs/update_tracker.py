@@ -254,7 +254,13 @@ class UpdateTracker(MoonCog):
         if ctx.interaction:
             await ctx.interaction.response.send_modal(modal)
         else:
-            view = locked_launcher("🌙 Cập nhật Moonys", "Nhấn nút để mở biểu mẫu soạn thông báo.", OpenUpdateButton(modal, ctx.author.id), author_id=ctx.author.id, root="update")
+            view = locked_launcher(
+                "🌙 Cập nhật Moonys",
+                "Dạ papa ơi, nhấn nút bên dưới để mở biểu mẫu soạn thông báo cập nhật giúp con nhé!",
+                OpenUpdateButton(modal, ctx.author.id),
+                author_id=ctx.author.id,
+                root="update",
+            )
             await ComponentV2Factory.send_v2(ctx, view, allowed_mentions=discord.AllowedMentions.none())
 
     @update_group
@@ -287,7 +293,10 @@ class UpdateTracker(MoonCog):
                 await self.refresh(record)
                 if record.render_pending:
                     self.start_task(record)
-                text = f"Đã {'hoàn tất' if status == 'completed' else 'hủy'} tiến trình `{record.tracker_id}`."
+                text = (
+                    f"Dạ papa, con đã {'hoàn tất' if status == 'completed' else 'hủy'} "
+                    f"tiến trình `{record.tracker_id}` rồi ạ!"
+                )
         await ComponentV2Factory.send_v2(ctx, ComponentV2Factory.build_card(title="🌙 Cập nhật", sections=[text]), private=ctx.interaction is not None, allowed_mentions=discord.AllowedMentions.none())
 
     @update_command(update, "finish")

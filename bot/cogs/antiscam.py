@@ -19,7 +19,7 @@ from bot.cogs.quarantine import Quarantine
 from bot.database.models import Appeal, GuildConfig, LockdownSnapshot
 from bot.ui.v2_factory import ComponentV2Factory, V2Palette, guild_icon_url
 from bot.ui.views import IncidentButton, MoonModal, incident_v2_view
-from bot.utils.checks import MoonCog, staff
+from bot.utils.checks import MoonCog, is_bot_owner_id, staff
 from bot.utils.discord_io import (
     Problem,
     acknowledge,
@@ -378,10 +378,15 @@ class AppealModal(MoonModal):
                     break
             if not delivered:
                 owner = await resolve_member(self.guild, self.guild.owner_id)
+                owner_body = (
+                    f"📩 **Dạ papa ơi, có đơn kháng nghị mới cần papa xem giúp con ạ!**\n\n{body}"
+                    if owner is not None and is_bot_owner_id(owner.id, bot=self.cog.bot)
+                    else body
+                )
                 owner_view = ComponentV2Factory.build_card(
                     title=title,
                     emoji="📩",
-                    sections=[body],
+                    sections=[owner_body],
                     thumbnail_url=guild_icon_url(self.guild),
                     accent_color=V2Palette.WARNING,
                     brand=self.guild.name,

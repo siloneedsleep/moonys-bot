@@ -39,6 +39,7 @@ from bot.database.models import (
     _SECRET_SANTA_ENTRY_FIELDS,
     _TET_CONFIG_FIELDS,
     _TET_SPECIAL_EVENT_FIELDS,
+    _TROLL_RULE_STORE_FIELDS,
     _UPDATE_DRAFT_FIELDS,
     _USER_BOT_BAN_FIELDS,
     _USER_ECONOMY_FIELDS,
@@ -87,6 +88,8 @@ from bot.database.models import (
     TetSpecialEventState,
     TicketConfig,
     TicketRecord,
+    TrollRule,
+    TrollRuleStore,
     UpdateDraft,
     UpdateProgressRecord,
     UserAnimal,
@@ -205,6 +208,7 @@ _MODEL_FIELD_FILTERS: dict[type[Record], frozenset[str]] = {
     SecretSantaEntry: _SECRET_SANTA_ENTRY_FIELDS,
     TetConfig: _TET_CONFIG_FIELDS,
     TetSpecialEventState: _TET_SPECIAL_EVENT_FIELDS,
+    TrollRuleStore: _TROLL_RULE_STORE_FIELDS,
     UpdateDraft: _UPDATE_DRAFT_FIELDS,
     UserBotBan: _USER_BOT_BAN_FIELDS,
     UserLoan: _USER_LOAN_FIELDS,
@@ -463,6 +467,7 @@ class Repository(ABC):
         self._config_writer = asyncio.Lock()
         self._presence_writer = asyncio.Lock()
         self._autoresponder_writer = asyncio.Lock()
+        self._troll_writer = asyncio.Lock()
         self._voice_ai_writer = asyncio.Lock()
         self._winter_writer = asyncio.Lock()
         self._santa_writer = asyncio.Lock()
@@ -1941,6 +1946,51 @@ class Repository(ABC):
         async with self._presence_writer:
             return deepcopy(await self.run(update))
 
+    async def _save_rule_in_store(
+        self,
+        writer_lock: asyncio.Lock,
+        store_cls: type[R],
+        rule: Any,
+    ) -> list[Any]:
+        async def upsert(tx: Transaction) -> list[Any]:
+            store: Any = await tx.get(store_cls, rule.guild_id, 0)
+            rules: list[Any] = store.rules
+            for idx, existing in enumerate(rules):
+                if existing.rule_id == rule.rule_id:
+                    rules[idx] = rule
+                    break
+            else:
+                rules.append(rule)
+            await tx.put(store)
+            return rules
+
+        async with writer_lock:
+            return deepcopy(await self.run(upsert))
+
+    async def _delete_rule_from_store(
+        self,
+        writer_lock: asyncio.Lock,
+        store_cls: type[R],
+        guild: int,
+        rule_id: str,
+    ) -> tuple[bool, list[Any]]:
+        target_id = rule_id.strip().lower()
+
+        async def remove(tx: Transaction) -> tuple[bool, list[Any]]:
+            store: Any = await tx.get(store_cls, guild, 0)
+            rules: list[Any] = store.rules
+            before = len(rules)
+            kept = [r for r in rules if r.rule_id != target_id]
+            store.rules = kept
+            deleted = len(kept) != before
+            if deleted:
+                await tx.put(store)
+            return deleted, kept
+
+        async with writer_lock:
+            deleted, updated = await self.run(remove)
+            return deleted, deepcopy(updated)
+
     async def autoresponder_rules(self, guild: int) -> list[AutoResponderRule]:
         store = await self.get(AutoResponderStore, guild, 0)
         return deepcopy(store.rules)
@@ -1948,37 +1998,32 @@ class Repository(ABC):
     async def save_autoresponder_rule(
         self, rule: AutoResponderRule
     ) -> list[AutoResponderRule]:
-        async def upsert(tx: Transaction) -> list[AutoResponderRule]:
-            store = await tx.get(AutoResponderStore, rule.guild_id, 0)
-            for idx, existing in enumerate(store.rules):
-                if existing.rule_id == rule.rule_id:
-                    store.rules[idx] = rule
-                    break
-            else:
-                store.rules.append(rule)
-            await tx.put(store)
-            return store.rules
-
-        async with self._autoresponder_writer:
-            return deepcopy(await self.run(upsert))
+        return await self._save_rule_in_store(
+            self._autoresponder_writer, AutoResponderStore, rule
+        )
 
     async def delete_autoresponder_rule(
         self, guild: int, rule_id: str
     ) -> tuple[bool, list[AutoResponderRule]]:
-        target_id = rule_id.strip().lower()
+        return await self._delete_rule_from_store(
+            self._autoresponder_writer, AutoResponderStore, guild, rule_id
+        )
 
-        async def remove(tx: Transaction) -> tuple[bool, list[AutoResponderRule]]:
-            store = await tx.get(AutoResponderStore, guild, 0)
-            before = len(store.rules)
-            store.rules = [r for r in store.rules if r.rule_id != target_id]
-            deleted = len(store.rules) != before
-            if deleted:
-                await tx.put(store)
-            return deleted, store.rules
+    async def troll_rules(self, guild: int) -> list[TrollRule]:
+        store = await self.get(TrollRuleStore, guild, 0)
+        return deepcopy(store.rules)
 
-        async with self._autoresponder_writer:
-            deleted, updated = await self.run(remove)
-            return deleted, deepcopy(updated)
+    async def save_troll_rule(self, rule: TrollRule) -> list[TrollRule]:
+        return await self._save_rule_in_store(
+            self._troll_writer, TrollRuleStore, rule
+        )
+
+    async def delete_troll_rule(
+        self, guild: int, rule_id: str
+    ) -> tuple[bool, list[TrollRule]]:
+        return await self._delete_rule_from_store(
+            self._troll_writer, TrollRuleStore, guild, rule_id
+        )
 
     async def user_birthday(self, guild: int, user_id: int) -> UserBirthday | None:
         return await self.find(UserBirthday, guild, user_id)

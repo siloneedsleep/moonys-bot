@@ -25,6 +25,7 @@ from bot.utils.checks import (
     MoonCog,
     guild_of,
     hybrid,
+    is_bot_owner_id,
     is_owner_equivalent,
     member_of,
 )
@@ -415,6 +416,8 @@ class VoiceAI(MoonCog):
                     model=self.bot.settings.voice_ai_model,
                     pool=self.bot.gemini_pool,
                     fallback_model=self.bot.settings.voice_ai_fallback_model,
+                    speaker_user_id=utterance.user_id,
+                    bot=self.bot,
                 )
             except GeminiError as exc:
                 log.warning(
@@ -555,7 +558,13 @@ class VoiceAI(MoonCog):
         if not cleaned:
             return
 
-        speaker_name = sanitize_tts_text(message.author.display_name, guild, max_len=40) or "Thành viên"
+        if is_bot_owner_id(message.author.id, bot=self.bot):
+            speaker_name = "Papa"
+        else:
+            speaker_name = (
+                sanitize_tts_text(message.author.display_name, guild, max_len=40)
+                or "Thành viên"
+            )
         spoken_line = clamp_text(f"{speaker_name} nói: {cleaned}", MAX_AUTO_TTS_CHARS)
         queue = self.get_playback_queue(guild)
         queue.enqueue(spoken_line, voice_name=config.voice_name)
@@ -866,6 +875,8 @@ class VoiceAI(MoonCog):
                 model=self.bot.settings.voice_ai_model,
                 pool=self.bot.gemini_pool,
                 fallback_model=self.bot.settings.voice_ai_fallback_model,
+                speaker_user_id=member.id,
+                bot=self.bot,
             )
         except GeminiError as exc:
             raise Problem.from_key(exc.key) from exc

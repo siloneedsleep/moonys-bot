@@ -8,9 +8,17 @@ from typing import TYPE_CHECKING, Any
 import discord
 from discord.ext import commands
 
-from bot.services.gemini_service import QUESTION_LIMIT, GeminiError, clamp, generate
+from bot.services.gemini_service import (
+    QUESTION_LIMIT,
+    GeminiError,
+    clamp,
+    generate,
+)
+from bot.services.gemini_service import (
+    SYSTEM as GEMINI_DEFAULT_SYSTEM,
+)
 from bot.ui.v2_factory import ComponentV2Factory, V2Palette
-from bot.utils.checks import MoonCog, guild_of, hybrid
+from bot.utils.checks import MoonCog, build_papa_ai_prompt, guild_of, hybrid
 from bot.utils.i18n import guild_lang, t
 
 if TYPE_CHECKING:
@@ -191,6 +199,13 @@ class Ask(MoonCog):
                 "pool": self.bot.gemini_pool,
                 "fallback_model": self.bot.settings.voice_ai_fallback_model,
             }
+            papa_rule = build_papa_ai_prompt(
+                ctx.author.id,
+                getattr(ctx.author, "display_name", ""),
+                bot=self.bot,
+            )
+            if papa_rule:
+                extra_kwargs["system_instruction"] = f"{GEMINI_DEFAULT_SYSTEM}\n{papa_rule}"
             if image_parts:
                 extra_kwargs["image_parts"] = image_parts
             try:

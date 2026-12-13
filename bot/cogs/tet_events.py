@@ -235,6 +235,7 @@ def _tetevent_group(callback: Callable[..., Any]) -> commands.HybridGroup[Any, A
         name="tetevent",
         description="Điều phối 4 đại sự kiện Tết Nguyên Đán 2027",
         invoke_without_command=True,
+        with_app_command=False,
     )(app_commands.guild_only()(callback))
 
 
@@ -245,7 +246,7 @@ def _tetevent_sub(
     description: str,
 ) -> Callable[[Callable[..., Any]], commands.HybridCommand[Any, Any, Any]]:
     def decorate(callback: Callable[..., Any]) -> commands.HybridCommand[Any, Any, Any]:
-        return group.command(name=name, description=description)(
+        return group.command(name=name, description=description, with_app_command=False)(
             app_commands.guild_only()(callback)
         )
 
@@ -685,9 +686,23 @@ class TetEvents(MoonCog):
             )
 
         if prize_type == "nitro":
+            from bot.cogs.bug_report import resolve_bot_owner_user
+
+            owner_user = await resolve_bot_owner_user(self.bot)
+            if owner_user is not None:
+                try:
+                    await owner_user.send(
+                        view=build_tet_event_card(
+                            "🎁 Dạ papa ơi, có người trúng Túi Mù Nitro!",
+                            f"Thành viên <@{winner_id}> tại **{guild.name}** vừa khui Túi Mù trúng **Nitro 1 Tháng**. Papa trao quà giúp con nhé!",
+                            accent=int(V2Palette.GOLD),
+                        )
+                    )
+                except (discord.HTTPException, AttributeError, TypeError):
+                    pass
             return (
                 True,
-                f"🎉 **NỔ HŨ NITRO 1 THÁNG!** Xin chúc mừng <@{winner_id}>! Owner/Staff vui lòng trao link Nitro trực tiếp.",
+                f"🎉 **NỔ HŨ NITRO 1 THÁNG!** Xin chúc mừng <@{winner_id}>! Papa / Owner vui lòng trao link Nitro trực tiếp.",
             )
 
         async def tx_nit(tx: Transaction) -> None:

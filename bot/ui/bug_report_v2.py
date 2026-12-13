@@ -167,7 +167,13 @@ def build_owner_review_card(
     safe_desc = discord.utils.escape_mentions(report.description)
     ts_val = int(report.created_at) if report.created_at > 0 else int(time.time())
 
+    papa_line = (
+        "👋 *Dạ papa ơi, con vừa nhận được một báo cáo lỗi mới cần papa kiểm tra giúp ạ!*"
+        if report.status == "pending"
+        else "✨ *Dạ papa, con đã xử lý xong báo cáo này rồi ạ!*"
+    )
     details = (
+        f"{papa_line}\n\n"
         f"👤 **Người báo cáo:** {reporter_tag}\n"
         f"🏠 **Server:** {safe_guild} (`{report.guild_id}`)\n"
         f"📍 **Kênh báo cáo:** <#{report.origin_channel_id}>\n"

@@ -1255,6 +1255,76 @@ class AutoResponderStore(Record):
 
 
 @dataclass(slots=True)
+class TrollRule:
+    rule_id: str
+    guild_id: int
+    trigger: str
+    match_mode: AutoResponderMatchMode = "contains"
+    response_text: str = ""
+    use_embed: bool = True
+    embed_title: str | None = None
+    embed_image_url: str | None = None
+    delete_trigger: bool = False
+    cooldown_seconds: int = 5
+    enabled: bool = True
+    target_user_id: int | None = None
+
+    def __post_init__(self) -> None:
+        self.rule_id = str(self.rule_id).strip().lower()
+        self.guild_id = int(self.guild_id)
+        self.trigger = str(self.trigger or "").strip()
+        raw_mode = str(self.match_mode or "contains").strip().lower()
+        self.match_mode = (
+            raw_mode  # type: ignore[assignment]
+            if raw_mode in _VALID_AUTORESPONDER_MODES
+            else "contains"
+        )
+        self.response_text = str(self.response_text or "")
+        self.use_embed = bool(self.use_embed)
+        raw_title = str(self.embed_title).strip() if self.embed_title else ""
+        self.embed_title = raw_title[:256] or None
+        raw_img = str(self.embed_image_url).strip() if self.embed_image_url else ""
+        self.embed_image_url = raw_img or None
+        self.delete_trigger = bool(self.delete_trigger)
+        try:
+            cooldown = int(self.cooldown_seconds)
+        except (TypeError, ValueError):
+            cooldown = 5
+        self.cooldown_seconds = max(0, min(cooldown, 86400))
+        self.enabled = bool(self.enabled)
+        try:
+            parsed_target = int(self.target_user_id) if self.target_user_id else 0
+        except (TypeError, ValueError):
+            parsed_target = 0
+        self.target_user_id = parsed_target if parsed_target > 0 else None
+
+
+_TROLL_RULE_FIELDS = frozenset(f.name for f in fields(TrollRule))
+
+
+@dataclass(slots=True)
+class TrollRuleStore(Record):
+    bucket: ClassVar[str] = "troll_rules"
+    rules: list[TrollRule] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        coerced: list[TrollRule] = []
+        for entry in self.rules or []:
+            if isinstance(entry, TrollRule):
+                coerced.append(entry)
+            elif isinstance(entry, dict):
+                cleaned = {
+                    k: v for k, v in entry.items() if k in _TROLL_RULE_FIELDS
+                }
+                if {"rule_id", "guild_id", "trigger"}.issubset(cleaned):
+                    coerced.append(TrollRule(**cleaned))
+        self.rules = coerced
+
+
+_TROLL_RULE_STORE_FIELDS = frozenset(f.name for f in fields(TrollRuleStore))
+
+
+@dataclass(slots=True)
 class UserBirthday(Record):
     bucket: ClassVar[str] = "birthday"
     user_id: int = 0

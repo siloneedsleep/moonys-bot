@@ -24,7 +24,13 @@ from bot.ui.marriage_v2 import (
     load_couple_for_user,
 )
 from bot.ui.v2_factory import ComponentV2Factory
-from bot.utils.checks import MoonCog, guild_of, hybrid, is_owner_bot_user
+from bot.utils.checks import (
+    MoonCog,
+    guild_of,
+    hybrid,
+    is_bot_owner_id,
+    is_owner_bot_user,
+)
 from bot.utils.discord_io import Problem
 from bot.utils.i18n import guild_lang
 
@@ -156,8 +162,13 @@ class Marriage(MoonCog):
             return
 
         partner_name = await self._resolve_partner_plain_name(guild, payload_int)
+        papa_suffix = (
+            " *(Dạ papa, con đã gửi trọn vẹn yêu thương giúp papa rồi ạ!)*"
+            if is_bot_owner_id(ctx.author.id, bot=self.bot)
+            else ""
+        )
         await ctx.send(
-            f"Người thân yêu {ctx.author.mention} đã gửi 1 điểm yêu thương cho {partner_name}. {sweet_line}",
+            f"Người thân yêu {ctx.author.mention} đã gửi 1 điểm yêu thương cho {partner_name}. {sweet_line}{papa_suffix}",
             allowed_mentions=discord.AllowedMentions(
                 users=[ctx.author],
                 roles=False,
@@ -249,6 +260,8 @@ class Marriage(MoonCog):
             )
         couple = await load_couple_for_user(self.bot, guild.id, ctx.author.id)
         is_owner_couple = await is_owner_couple_record(self.bot, couple)
+        if notice is None and is_bot_owner_id(ctx.author.id, bot=self.bot):
+            notice = "Dạ papa, tổ ấm của papa luôn rực rỡ nhất server ạ! ✨"
         cert_file = await build_marriage_certificate_file(
             guild, couple, is_owner_couple=is_owner_couple, lang=lang
         )

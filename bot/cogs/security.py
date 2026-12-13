@@ -22,6 +22,7 @@ from bot.utils.checks import (
     MoonCog,
     guild_of,
     hybrid,
+    is_bot_owner_id,
     is_guild_owner,
     require_guild_owner,
 )
@@ -123,10 +124,15 @@ class Security(MoonCog):
                 except (discord.HTTPException, discord.RateLimited):
                     pass
             if recipient is not None:
+                dm_body = (
+                    f"🚨 **Dạ papa ơi, con phát hiện sự cố bảo mật mới tại server `{guild.name}` cần papa xem ngay ạ!**\n\n{body}"
+                    if is_bot_owner_id(recipient.id, bot=self.bot)
+                    else body
+                )
                 dm_view = (
                     incident_v2_view(
                         title,
-                        body,
+                        dm_body,
                         guild.id,
                         0,
                         incident,
@@ -141,7 +147,7 @@ class Security(MoonCog):
                     else ComponentV2Factory.build_card(
                         title=title,
                         emoji="🚨",
-                        sections=[body],
+                        sections=[dm_body],
                         thumbnail_url=guild_icon_url(guild),
                         accent_color=V2Palette.DANGER,
                         brand=guild.name,

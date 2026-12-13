@@ -536,7 +536,7 @@ class UpdateDraftRunButton(
                 draft,
                 disabled=True,
                 status_note=(
-                    f"✅ Đã đăng tiến trình `{record.tracker_id}`: "
+                    f"✅ Dạ papa, con đã đăng tiến trình `{record.tracker_id}` rồi ạ: "
                     f"[Mở thông báo]({message.jump_url})"
                 ),
             )
@@ -636,7 +636,7 @@ class UpdateDraftCancelButton(
                 guild,
                 draft,
                 disabled=True,
-                status_note="🛑 Đã hủy bản nháp cập nhật.",
+                status_note="🛑 Dạ papa, con đã hủy bản nháp cập nhật này rồi ạ.",
             )
             await interaction.edit_original_response(
                 view=cancelled_view, allowed_mentions=discord.AllowedMentions.none()

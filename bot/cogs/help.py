@@ -185,6 +185,7 @@ CORE_CATEGORIES: tuple[CategorySpec, ...] = (
             "Greeter",
             "VoiceStay",
             "AutoResponder",
+            "Troll",
             "PickRole",
             "StatusUpdate",
             "UpdateTracker",

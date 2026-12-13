@@ -65,6 +65,7 @@ async def generate(
     pool: Any = None,
     fallback_model: str | None = None,
     image_parts: list[dict[str, Any]] | None = None,
+    system_instruction: str | None = None,
 ) -> str:
     from bot.utils.gemini_pool import GeminiKeyPool
 
@@ -98,6 +99,7 @@ async def generate(
     contents.append({"role": "user", "parts": user_parts})
 
     used_model = model
+    active_system = (system_instruction or "").strip() or SYSTEM
 
     async def _invoke_pool(client: Any, active_model: str) -> str:
         nonlocal used_model
@@ -105,7 +107,7 @@ async def generate(
         data = await client.generate_content(
             active_model,
             contents=contents,
-            system_instruction=SYSTEM,
+            system_instruction=active_system,
             generation_config={"maxOutputTokens": 8192},
             timeout=25.0,
         )
