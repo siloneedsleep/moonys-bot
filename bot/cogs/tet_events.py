@@ -591,7 +591,10 @@ class TetEvents(MoonCog):
             if session.preset == "clear_debt":
                 session.extra_note = "🧹 **Hiệu lực:** Đã kích hoạt Thẻ Xóa Nợ Toàn Tập cho người thắng!"
             elif session.preset == "staff_cosplay":
-                session.extra_note = "🎭 **Voucher Staff:** Tag Staff/Owner để đổi biệt danh & avatar 24h!"
+                session.extra_note = (
+                    "🎭 **Voucher Cosplay Staff 24h:** Đổi Biệt Danh + Role trên server "
+                    "(bot thực hiện tự động) + Staff đó tự đổi Avatar theo yêu cầu người thắng trong 24h!"
+                )
             elif session.preset == "custom_role":
                 session.extra_note = "👑 **Voucher Role:** Liên hệ Owner để tạo Role riêng 30 ngày!"
             elif session.preset == "blind_box":
@@ -991,13 +994,13 @@ class TetEvents(MoonCog):
         daily_ok = wallet.daily_day_vn == vn_date_str(now)
         game_stats = await self.bot.db.get_user_game_stats(guild.id, user_id)
         best_2048 = int(game_stats.get("best_2048", 0) or 0)
-        c4_wins = int(game_stats.get("connect4_wins", 0) or 0)
-        miniapp_ok = best_2048 >= 512 or c4_wins >= 1
+        c4_ai_wins = int(game_stats.get("connect4_ai_nh_wins", 0) or 0)
+        miniapp_ok = best_2048 >= 512 or c4_ai_wins >= 1
 
         checklist = [
             f"{'✅' if chat_ok else '⏳'} 1. Gửi lời chúc Tết trong kênh chat",
             f"{'✅' if daily_ok else '⏳'} 2. Nhận lộc `/daily` hôm nay",
-            f"{'✅' if miniapp_ok else '⏳'} 3. Mini App: `2048 ≥ 512` (hiện `{best_2048}`) hoặc thắng Nối 4 (hiện `{c4_wins}`)",
+            f"{'✅' if miniapp_ok else '⏳'} 3. Mini App: `2048 ≥ 512` (hiện `{best_2048}`) hoặc thắng Nối 4 Bot AI Thường/Khó (hiện `{c4_ai_wins}`)",
         ]
         if not (chat_ok and daily_ok and miniapp_ok):
             return False, checklist, None

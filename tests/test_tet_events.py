@@ -253,7 +253,16 @@ class TetEventsTests(unittest.IsolatedAsyncioTestCase):
 
         await self.db.mutate(GUILD_ID, (MEMBER_A,), _seed_daily)
         await self.db.upsert_user_game_stats(
-            GUILD_ID, MEMBER_A, best_2048=1024, connect4_wins=0
+            GUILD_ID, MEMBER_A, best_2048=256, connect4_wins=5, connect4_ai_nh_wins=0
+        )
+        ok_easy, _, rank_easy = await self.cog.check_and_claim_xongdat(
+            self.guild, MEMBER_A
+        )
+        self.assertFalse(ok_easy)
+        self.assertIsNone(rank_easy)
+
+        await self.db.upsert_user_game_stats(
+            GUILD_ID, MEMBER_A, best_2048=256, connect4_wins=6, connect4_ai_nh_wins=1
         )
 
         ok, lines, rank = await self.cog.check_and_claim_xongdat(self.guild, MEMBER_A)

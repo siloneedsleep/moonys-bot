@@ -1460,7 +1460,13 @@ class Repository(ABC):
 
     @abstractmethod
     async def upsert_user_game_stats(
-        self, guild_id: int, user_id: int, *, best_2048: int = 0, connect4_wins: int = 0
+        self,
+        guild_id: int,
+        user_id: int,
+        *,
+        best_2048: int = 0,
+        connect4_wins: int = 0,
+        connect4_ai_nh_wins: int = 0,
     ) -> None:
         raise NotImplementedError
 
@@ -2452,30 +2458,47 @@ class SQLiteRepository(Repository):
         async with self.lock:
             conn = self.tx.connection
             async with conn.execute(
-                "SELECT best_2048, connect4_wins FROM user_game_stats WHERE guild_id=? AND user_id=?",
+                "SELECT best_2048, connect4_wins, connect4_ai_nh_wins "
+                "FROM user_game_stats WHERE guild_id=? AND user_id=?",
                 (gid, uid),
             ) as cursor:
                 row = await cursor.fetchone()
         if not row:
-            return {"best_2048": 0, "connect4_wins": 0}
+            return {"best_2048": 0, "connect4_wins": 0, "connect4_ai_nh_wins": 0}
         return {
             "best_2048": max(0, int(row[0] or 0)),
             "connect4_wins": max(0, int(row[1] or 0)),
+            "connect4_ai_nh_wins": max(0, int(row[2] or 0)),
         }
 
     async def upsert_user_game_stats(
-        self, guild_id: int, user_id: int, *, best_2048: int = 0, connect4_wins: int = 0
+        self,
+        guild_id: int,
+        user_id: int,
+        *,
+        best_2048: int = 0,
+        connect4_wins: int = 0,
+        connect4_ai_nh_wins: int = 0,
     ) -> None:
         gid = int(guild_id)
         uid = int(user_id)
         async with self.lock:
             conn = self.tx.connection
             await conn.execute(
-                "INSERT INTO user_game_stats (guild_id, user_id, best_2048, connect4_wins) "
-                "VALUES (?, ?, ?, ?) "
+                "INSERT INTO user_game_stats "
+                "(guild_id, user_id, best_2048, connect4_wins, connect4_ai_nh_wins) "
+                "VALUES (?, ?, ?, ?, ?) "
                 "ON CONFLICT(guild_id, user_id) DO UPDATE SET "
-                "best_2048=excluded.best_2048, connect4_wins=excluded.connect4_wins",
-                (gid, uid, max(0, int(best_2048)), max(0, int(connect4_wins))),
+                "best_2048=excluded.best_2048, "
+                "connect4_wins=excluded.connect4_wins, "
+                "connect4_ai_nh_wins=excluded.connect4_ai_nh_wins",
+                (
+                    gid,
+                    uid,
+                    max(0, int(best_2048)),
+                    max(0, int(connect4_wins)),
+                    max(0, int(connect4_ai_nh_wins)),
+                ),
             )
             await conn.commit()
 
@@ -2995,7 +3018,7 @@ class MongoRepository(Repository):
         col = self.database["user_game_stats"]
         doc = await col.find_one(
             {"_id": f"{gid}:{uid}"},
-            projection={"best_2048": 1, "connect4_wins": 1},
+            projection={"best_2048": 1, "connect4_wins": 1, "connect4_ai_nh_wins": 1},
         )
         if not doc:
             doc = await col.find_one(
@@ -3003,17 +3026,24 @@ class MongoRepository(Repository):
                     "guild_id": {"$in": [gid, str(gid)]},
                     "user_id": {"$in": [uid, str(uid)]},
                 },
-                projection={"best_2048": 1, "connect4_wins": 1},
+                projection={"best_2048": 1, "connect4_wins": 1, "connect4_ai_nh_wins": 1},
             )
         if not doc:
-            return {"best_2048": 0, "connect4_wins": 0}
+            return {"best_2048": 0, "connect4_wins": 0, "connect4_ai_nh_wins": 0}
         return {
             "best_2048": max(0, int(doc.get("best_2048", 0) or 0)),
             "connect4_wins": max(0, int(doc.get("connect4_wins", 0) or 0)),
+            "connect4_ai_nh_wins": max(0, int(doc.get("connect4_ai_nh_wins", 0) or 0)),
         }
 
     async def upsert_user_game_stats(
-        self, guild_id: int, user_id: int, *, best_2048: int = 0, connect4_wins: int = 0
+        self,
+        guild_id: int,
+        user_id: int,
+        *,
+        best_2048: int = 0,
+        connect4_wins: int = 0,
+        connect4_ai_nh_wins: int = 0,
     ) -> None:
         gid = int(guild_id)
         uid = int(user_id)
@@ -3026,6 +3056,7 @@ class MongoRepository(Repository):
                     "user_id": uid,
                     "best_2048": max(0, int(best_2048)),
                     "connect4_wins": max(0, int(connect4_wins)),
+                    "connect4_ai_nh_wins": max(0, int(connect4_ai_nh_wins)),
                 }
             },
             upsert=True,
@@ -3346,6 +3377,7 @@ async def open_repository(settings: Settings) -> Repository:
             "guild_id INTEGER NOT NULL, user_id INTEGER NOT NULL, "
             "best_2048 INTEGER NOT NULL DEFAULT 0, "
             "connect4_wins INTEGER NOT NULL DEFAULT 0, "
+            "connect4_ai_nh_wins INTEGER NOT NULL DEFAULT 0, "
             "PRIMARY KEY(guild_id, user_id));"
             "CREATE TABLE IF NOT EXISTS tet_event_schedules ("
             "guild_id INTEGER NOT NULL, "
@@ -3372,6 +3404,13 @@ async def open_repository(settings: Settings) -> Repository:
         if "infinite_balance" not in existing_cols:
             await connection.execute(
                 "ALTER TABLE user_economy ADD COLUMN infinite_balance INTEGER NOT NULL DEFAULT 0"
+            )
+            await connection.commit()
+        async with connection.execute("PRAGMA table_info(user_game_stats)") as cursor:
+            game_stats_cols = {str(row[1]).lower() for row in await cursor.fetchall()}
+        if "connect4_ai_nh_wins" not in game_stats_cols:
+            await connection.execute(
+                "ALTER TABLE user_game_stats ADD COLUMN connect4_ai_nh_wins INTEGER NOT NULL DEFAULT 0"
             )
             await connection.commit()
     except BaseException:

@@ -28,7 +28,7 @@ AuctionPresetKey = Literal["clear_debt", "staff_cosplay", "custom_role", "blind_
 
 AUCTION_PRESET_LABELS: dict[AuctionPresetKey, str] = {
     "clear_debt": "🧹 Thẻ Xóa Nợ Toàn Tập",
-    "staff_cosplay": "🎭 Quyền Đổi Biệt Danh & Avatar Staff 24h",
+    "staff_cosplay": "🎭 Đổi Biệt Danh + Role (Bot) & Avatar Staff 24h (Staff tự đổi)",
     "custom_role": "👑 Role Tự Chọn Tên + Màu + Icon (30 Ngày)",
     "blind_box": "🎁 Túi Mù Thần Tài (Blind Box)",
 }
@@ -371,7 +371,7 @@ class XongDatRaceView(BaseV2LayoutView):
             "**📋 3 Nhiệm Vụ Solo Xông Đất:**\n"
             "1. 💬 Gửi ít nhất **1 lời chúc Tết** trong kênh chat từ khi mở cổng\n"
             "2. ☀️ Đã nhận lộc **`/daily`** hôm nay\n"
-            "3. 🎮 Trên Mini App (`siloneedsleep.xyz/moonys/games`): đạt **`2048 ≥ 512`** hoặc thắng **1 ván Nối 4**\n\n"
+            "3. 🎮 Trên Mini App (`siloneedsleep.xyz/moonys/games`): đạt **`2048 ≥ 512`** hoặc thắng **1 ván Nối 4 với Bot AI (Thường/Khó)**\n\n"
             f"**👑 Top 3 Thần Tài 2027 ({len(s.xongdat_winners)}/3):**\n{winners_text}\n\n"
             "🎁 *Phần thưởng: Role Thần Tài 2027 • `x2` Thưởng Nhiệm Vụ Tết • 1 Lượt Phát Lì Xì 500K Miễn Phí!*"
         )
