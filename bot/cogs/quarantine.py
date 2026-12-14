@@ -7,7 +7,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from bot.config import ALLOWED_GUILD_ID
+from bot.config import ALLOWED_GUILD_ID, BUILTIN_STAFF_ROLE_IDS
 from bot.database.models import Case, GuildConfig, LockdownSnapshot, QuarantineSnapshot
 from bot.ui.v2_factory import V2Palette, user_avatar_url
 from bot.ui.views import IncidentButton, incident_v2_view
@@ -68,7 +68,7 @@ async def configure_room(
 ) -> None:
     channel = guild.get_channel(config.room)
     role = validate_role(guild.get_role(config.quarantine_role))
-    if role.id in (*config.staff_roles, *config.trusted_roles):
+    if role.id in (*config.staff_roles, *config.trusted_roles, *BUILTIN_STAFF_ROLE_IDS):
         raise Problem.from_key("quarantine.err.role_conflict")
     if not isinstance(channel, discord.TextChannel) or channel.is_news():
         raise Problem.from_key("quarantine.err.room_type")
@@ -82,7 +82,7 @@ async def configure_room(
         create_private_threads=False,
         create_public_threads=False,
     )
-    for key in config.staff_roles:
+    for key in dict.fromkeys((*config.staff_roles, *BUILTIN_STAFF_ROLE_IDS)):
         staff_role = guild.get_role(key)
         if staff_role:
             overwrites.setdefault(staff_role, discord.PermissionOverwrite()).update(
@@ -426,7 +426,8 @@ class Quarantine(MoonCog):
             await api("Mời thành viên bị cách ly", thread.add_user(member))
             for moderator in await members(guild):
                 if not moderator.bot and any(
-                    r.id in config.staff_roles for r in moderator.roles
+                    r.id in config.staff_roles or r.id in BUILTIN_STAFF_ROLE_IDS
+                    for r in moderator.roles
                 ):
                     await api(
                         "Mời Staff vào phòng thẩm vấn", thread.add_user(moderator)

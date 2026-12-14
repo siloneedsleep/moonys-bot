@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Literal
 
 import discord
 
+from bot.config import BUILTIN_STAFF_ROLE_IDS
 from bot.database.adapter import Repository, Transaction
 from bot.database.models import TicketConfig, TicketRecord
 from bot.utils.checks import check_guild_owner
@@ -17,7 +18,10 @@ async def ticket_staff(bot: Moonys, member: discord.Member, config: TicketConfig
     return (await check_guild_owner(bot, member.guild, member)
             or member.guild_permissions.manage_channels
             or member.guild_permissions.administrator
-            or any(role.id in config.staff_role_ids for role in member.roles))
+            or any(
+                role.id in config.staff_role_ids or role.id in BUILTIN_STAFF_ROLE_IDS
+                for role in member.roles
+            ))
 
 
 def validate_creation(config: TicketConfig, user_id: int, open_count: int) -> None:

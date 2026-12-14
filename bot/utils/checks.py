@@ -7,6 +7,11 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from bot.config import (
+    BUILTIN_BOT_ADMIN_ROLE_IDS,
+    BUILTIN_EVENT_MANAGER_ROLE_IDS,
+    BUILTIN_STAFF_ROLE_IDS,
+)
 from bot.database.models import (
     DEFAULT_BOT_LOCK_NOTICE_CHANNEL_ID,
     DEFAULT_BOT_LOCK_REASON,
@@ -116,6 +121,20 @@ async def is_give_unlimited_owner(
     return await is_owner_equivalent(bot, guild, int(user_id))
 
 
+def _member_role_ids(
+    guild: discord.Guild | None,
+    user: discord.abc.User,
+) -> set[int]:
+    member = (
+        user
+        if isinstance(user, discord.Member)
+        else (guild.get_member(user.id) if guild is not None else None)
+    )
+    if member is None:
+        return set()
+    return {role.id for role in getattr(member, "roles", ())}
+
+
 async def check_bot_admin(
     bot: Moonys,
     user: discord.abc.User,
@@ -123,6 +142,8 @@ async def check_bot_admin(
 ) -> bool:
     resolved_guild = guild if guild is not None else getattr(user, "guild", None)
     if await is_owner_equivalent(bot, resolved_guild, user):
+        return True
+    if _member_role_ids(resolved_guild, user) & BUILTIN_BOT_ADMIN_ROLE_IDS:
         return True
     return user.id in (await bot.db.get(BotSettings, 0)).bot_admin_ids
 
@@ -149,13 +170,13 @@ async def check_event_manager(
         return True
     if guild is None:
         return False
+    role_ids = _member_role_ids(guild, user)
+    if role_ids & BUILTIN_EVENT_MANAGER_ROLE_IDS:
+        return True
     config = await bot.db.config(guild.id)
     if user.id in config.event_manager_user_ids:
         return True
-    member = user if isinstance(user, discord.Member) else guild.get_member(user.id)
-    return member is not None and any(
-        role.id in config.event_manager_role_ids for role in member.roles
-    )
+    return bool(role_ids & set(config.event_manager_role_ids))
 
 
 async def require_bot_admin(
@@ -297,7 +318,8 @@ def member_of(ctx: commands.Context) -> discord.Member:
 
 def staff(member: discord.Member, config: GuildConfig) -> bool:
     return member.guild_permissions.administrator or any(
-        r.id in config.staff_roles for r in member.roles
+        r.id in config.staff_roles or r.id in BUILTIN_STAFF_ROLE_IDS
+        for r in member.roles
     )
 
 
