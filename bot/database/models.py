@@ -2,7 +2,7 @@ import hashlib
 import re
 import secrets
 from dataclasses import dataclass, field, fields
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from typing import Any, ClassVar, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -2678,3 +2678,519 @@ _LIXI_ENVELOPE_FIELDS = frozenset(f.name for f in fields(LixiEnvelope))
 _REDEEM_CODE_FIELDS = frozenset(f.name for f in fields(RedeemCode))
 _USER_LOAN_FIELDS = frozenset(f.name for f in fields(UserLoan))
 _USER_BOT_BAN_FIELDS = frozenset(f.name for f in fields(UserBotBan))
+
+
+GACHA_SAFE_ALPHABET: str = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+GachaItemType = Literal["owo_card", "vnd_card", "ticket", "role_voucher", "buff"]
+GachaKeyType = Literal["owo", "vnd"]
+GachaKeyStatus = Literal["unused", "claimed"]
+GachaPayoutStatus = Literal["pending", "paid"]
+
+GACHA_REDEEM_KEY_RE = re.compile(
+    r"^MNY-(?:OWO|VND)-[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{6,10}$"
+)
+
+
+def generate_gacha_redeem_code(key_type: GachaKeyType, length: int = 6) -> str:
+    prefix = "MNY-VND" if key_type == "vnd" else "MNY-OWO"
+    size = max(6, min(10, int(length)))
+    suffix = "".join(secrets.choice(GACHA_SAFE_ALPHABET) for _ in range(size))
+    return f"{prefix}-{suffix}"
+
+
+def default_gacha_card_pools() -> dict[str, list[dict[str, Any]]]:
+    return {
+        "owo_mini": [
+            {"id": "owo_2k", "label": "2,000 OwO", "amount": 2_000, "weight": 50.0, "color": "#94A3B8", "is_jackpot": False},
+            {"id": "owo_5k", "label": "5,000 OwO", "amount": 5_000, "weight": 30.0, "color": "#38BDF8", "is_jackpot": False},
+            {"id": "owo_10k", "label": "10,000 OwO", "amount": 10_000, "weight": 15.0, "color": "#A855F7", "is_jackpot": False},
+            {"id": "owo_15k", "label": "15,000 OwO", "amount": 15_000, "weight": 5.0, "color": "#F59E0B", "is_jackpot": True},
+        ],
+        "owo_mid": [
+            {"id": "owo_8k", "label": "8,000 OwO", "amount": 8_000, "weight": 45.0, "color": "#38BDF8", "is_jackpot": False},
+            {"id": "owo_15k", "label": "15,000 OwO", "amount": 15_000, "weight": 30.0, "color": "#818CF8", "is_jackpot": False},
+            {"id": "owo_30k", "label": "30,000 OwO", "amount": 30_000, "weight": 17.0, "color": "#A855F7", "is_jackpot": False},
+            {"id": "owo_50k", "label": "50,000 OwO", "amount": 50_000, "weight": 8.0, "color": "#F59E0B", "is_jackpot": True},
+        ],
+        "owo_high": [
+            {"id": "owo_15k", "label": "15,000 OwO", "amount": 15_000, "weight": 45.0, "color": "#38BDF8", "is_jackpot": False},
+            {"id": "owo_30k", "label": "30,000 OwO", "amount": 30_000, "weight": 30.0, "color": "#A855F7", "is_jackpot": False},
+            {"id": "owo_60k", "label": "60,000 OwO", "amount": 60_000, "weight": 17.0, "color": "#EC4899", "is_jackpot": False},
+            {"id": "owo_120k", "label": "120,000 OwO", "amount": 120_000, "weight": 8.0, "color": "#F59E0B", "is_jackpot": True},
+        ],
+        "owo_vip": [
+            {"id": "owo_15k", "label": "15,000 OwO", "amount": 15_000, "weight": 45.0, "color": "#64748B", "is_jackpot": False},
+            {"id": "owo_30k", "label": "30,000 OwO", "amount": 30_000, "weight": 30.0, "color": "#38BDF8", "is_jackpot": False},
+            {"id": "owo_60k", "label": "60,000 OwO", "amount": 60_000, "weight": 15.0, "color": "#A855F7", "is_jackpot": False},
+            {"id": "owo_120k", "label": "120,000 OwO", "amount": 120_000, "weight": 7.0, "color": "#EC4899", "is_jackpot": False},
+            {"id": "owo_250k", "label": "250,000 OwO", "amount": 250_000, "weight": 2.5, "color": "#F97316", "is_jackpot": True},
+            {"id": "owo_500k", "label": "500,000 OwO", "amount": 500_000, "weight": 0.5, "color": "#FACC15", "is_jackpot": True},
+        ],
+        "vnd_10k": [
+            {"id": "vnd_10k", "label": "10,000 VND", "amount": 10_000, "weight": 100.0, "color": "#10B981", "is_jackpot": True},
+        ],
+    }
+
+
+def default_gacha_tiers() -> list[dict[str, Any]]:
+    pools = default_gacha_card_pools()
+    return [
+        {
+            "tier": 1,
+            "name": "Hũ Tân Thủ",
+            "emoji": "🌱",
+            "price": 50_000,
+            "ticket_item_id": "ticket_tier_1",
+            "entries": [
+                {
+                    "id": "t1_trash_coin",
+                    "kind": "coin_refund",
+                    "label": "Đồ banner lỏ (Hoàn 10,000 – 20,000 MC)",
+                    "weight": 65.0,
+                    "min": 10_000,
+                    "max": 20_000,
+                    "step": 2_000,
+                    "is_jackpot": False,
+                },
+                {
+                    "id": "t1_exp_snow",
+                    "kind": "exp_snow",
+                    "label": "EXP nhỏ (150 – 400 EXP) + Bông tuyết (10 – 25)",
+                    "weight": 20.0,
+                    "min": 150,
+                    "max": 400,
+                    "step": 50,
+                    "snow_min": 10,
+                    "snow_max": 25,
+                    "snow_step": 5,
+                    "is_jackpot": False,
+                },
+                {
+                    "id": "t1_buff_nick",
+                    "kind": "inventory",
+                    "label": "Bùa x2 Work/Daily 1h",
+                    "weight": 10.0,
+                    "item_id": "buff_x2_1h",
+                    "item_name": "⚡ Bùa x2 Work/Daily (1h)",
+                    "item_type": "buff",
+                    "reward_pool": [],
+                    "is_jackpot": False,
+                },
+                {
+                    "id": "t1_miss",
+                    "kind": None,
+                    "label": "Chúc may mắn lần sau (Có cái nịt)",
+                    "weight": 5.0,
+                    "is_jackpot": False,
+                },
+            ],
+        },
+        {
+            "tier": 2,
+            "name": "Hũ Nguyệt Quang",
+            "emoji": "🌙",
+            "price": 250_000,
+            "ticket_item_id": "ticket_tier_2",
+            "entries": [
+                {
+                    "id": "t2_trash_coin",
+                    "kind": "coin_refund",
+                    "label": "Đồ banner lỏ (Hoàn 40,000 – 90,000 MC)",
+                    "weight": 75.0,
+                    "min": 40_000,
+                    "max": 90_000,
+                    "step": 5_000,
+                    "is_jackpot": False,
+                },
+                {
+                    "id": "t2_buff_ticket3",
+                    "kind": "inventory",
+                    "label": "Vé Quay Bậc 3 Miễn Phí",
+                    "weight": 14.0,
+                    "item_id": "ticket_tier_3",
+                    "item_name": "🎫 Vé Quay Bậc 3 Miễn Phí",
+                    "item_type": "ticket",
+                    "reward_pool": [],
+                    "is_jackpot": False,
+                },
+                {
+                    "id": "t2_role_7d",
+                    "kind": "inventory",
+                    "label": "Phiếu Role Theo Mùa (7 ngày)",
+                    "weight": 5.0,
+                    "item_id": "role_seasonal_7d",
+                    "item_name": "🏷️ Phiếu Role Theo Mùa (7 ngày)",
+                    "item_type": "role_voucher",
+                    "reward_pool": [],
+                    "is_jackpot": False,
+                },
+                {
+                    "id": "t2_owo_mini",
+                    "kind": "inventory",
+                    "label": "Thẻ OwO Mini",
+                    "weight": 2.0,
+                    "item_id": "owo_mini",
+                    "item_name": "💳 Thẻ OwO Mini (2k–15k OwO)",
+                    "item_type": "owo_card",
+                    "reward_pool": pools["owo_mini"],
+                    "is_jackpot": True,
+                },
+                {
+                    "id": "t2_miss",
+                    "kind": None,
+                    "label": "Chúc may mắn lần sau (Có cái nịt)",
+                    "weight": 4.0,
+                    "is_jackpot": False,
+                },
+            ],
+        },
+        {
+            "tier": 3,
+            "name": "Hũ Tinh Tú",
+            "emoji": "✨",
+            "price": 1_000_000,
+            "ticket_item_id": "ticket_tier_3",
+            "entries": [
+                {
+                    "id": "t3_trash_coin",
+                    "kind": "coin_refund",
+                    "label": "Đồ banner lỏ (Hoàn 150,000 – 350,000 MC)",
+                    "weight": 80.0,
+                    "min": 150_000,
+                    "max": 350_000,
+                    "step": 25_000,
+                    "is_jackpot": False,
+                },
+                {
+                    "id": "t3_shard5",
+                    "kind": "inventory",
+                    "label": "Mảnh Vé Bậc 5 (3 mảnh ghép 1 vé)",
+                    "weight": 10.0,
+                    "item_id": "shard_tier_5",
+                    "item_name": "🧩 Mảnh Vé Bậc 5",
+                    "item_type": "ticket",
+                    "reward_pool": [],
+                    "is_jackpot": False,
+                },
+                {
+                    "id": "t3_role_14d",
+                    "kind": "inventory",
+                    "label": "Phiếu Role Custom (14 ngày)",
+                    "weight": 3.0,
+                    "item_id": "role_custom_14d",
+                    "item_name": "🎨 Phiếu Role Custom (14 ngày)",
+                    "item_type": "role_voucher",
+                    "reward_pool": [],
+                    "is_jackpot": False,
+                },
+                {
+                    "id": "t3_owo_mid",
+                    "kind": "inventory",
+                    "label": "Thẻ OwO Trung Cấp",
+                    "weight": 4.0,
+                    "item_id": "owo_mid",
+                    "item_name": "💎 Thẻ OwO Trung Cấp (8k–50k OwO)",
+                    "item_type": "owo_card",
+                    "reward_pool": pools["owo_mid"],
+                    "is_jackpot": True,
+                },
+                {
+                    "id": "t3_miss",
+                    "kind": None,
+                    "label": "Chúc may mắn lần sau (Có cái nịt)",
+                    "weight": 3.0,
+                    "is_jackpot": False,
+                },
+            ],
+        },
+        {
+            "tier": 4,
+            "name": "Hũ Hắc Nguyệt",
+            "emoji": "🌑",
+            "price": 3_500_000,
+            "ticket_item_id": "ticket_tier_4",
+            "entries": [
+                {
+                    "id": "t4_trash_coin",
+                    "kind": "coin_refund",
+                    "label": "Đồ banner lỏ (Hoàn 400,000 – 900,000 MC)",
+                    "weight": 83.0,
+                    "min": 400_000,
+                    "max": 900_000,
+                    "step": 50_000,
+                    "is_jackpot": False,
+                },
+                {
+                    "id": "t4_ticket_t5",
+                    "kind": "inventory",
+                    "label": "Vé Quay Bậc 5 Miễn Phí",
+                    "weight": 6.0,
+                    "item_id": "ticket_tier_5",
+                    "item_name": "🎟️ Vé Quay Bậc 5 Miễn Phí",
+                    "item_type": "ticket",
+                    "reward_pool": [],
+                    "is_jackpot": False,
+                },
+                {
+                    "id": "t4_role_30d",
+                    "kind": "inventory",
+                    "label": "Phiếu Role Custom (30 ngày)",
+                    "weight": 4.0,
+                    "item_id": "role_custom_30d",
+                    "item_name": "👑 Phiếu Role Custom (30 ngày)",
+                    "item_type": "role_voucher",
+                    "reward_pool": [],
+                    "is_jackpot": False,
+                },
+                {
+                    "id": "t4_owo_high",
+                    "kind": "inventory",
+                    "label": "Thẻ OwO Cao Cấp",
+                    "weight": 4.5,
+                    "item_id": "owo_high",
+                    "item_name": "🔮 Thẻ OwO Cao Cấp (15k–120k OwO)",
+                    "item_type": "owo_card",
+                    "reward_pool": pools["owo_high"],
+                    "is_jackpot": True,
+                },
+                {
+                    "id": "t4_miss",
+                    "kind": None,
+                    "label": "Chúc may mắn lần sau (Có cái nịt)",
+                    "weight": 2.5,
+                    "is_jackpot": False,
+                },
+            ],
+        },
+        {
+            "tier": 5,
+            "name": "Hũ Tối Thượng",
+            "emoji": "🌌",
+            "price": 10_000_000,
+            "ticket_item_id": "ticket_tier_5",
+            "entries": [
+                {
+                    "id": "t5_trash_coin",
+                    "kind": "coin_refund",
+                    "label": "Đồ banner lỏ (Hoàn 500,000 – 1,500,000 MC + EXP)",
+                    "weight": 90.0,
+                    "min": 500_000,
+                    "max": 1_500_000,
+                    "step": 100_000,
+                    "exp_min": 500,
+                    "exp_max": 1_500,
+                    "exp_step": 250,
+                    "is_jackpot": False,
+                },
+                {
+                    "id": "t5_owo_vip",
+                    "kind": "inventory",
+                    "label": "Thẻ OwO Random VIP",
+                    "weight": 5.0,
+                    "item_id": "owo_vip",
+                    "item_name": "🌟 Thẻ OwO Random VIP (15k–500k OwO)",
+                    "item_type": "owo_card",
+                    "reward_pool": pools["owo_vip"],
+                    "is_jackpot": True,
+                },
+                {
+                    "id": "t5_vnd_10k",
+                    "kind": "inventory",
+                    "label": "Thẻ VND 10,000đ",
+                    "weight": 3.0,
+                    "item_id": "vnd_10k",
+                    "item_name": "💵 Thẻ VND 10,000đ",
+                    "item_type": "vnd_card",
+                    "reward_pool": pools["vnd_10k"],
+                    "fallback_item_id": "owo_vip",
+                    "fallback_item_name": "🌟 Thẻ OwO Random VIP (15k–500k OwO)",
+                    "fallback_item_type": "owo_card",
+                    "fallback_reward_pool": pools["owo_vip"],
+                    "is_jackpot": True,
+                },
+                {
+                    "id": "t5_miss",
+                    "kind": None,
+                    "label": "Chúc may mắn lần sau (Có cái nịt)",
+                    "weight": 2.0,
+                    "is_jackpot": False,
+                },
+            ],
+        },
+    ]
+
+
+def _ensure_utc_datetime(raw: Any, *, fallback: datetime | None = None) -> datetime:
+    if isinstance(raw, datetime):
+        return raw.astimezone(UTC) if raw.tzinfo else raw.replace(tzinfo=UTC)
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return datetime.fromtimestamp(float(raw), tz=UTC)
+    if isinstance(raw, str) and raw.strip():
+        text = raw.strip()
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        try:
+            parsed = datetime.fromisoformat(text)
+            return (
+                parsed.astimezone(UTC)
+                if parsed.tzinfo
+                else parsed.replace(tzinfo=UTC)
+            )
+        except ValueError:
+            pass
+    return fallback if fallback is not None else datetime.now(UTC)
+
+
+@dataclass(slots=True)
+class GachaConfig:
+    guild_id: int
+    vnd_stock_remaining: int = 5
+    payout_log_channel_id: int | None = None
+    tiers: list[dict[str, Any]] = field(default_factory=default_gacha_tiers)
+
+    def __post_init__(self) -> None:
+        self.guild_id = int(self.guild_id)
+        try:
+            self.vnd_stock_remaining = max(0, int(self.vnd_stock_remaining))
+        except (TypeError, ValueError):
+            self.vnd_stock_remaining = 5
+        if self.payout_log_channel_id is not None:
+            try:
+                cid = int(self.payout_log_channel_id)
+                self.payout_log_channel_id = cid if cid > 0 else None
+            except (TypeError, ValueError):
+                self.payout_log_channel_id = None
+        if not isinstance(self.tiers, list) or len(self.tiers) != 5:
+            self.tiers = default_gacha_tiers()
+
+    def get_tier(self, tier_num: int) -> dict[str, Any]:
+        for spec in self.tiers:
+            if int(spec.get("tier", 0)) == int(tier_num):
+                return spec
+        return self.tiers[0]
+
+
+@dataclass(slots=True)
+class GachaInventoryItem:
+    guild_id: int
+    user_id: int
+    item_id: str
+    item_name: str
+    item_type: GachaItemType
+    source_tier: int = 1
+    quantity: int = 0
+    reward_pool: list[dict[str, Any]] = field(default_factory=list)
+    updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+
+    def __post_init__(self) -> None:
+        self.guild_id = int(self.guild_id)
+        self.user_id = int(self.user_id)
+        self.item_id = str(self.item_id).strip().lower()
+        self.item_name = str(self.item_name).strip() or self.item_id
+        raw_type = str(self.item_type).strip().lower()
+        if raw_type in ("owo_card", "vnd_card", "ticket", "role_voucher", "buff"):
+            self.item_type = raw_type  # type: ignore[assignment]
+        else:
+            self.item_type = "buff"
+        self.source_tier = max(1, min(5, int(self.source_tier or 1)))
+        self.quantity = max(0, int(self.quantity or 0))
+        self.reward_pool = (
+            [dict(entry) for entry in self.reward_pool if isinstance(entry, dict)]
+            if isinstance(self.reward_pool, list)
+            else []
+        )
+        self.updated_at = _ensure_utc_datetime(self.updated_at)
+
+
+@dataclass(slots=True)
+class GachaRedeemKey:
+    code: str
+    guild_id: int
+    user_id: int
+    key_type: GachaKeyType
+    card_id: str
+    title: str
+    source_tier: int
+    tier_label: str
+    reward_pool: list[dict[str, Any]] = field(default_factory=list)
+    status: GachaKeyStatus = "unused"
+    is_test_mode: bool = False
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    claimed_at: datetime | None = None
+    expires_at: datetime = field(
+        default_factory=lambda: datetime.now(UTC) + timedelta(days=7)
+    )
+
+    def __post_init__(self) -> None:
+        self.code = str(self.code).strip().upper()
+        self.guild_id = int(self.guild_id)
+        self.user_id = int(self.user_id)
+        self.key_type = "vnd" if str(self.key_type).strip().lower() == "vnd" else "owo"
+        self.card_id = str(self.card_id).strip().lower()
+        self.title = str(self.title).strip()
+        self.source_tier = max(1, min(5, int(self.source_tier or 1)))
+        self.tier_label = str(self.tier_label).strip()
+        self.reward_pool = (
+            [dict(entry) for entry in self.reward_pool if isinstance(entry, dict)]
+            if isinstance(self.reward_pool, list)
+            else []
+        )
+        self.status = (
+            "claimed" if str(self.status).strip().lower() == "claimed" else "unused"
+        )
+        self.is_test_mode = bool(self.is_test_mode)
+        self.created_at = _ensure_utc_datetime(self.created_at)
+        self.claimed_at = (
+            _ensure_utc_datetime(self.claimed_at)
+            if self.claimed_at is not None
+            else None
+        )
+        self.expires_at = _ensure_utc_datetime(
+            self.expires_at, fallback=self.created_at + timedelta(days=7)
+        )
+
+
+@dataclass(slots=True)
+class GachaPayoutClaim:
+    claim_id: str
+    guild_id: int
+    user_id: int
+    username: str
+    display_name: str
+    code: str
+    key_type: GachaKeyType
+    source_tier: int
+    tier_label: str
+    prize_label: str
+    prize_amount: int
+    is_test_mode: bool = False
+    payout_status: GachaPayoutStatus = "pending"
+    notified_discord: bool = False
+    paid_by: int | None = None
+    paid_at: datetime | None = None
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+
+    def __post_init__(self) -> None:
+        self.claim_id = str(self.claim_id).strip()
+        self.guild_id = int(self.guild_id)
+        self.user_id = int(self.user_id)
+        self.username = str(self.username or "").strip()
+        self.display_name = str(self.display_name or self.username).strip()
+        self.code = str(self.code).strip().upper()
+        self.key_type = "vnd" if str(self.key_type).strip().lower() == "vnd" else "owo"
+        self.source_tier = max(1, min(5, int(self.source_tier or 1)))
+        self.tier_label = str(self.tier_label or "").strip()
+        self.prize_label = str(self.prize_label or "").strip()
+        self.prize_amount = max(0, int(self.prize_amount or 0))
+        self.is_test_mode = bool(self.is_test_mode)
+        self.payout_status = (
+            "paid" if str(self.payout_status).strip().lower() == "paid" else "pending"
+        )
+        self.notified_discord = bool(self.notified_discord)
+        self.paid_by = (
+            int(self.paid_by) if self.paid_by is not None and int(self.paid_by) > 0 else None
+        )
+        self.paid_at = (
+            _ensure_utc_datetime(self.paid_at) if self.paid_at is not None else None
+        )
+        self.created_at = _ensure_utc_datetime(self.created_at)

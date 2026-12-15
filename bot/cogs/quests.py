@@ -497,7 +497,7 @@ class Quests(MoonCog):
     async def before_voice_quest_tick(self) -> None:
         await self.bot.wait_until_ready()
 
-    @hybrid("ECONOMY", name="quests", aliases=["nhiemvu", "nv"])
+    @hybrid("ECONOMY", name="quests", aliases=["nhiemvu", "nv"], with_app_command=False)
     async def quests(self, ctx: commands.Context[Any]) -> None:
         """Theo dõi 3 nhiệm vụ hằng ngày (reset 00:00 UTC+7) và nhận thưởng MoonCoin + XP."""
         guild = guild_of(ctx)

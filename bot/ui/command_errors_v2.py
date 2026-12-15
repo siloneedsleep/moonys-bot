@@ -42,6 +42,10 @@ MEMBER_V2_COMMANDS = frozenset(
         "tetconfig",
         "miniapp",
         "voan",
+        "gacha",
+        "inventory",
+        "use",
+        "gachaconfig",
     }
 )
 

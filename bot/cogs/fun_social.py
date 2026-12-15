@@ -620,7 +620,7 @@ class FunTools(commands.GroupCog, group_name="fun"):
         answer = self.bot.ledger.random.choice(["yes", "no", "later"])
         await card(ctx, "🎱", f"{question[:500]}\n{t(lang, 'owo.' + answer)}")
 
-    @hybrid()
+    @hybrid(name="dice", with_app_command=False)
     async def roll(
         self, ctx: commands.Context, sides: commands.Range[int, 2, 1_000_000] = 6
     ) -> None:
@@ -628,6 +628,15 @@ class FunTools(commands.GroupCog, group_name="fun"):
         await card(
             ctx, "🎲", f"{self.bot.ledger.random.randint(1, sides):,} / {sides:,}"
         )
+
+    @app_commands.command(name="roll", description="Tung xúc xắc.")
+    @app_commands.guild_only()
+    async def roll_slash(
+        self,
+        interaction: discord.Interaction,
+        sides: app_commands.Range[int, 2, 1_000_000] = 6,
+    ) -> None:
+        await self.invoke_fun(interaction, "dice", sides=sides)
 
     @hybrid()
     async def choose(self, ctx: commands.Context, *, options: str) -> None:

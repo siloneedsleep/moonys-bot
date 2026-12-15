@@ -10,6 +10,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from contextlib import AsyncExitStack
 from copy import deepcopy
 from dataclasses import asdict
+from datetime import UTC, datetime
 from typing import Any, Literal, TypeVar
 from urllib.parse import parse_qs, urlsplit
 from weakref import WeakValueDictionary
@@ -17,8 +18,8 @@ from weakref import WeakValueDictionary
 import aiosqlite
 import certifi
 from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorClientSession
-from pymongo import DESCENDING
-from pymongo.errors import ServerSelectionTimeoutError
+from pymongo import DESCENDING, ReturnDocument
+from pymongo.errors import DuplicateKeyError, ServerSelectionTimeoutError
 
 from bot.config import DEFAULT_LEVEL_UP_CHANNEL_ID, Settings
 
@@ -64,6 +65,10 @@ from bot.database.models import (
     CoupleData,
     DailyQuestProgress,
     EconomyLedger,
+    GachaConfig,
+    GachaInventoryItem,
+    GachaPayoutClaim,
+    GachaRedeemKey,
     GiveawayTemplateConfig,
     GreeterConfig,
     GuildConfig,
@@ -108,6 +113,7 @@ from bot.database.models import (
     VoiceAIConfig,
     VotePollRecord,
     WinterConfig,
+    default_gacha_tiers,
     default_tet_2027_schedules,
     normalize_redeem_code,
     redeem_code_key,
@@ -2148,6 +2154,79 @@ class Repository(ABC):
     ) -> list[UserBotBan]:
         raise NotImplementedError
 
+    @abstractmethod
+    async def get_gacha_config(self, guild_id: int) -> GachaConfig:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def upsert_gacha_config(self, config: GachaConfig) -> GachaConfig:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def reserve_gacha_vnd_stock(
+        self, guild_id: int, count: int = 1
+    ) -> bool:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def list_gacha_inventory(
+        self, guild_id: int, user_id: int
+    ) -> list[GachaInventoryItem]:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def add_gacha_inventory_item(
+        self, item: GachaInventoryItem
+    ) -> GachaInventoryItem:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def consume_gacha_inventory_item(
+        self,
+        guild_id: int,
+        user_id: int,
+        item_id: str,
+        count: int = 1,
+    ) -> GachaInventoryItem | None:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def create_gacha_redeem_key(
+        self, key: GachaRedeemKey
+    ) -> GachaRedeemKey:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def get_gacha_redeem_key(self, code: str) -> GachaRedeemKey | None:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def insert_gacha_payout_claim(
+        self, claim: GachaPayoutClaim
+    ) -> GachaPayoutClaim:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def get_gacha_payout_claim(
+        self, claim_id: str
+    ) -> GachaPayoutClaim | None:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def claim_unnotified_gacha_payouts(
+        self, limit: int = 25
+    ) -> list[GachaPayoutClaim]:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def mark_gacha_payout_paid(
+        self,
+        claim_id: str,
+        paid_by: int,
+        paid_at: datetime | None = None,
+    ) -> tuple[GachaPayoutClaim | None, bool]:
+        raise NotImplementedError
+
 
 class SQLiteTransaction(Transaction):
     def __init__(self, connection: aiosqlite.Connection) -> None:
@@ -2739,6 +2818,468 @@ class SQLiteRepository(Repository):
             )
             await conn.commit()
 
+    async def _ensure_gacha_tables_locked(self) -> None:
+        if getattr(self, "_gacha_tables_ready", False):
+            return
+        conn = self.tx.connection
+        await conn.executescript(
+            "CREATE TABLE IF NOT EXISTS gacha_configs ("
+            "guild_id INTEGER PRIMARY KEY, "
+            "vnd_stock_remaining INTEGER NOT NULL DEFAULT 5, "
+            "payout_log_channel_id INTEGER, "
+            "tiers_json TEXT NOT NULL);"
+            "CREATE TABLE IF NOT EXISTS user_gacha_inventory ("
+            "guild_id INTEGER NOT NULL, "
+            "user_id INTEGER NOT NULL, "
+            "item_id TEXT NOT NULL, "
+            "item_name TEXT NOT NULL, "
+            "item_type TEXT NOT NULL, "
+            "source_tier INTEGER NOT NULL DEFAULT 1, "
+            "quantity INTEGER NOT NULL DEFAULT 0, "
+            "reward_pool_json TEXT NOT NULL DEFAULT '[]', "
+            "updated_at REAL NOT NULL DEFAULT 0, "
+            "PRIMARY KEY(guild_id, user_id, item_id));"
+            "CREATE TABLE IF NOT EXISTS gacha_redeem_keys ("
+            "code TEXT PRIMARY KEY, "
+            "guild_id INTEGER NOT NULL, "
+            "user_id INTEGER NOT NULL, "
+            "key_type TEXT NOT NULL, "
+            "card_id TEXT NOT NULL, "
+            "title TEXT NOT NULL, "
+            "source_tier INTEGER NOT NULL DEFAULT 1, "
+            "tier_label TEXT NOT NULL, "
+            "reward_pool_json TEXT NOT NULL DEFAULT '[]', "
+            "status TEXT NOT NULL DEFAULT 'unused', "
+            "is_test_mode INTEGER NOT NULL DEFAULT 0, "
+            "created_at REAL NOT NULL, "
+            "claimed_at REAL, "
+            "expires_at REAL NOT NULL);"
+            "CREATE TABLE IF NOT EXISTS gacha_payout_claims ("
+            "claim_id TEXT PRIMARY KEY, "
+            "guild_id INTEGER NOT NULL, "
+            "user_id INTEGER NOT NULL, "
+            "username TEXT NOT NULL, "
+            "display_name TEXT NOT NULL, "
+            "code TEXT NOT NULL, "
+            "key_type TEXT NOT NULL, "
+            "source_tier INTEGER NOT NULL DEFAULT 1, "
+            "tier_label TEXT NOT NULL, "
+            "prize_label TEXT NOT NULL, "
+            "prize_amount INTEGER NOT NULL DEFAULT 0, "
+            "is_test_mode INTEGER NOT NULL DEFAULT 0, "
+            "payout_status TEXT NOT NULL DEFAULT 'pending', "
+            "notified_discord INTEGER NOT NULL DEFAULT 0, "
+            "paid_by INTEGER, "
+            "paid_at REAL, "
+            "created_at REAL NOT NULL);"
+        )
+        self._gacha_tables_ready = True
+
+    async def get_gacha_config(self, guild_id: int) -> GachaConfig:
+        gid = int(guild_id)
+        async with self.lock:
+            await self._ensure_gacha_tables_locked()
+            conn = self.tx.connection
+            async with conn.execute(
+                "SELECT vnd_stock_remaining, payout_log_channel_id, tiers_json "
+                "FROM gacha_configs WHERE guild_id=?",
+                (gid,),
+            ) as cur:
+                row = await cur.fetchone()
+            if row is None:
+                default_cfg = GachaConfig(guild_id=gid)
+                await conn.execute(
+                    "INSERT INTO gacha_configs "
+                    "(guild_id, vnd_stock_remaining, payout_log_channel_id, tiers_json) "
+                    "VALUES (?, ?, ?, ?)",
+                    (
+                        gid,
+                        default_cfg.vnd_stock_remaining,
+                        default_cfg.payout_log_channel_id,
+                        json.dumps(default_cfg.tiers),
+                    ),
+                )
+                await conn.commit()
+                return default_cfg
+        return GachaConfig(
+            guild_id=gid,
+            vnd_stock_remaining=int(row[0]),
+            payout_log_channel_id=int(row[1]) if row[1] is not None else None,
+            tiers=json.loads(row[2]) if row[2] else default_gacha_tiers(),
+        )
+
+    async def upsert_gacha_config(self, config: GachaConfig) -> GachaConfig:
+        config.__post_init__()
+        async with self.lock:
+            await self._ensure_gacha_tables_locked()
+            conn = self.tx.connection
+            await conn.execute(
+                "INSERT INTO gacha_configs "
+                "(guild_id, vnd_stock_remaining, payout_log_channel_id, tiers_json) "
+                "VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(guild_id) DO UPDATE SET "
+                "vnd_stock_remaining=excluded.vnd_stock_remaining, "
+                "payout_log_channel_id=excluded.payout_log_channel_id, "
+                "tiers_json=excluded.tiers_json",
+                (
+                    config.guild_id,
+                    config.vnd_stock_remaining,
+                    config.payout_log_channel_id,
+                    json.dumps(config.tiers),
+                ),
+            )
+            await conn.commit()
+        return deepcopy(config)
+
+    async def reserve_gacha_vnd_stock(
+        self, guild_id: int, count: int = 1
+    ) -> bool:
+        gid = int(guild_id)
+        need = max(1, int(count))
+        await self.get_gacha_config(gid)
+        async with self.lock:
+            await self._ensure_gacha_tables_locked()
+            conn = self.tx.connection
+            cur = await conn.execute(
+                "UPDATE gacha_configs SET vnd_stock_remaining = vnd_stock_remaining - ? "
+                "WHERE guild_id=? AND vnd_stock_remaining >= ?",
+                (need, gid, need),
+            )
+            await conn.commit()
+            return bool(cur.rowcount and cur.rowcount > 0)
+
+    async def list_gacha_inventory(
+        self, guild_id: int, user_id: int
+    ) -> list[GachaInventoryItem]:
+        gid = int(guild_id)
+        uid = int(user_id)
+        async with self.lock:
+            await self._ensure_gacha_tables_locked()
+            conn = self.tx.connection
+            async with conn.execute(
+                "SELECT item_id, item_name, item_type, source_tier, quantity, "
+                "reward_pool_json, updated_at "
+                "FROM user_gacha_inventory "
+                "WHERE guild_id=? AND user_id=? AND quantity > 0 "
+                "ORDER BY source_tier DESC, item_id ASC",
+                (gid, uid),
+            ) as cur:
+                rows = await cur.fetchall()
+        return [
+            GachaInventoryItem(
+                guild_id=gid,
+                user_id=uid,
+                item_id=str(r[0]),
+                item_name=str(r[1]),
+                item_type=r[2],
+                source_tier=int(r[3]),
+                quantity=int(r[4]),
+                reward_pool=json.loads(r[5]) if r[5] else [],
+                updated_at=float(r[6] or 0.0),  # type: ignore[arg-type]
+            )
+            for r in rows
+        ]
+
+    async def add_gacha_inventory_item(
+        self, item: GachaInventoryItem
+    ) -> GachaInventoryItem:
+        item.__post_init__()
+        add_qty = max(1, int(item.quantity or 1))
+        stamp = item.updated_at.timestamp()
+        async with self.lock:
+            await self._ensure_gacha_tables_locked()
+            conn = self.tx.connection
+            await conn.execute(
+                "INSERT INTO user_gacha_inventory "
+                "(guild_id, user_id, item_id, item_name, item_type, source_tier, "
+                "quantity, reward_pool_json, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(guild_id, user_id, item_id) DO UPDATE SET "
+                "item_name=excluded.item_name, "
+                "item_type=excluded.item_type, "
+                "source_tier=excluded.source_tier, "
+                "quantity=user_gacha_inventory.quantity + excluded.quantity, "
+                "reward_pool_json=excluded.reward_pool_json, "
+                "updated_at=excluded.updated_at",
+                (
+                    item.guild_id,
+                    item.user_id,
+                    item.item_id,
+                    item.item_name,
+                    item.item_type,
+                    item.source_tier,
+                    add_qty,
+                    json.dumps(item.reward_pool),
+                    stamp,
+                ),
+            )
+            async with conn.execute(
+                "SELECT quantity FROM user_gacha_inventory "
+                "WHERE guild_id=? AND user_id=? AND item_id=?",
+                (item.guild_id, item.user_id, item.item_id),
+            ) as cur:
+                row = await cur.fetchone()
+            await conn.commit()
+        out = deepcopy(item)
+        out.quantity = int(row[0]) if row else add_qty
+        return out
+
+    async def consume_gacha_inventory_item(
+        self,
+        guild_id: int,
+        user_id: int,
+        item_id: str,
+        count: int = 1,
+    ) -> GachaInventoryItem | None:
+        gid = int(guild_id)
+        uid = int(user_id)
+        norm_id = str(item_id).strip().lower()
+        need = max(1, int(count))
+        now_ts = datetime.now(UTC).timestamp()
+        async with self.lock:
+            await self._ensure_gacha_tables_locked()
+            conn = self.tx.connection
+            async with conn.execute(
+                "SELECT item_name, item_type, source_tier, quantity, reward_pool_json "
+                "FROM user_gacha_inventory "
+                "WHERE guild_id=? AND user_id=? AND item_id=?",
+                (gid, uid, norm_id),
+            ) as cur:
+                row = await cur.fetchone()
+            if row is None or int(row[3]) < need:
+                return None
+            new_qty = int(row[3]) - need
+            if new_qty <= 0:
+                await conn.execute(
+                    "DELETE FROM user_gacha_inventory "
+                    "WHERE guild_id=? AND user_id=? AND item_id=?",
+                    (gid, uid, norm_id),
+                )
+            else:
+                await conn.execute(
+                    "UPDATE user_gacha_inventory SET quantity=?, updated_at=? "
+                    "WHERE guild_id=? AND user_id=? AND item_id=?",
+                    (new_qty, now_ts, gid, uid, norm_id),
+                )
+            await conn.commit()
+        return GachaInventoryItem(
+            guild_id=gid,
+            user_id=uid,
+            item_id=norm_id,
+            item_name=str(row[0]),
+            item_type=row[1],
+            source_tier=int(row[2]),
+            quantity=new_qty,
+            reward_pool=json.loads(row[4]) if row[4] else [],
+            updated_at=now_ts,  # type: ignore[arg-type]
+        )
+
+    async def create_gacha_redeem_key(
+        self, key: GachaRedeemKey
+    ) -> GachaRedeemKey:
+        key.__post_init__()
+        async with self.lock:
+            await self._ensure_gacha_tables_locked()
+            conn = self.tx.connection
+            try:
+                await conn.execute(
+                    "INSERT INTO gacha_redeem_keys "
+                    "(code, guild_id, user_id, key_type, card_id, title, source_tier, "
+                    "tier_label, reward_pool_json, status, is_test_mode, created_at, "
+                    "claimed_at, expires_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        key.code,
+                        key.guild_id,
+                        key.user_id,
+                        key.key_type,
+                        key.card_id,
+                        key.title,
+                        key.source_tier,
+                        key.tier_label,
+                        json.dumps(key.reward_pool),
+                        key.status,
+                        int(key.is_test_mode),
+                        key.created_at.timestamp(),
+                        key.claimed_at.timestamp() if key.claimed_at else None,
+                        key.expires_at.timestamp(),
+                    ),
+                )
+                await conn.commit()
+            except aiosqlite.IntegrityError as exc:
+                raise ValueError("duplicate_gacha_redeem_code") from exc
+        return deepcopy(key)
+
+    async def get_gacha_redeem_key(self, code: str) -> GachaRedeemKey | None:
+        norm = str(code).strip().upper()
+        now_ts = datetime.now(UTC).timestamp()
+        async with self.lock:
+            await self._ensure_gacha_tables_locked()
+            conn = self.tx.connection
+            async with conn.execute(
+                "SELECT code, guild_id, user_id, key_type, card_id, title, source_tier, "
+                "tier_label, reward_pool_json, status, is_test_mode, created_at, "
+                "claimed_at, expires_at "
+                "FROM gacha_redeem_keys WHERE code=?",
+                (norm,),
+            ) as cur:
+                row = await cur.fetchone()
+        if row is None or float(row[13]) <= now_ts:
+            return None
+        return GachaRedeemKey(
+            code=str(row[0]),
+            guild_id=int(row[1]),
+            user_id=int(row[2]),
+            key_type=row[3],
+            card_id=str(row[4]),
+            title=str(row[5]),
+            source_tier=int(row[6]),
+            tier_label=str(row[7]),
+            reward_pool=json.loads(row[8]) if row[8] else [],
+            status=row[9],
+            is_test_mode=bool(row[10]),
+            created_at=float(row[11]),  # type: ignore[arg-type]
+            claimed_at=float(row[12]) if row[12] is not None else None,  # type: ignore[arg-type]
+            expires_at=float(row[13]),  # type: ignore[arg-type]
+        )
+
+    @staticmethod
+    def _row_to_gacha_claim(row: Sequence[Any]) -> GachaPayoutClaim:
+        return GachaPayoutClaim(
+            claim_id=str(row[0]),
+            guild_id=int(row[1]),
+            user_id=int(row[2]),
+            username=str(row[3]),
+            display_name=str(row[4]),
+            code=str(row[5]),
+            key_type=row[6],
+            source_tier=int(row[7]),
+            tier_label=str(row[8]),
+            prize_label=str(row[9]),
+            prize_amount=int(row[10]),
+            is_test_mode=bool(row[11]),
+            payout_status=row[12],
+            notified_discord=bool(row[13]),
+            paid_by=int(row[14]) if row[14] is not None else None,
+            paid_at=float(row[15]) if row[15] is not None else None,  # type: ignore[arg-type]
+            created_at=float(row[16]),  # type: ignore[arg-type]
+        )
+
+    async def insert_gacha_payout_claim(
+        self, claim: GachaPayoutClaim
+    ) -> GachaPayoutClaim:
+        claim.__post_init__()
+        async with self.lock:
+            await self._ensure_gacha_tables_locked()
+            conn = self.tx.connection
+            await conn.execute(
+                "INSERT INTO gacha_payout_claims "
+                "(claim_id, guild_id, user_id, username, display_name, code, key_type, "
+                "source_tier, tier_label, prize_label, prize_amount, is_test_mode, "
+                "payout_status, notified_discord, paid_by, paid_at, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    claim.claim_id,
+                    claim.guild_id,
+                    claim.user_id,
+                    claim.username,
+                    claim.display_name,
+                    claim.code,
+                    claim.key_type,
+                    claim.source_tier,
+                    claim.tier_label,
+                    claim.prize_label,
+                    claim.prize_amount,
+                    int(claim.is_test_mode),
+                    claim.payout_status,
+                    int(claim.notified_discord),
+                    claim.paid_by,
+                    claim.paid_at.timestamp() if claim.paid_at else None,
+                    claim.created_at.timestamp(),
+                ),
+            )
+            await conn.commit()
+        return deepcopy(claim)
+
+    async def get_gacha_payout_claim(
+        self, claim_id: str
+    ) -> GachaPayoutClaim | None:
+        cid = str(claim_id).strip()
+        async with self.lock:
+            await self._ensure_gacha_tables_locked()
+            conn = self.tx.connection
+            async with conn.execute(
+                "SELECT claim_id, guild_id, user_id, username, display_name, code, "
+                "key_type, source_tier, tier_label, prize_label, prize_amount, "
+                "is_test_mode, payout_status, notified_discord, paid_by, paid_at, created_at "
+                "FROM gacha_payout_claims WHERE claim_id=?",
+                (cid,),
+            ) as cur:
+                row = await cur.fetchone()
+        return self._row_to_gacha_claim(row) if row is not None else None
+
+    async def claim_unnotified_gacha_payouts(
+        self, limit: int = 25
+    ) -> list[GachaPayoutClaim]:
+        cap = max(1, min(100, int(limit)))
+        claimed: list[GachaPayoutClaim] = []
+        async with self.lock:
+            await self._ensure_gacha_tables_locked()
+            conn = self.tx.connection
+            async with conn.execute(
+                "SELECT claim_id, guild_id, user_id, username, display_name, code, "
+                "key_type, source_tier, tier_label, prize_label, prize_amount, "
+                "is_test_mode, payout_status, notified_discord, paid_by, paid_at, created_at "
+                "FROM gacha_payout_claims WHERE notified_discord=0 "
+                "ORDER BY created_at ASC LIMIT ?",
+                (cap,),
+            ) as cur:
+                rows = await cur.fetchall()
+            for r in rows:
+                upd = await conn.execute(
+                    "UPDATE gacha_payout_claims SET notified_discord=1 "
+                    "WHERE claim_id=? AND notified_discord=0",
+                    (str(r[0]),),
+                )
+                if upd.rowcount and upd.rowcount > 0:
+                    item = self._row_to_gacha_claim(r)
+                    item.notified_discord = True
+                    claimed.append(item)
+            if claimed:
+                await conn.commit()
+        return claimed
+
+    async def mark_gacha_payout_paid(
+        self,
+        claim_id: str,
+        paid_by: int,
+        paid_at: datetime | None = None,
+    ) -> tuple[GachaPayoutClaim | None, bool]:
+        cid = str(claim_id).strip()
+        stamp = (paid_at or datetime.now(UTC)).astimezone(UTC)
+        newly_paid = False
+        async with self.lock:
+            await self._ensure_gacha_tables_locked()
+            conn = self.tx.connection
+            upd = await conn.execute(
+                "UPDATE gacha_payout_claims "
+                "SET payout_status='paid', paid_by=?, paid_at=? "
+                "WHERE claim_id=? AND payout_status != 'paid'",
+                (int(paid_by), stamp.timestamp(), cid),
+            )
+            if upd.rowcount and upd.rowcount > 0:
+                newly_paid = True
+                await conn.commit()
+            async with conn.execute(
+                "SELECT claim_id, guild_id, user_id, username, display_name, code, "
+                "key_type, source_tier, tier_label, prize_label, prize_amount, "
+                "is_test_mode, payout_status, notified_discord, paid_by, paid_at, created_at "
+                "FROM gacha_payout_claims WHERE claim_id=?",
+                (cid,),
+            ) as cur:
+                row = await cur.fetchone()
+        return (self._row_to_gacha_claim(row) if row is not None else None, newly_paid)
+
 
 class MongoTransaction(Transaction):
     def __init__(self, collection: Any, session: AsyncIOMotorClientSession) -> None:
@@ -3279,6 +3820,336 @@ class MongoRepository(Repository):
             {"$set": {"notified_5m": True}},
         )
 
+    @staticmethod
+    def _doc_to_gacha_config(gid: int, doc: Document | None) -> GachaConfig:
+        if not doc:
+            return GachaConfig(guild_id=gid)
+        raw_ch = doc.get("payout_log_channel_id")
+        return GachaConfig(
+            guild_id=gid,
+            vnd_stock_remaining=int(doc.get("vnd_stock_remaining", 5) or 0),
+            payout_log_channel_id=(
+                int(raw_ch) if raw_ch is not None and int(raw_ch) > 0 else None
+            ),
+            tiers=doc.get("tiers") or default_gacha_tiers(),
+        )
+
+    async def get_gacha_config(self, guild_id: int) -> GachaConfig:
+        gid = int(guild_id)
+        col = self.database["gacha_configs"]
+        doc = await col.find_one({"guild_id": {"$in": [gid, str(gid)]}})
+        if doc is None:
+            default_cfg = GachaConfig(guild_id=gid)
+            await col.update_one(
+                {"guild_id": gid},
+                {
+                    "$setOnInsert": {
+                        "guild_id": gid,
+                        "vnd_stock_remaining": default_cfg.vnd_stock_remaining,
+                        "payout_log_channel_id": default_cfg.payout_log_channel_id,
+                        "tiers": default_cfg.tiers,
+                    }
+                },
+                upsert=True,
+            )
+            doc = await col.find_one({"guild_id": {"$in": [gid, str(gid)]}})
+        return self._doc_to_gacha_config(gid, doc)
+
+    async def upsert_gacha_config(self, config: GachaConfig) -> GachaConfig:
+        config.__post_init__()
+        gid = config.guild_id
+        col = self.database["gacha_configs"]
+        await col.update_one(
+            {"guild_id": {"$in": [gid, str(gid)]}},
+            {
+                "$set": {
+                    "guild_id": gid,
+                    "vnd_stock_remaining": config.vnd_stock_remaining,
+                    "payout_log_channel_id": config.payout_log_channel_id,
+                    "tiers": config.tiers,
+                }
+            },
+            upsert=True,
+        )
+        return deepcopy(config)
+
+    async def reserve_gacha_vnd_stock(
+        self, guild_id: int, count: int = 1
+    ) -> bool:
+        gid = int(guild_id)
+        need = max(1, int(count))
+        await self.get_gacha_config(gid)
+        res = await self.database["gacha_configs"].update_one(
+            {
+                "guild_id": {"$in": [gid, str(gid)]},
+                "vnd_stock_remaining": {"$gte": need},
+            },
+            {"$inc": {"vnd_stock_remaining": -need}},
+        )
+        return bool(res.modified_count and res.modified_count > 0)
+
+    @staticmethod
+    def _doc_to_gacha_inventory(doc: Document) -> GachaInventoryItem:
+        return GachaInventoryItem(
+            guild_id=int(doc["guild_id"]),
+            user_id=int(doc["user_id"]),
+            item_id=str(doc["item_id"]),
+            item_name=str(doc.get("item_name") or doc["item_id"]),
+            item_type=doc.get("item_type", "buff"),
+            source_tier=int(doc.get("source_tier", 1) or 1),
+            quantity=int(doc.get("quantity", 0) or 0),
+            reward_pool=doc.get("reward_pool") or [],
+            updated_at=doc.get("updated_at") or datetime.now(UTC),
+        )
+
+    async def list_gacha_inventory(
+        self, guild_id: int, user_id: int
+    ) -> list[GachaInventoryItem]:
+        gid = int(guild_id)
+        uid = int(user_id)
+        col = self.database["user_gacha_inventory"]
+        docs = (
+            await col.find(
+                {
+                    "guild_id": {"$in": [gid, str(gid)]},
+                    "user_id": {"$in": [uid, str(uid)]},
+                    "quantity": {"$gt": 0},
+                }
+            )
+            .sort([("source_tier", DESCENDING), ("item_id", 1)])
+            .to_list(length=200)
+        )
+        return [self._doc_to_gacha_inventory(d) for d in docs]
+
+    async def add_gacha_inventory_item(
+        self, item: GachaInventoryItem
+    ) -> GachaInventoryItem:
+        item.__post_init__()
+        add_qty = max(1, int(item.quantity or 1))
+        col = self.database["user_gacha_inventory"]
+        doc = await col.find_one_and_update(
+            {
+                "guild_id": {"$in": [item.guild_id, str(item.guild_id)]},
+                "user_id": {"$in": [item.user_id, str(item.user_id)]},
+                "item_id": item.item_id,
+            },
+            {
+                "$set": {
+                    "guild_id": item.guild_id,
+                    "user_id": item.user_id,
+                    "item_id": item.item_id,
+                    "item_name": item.item_name,
+                    "item_type": item.item_type,
+                    "source_tier": item.source_tier,
+                    "reward_pool": item.reward_pool,
+                    "updated_at": item.updated_at,
+                },
+                "$inc": {"quantity": add_qty},
+            },
+            upsert=True,
+            return_document=ReturnDocument.AFTER,
+        )
+        if doc is None:
+            out = deepcopy(item)
+            out.quantity = add_qty
+            return out
+        return self._doc_to_gacha_inventory(doc)
+
+    async def consume_gacha_inventory_item(
+        self,
+        guild_id: int,
+        user_id: int,
+        item_id: str,
+        count: int = 1,
+    ) -> GachaInventoryItem | None:
+        gid = int(guild_id)
+        uid = int(user_id)
+        norm_id = str(item_id).strip().lower()
+        need = max(1, int(count))
+        now_dt = datetime.now(UTC)
+        col = self.database["user_gacha_inventory"]
+        doc = await col.find_one_and_update(
+            {
+                "guild_id": {"$in": [gid, str(gid)]},
+                "user_id": {"$in": [uid, str(uid)]},
+                "item_id": norm_id,
+                "quantity": {"$gte": need},
+            },
+            {
+                "$inc": {"quantity": -need},
+                "$set": {"updated_at": now_dt},
+            },
+            return_document=ReturnDocument.AFTER,
+        )
+        if doc is None:
+            return None
+        updated = self._doc_to_gacha_inventory(doc)
+        if updated.quantity <= 0:
+            await col.delete_one({"_id": doc["_id"], "quantity": {"$lte": 0}})
+        return updated
+
+    @staticmethod
+    def _doc_to_gacha_key(doc: Document) -> GachaRedeemKey:
+        return GachaRedeemKey(
+            code=str(doc["code"]),
+            guild_id=int(doc["guild_id"]),
+            user_id=int(doc["user_id"]),
+            key_type=doc.get("key_type", "owo"),
+            card_id=str(doc.get("card_id") or ""),
+            title=str(doc.get("title") or ""),
+            source_tier=int(doc.get("source_tier", 1) or 1),
+            tier_label=str(doc.get("tier_label") or ""),
+            reward_pool=doc.get("reward_pool") or [],
+            status=doc.get("status", "unused"),
+            is_test_mode=bool(doc.get("is_test_mode", False)),
+            created_at=doc.get("created_at") or datetime.now(UTC),
+            claimed_at=doc.get("claimed_at"),
+            expires_at=doc.get("expires_at") or datetime.now(UTC),
+        )
+
+    async def create_gacha_redeem_key(
+        self, key: GachaRedeemKey
+    ) -> GachaRedeemKey:
+        key.__post_init__()
+        col = self.database["gacha_redeem_keys"]
+        payload: Document = {
+            "code": key.code,
+            "guild_id": key.guild_id,
+            "user_id": key.user_id,
+            "key_type": key.key_type,
+            "card_id": key.card_id,
+            "title": key.title,
+            "source_tier": key.source_tier,
+            "tier_label": key.tier_label,
+            "reward_pool": key.reward_pool,
+            "status": key.status,
+            "is_test_mode": key.is_test_mode,
+            "created_at": key.created_at,
+            "claimed_at": key.claimed_at,
+            "expires_at": key.expires_at,
+        }
+        try:
+            await col.insert_one(payload)
+        except DuplicateKeyError as exc:
+            raise ValueError("duplicate_gacha_redeem_code") from exc
+        return deepcopy(key)
+
+    async def get_gacha_redeem_key(self, code: str) -> GachaRedeemKey | None:
+        norm = str(code).strip().upper()
+        doc = await self.database["gacha_redeem_keys"].find_one({"code": norm})
+        if doc is None:
+            return None
+        parsed = self._doc_to_gacha_key(doc)
+        if parsed.expires_at <= datetime.now(UTC):
+            return None
+        return parsed
+
+    @staticmethod
+    def _doc_to_gacha_claim(doc: Document) -> GachaPayoutClaim:
+        raw_paid_by = doc.get("paid_by")
+        return GachaPayoutClaim(
+            claim_id=str(doc["claim_id"]),
+            guild_id=int(doc.get("guild_id") or 0),
+            user_id=int(doc.get("user_id") or 0),
+            username=str(doc.get("username") or ""),
+            display_name=str(doc.get("display_name") or doc.get("username") or ""),
+            code=str(doc.get("code") or ""),
+            key_type=doc.get("key_type", "owo"),
+            source_tier=int(doc.get("source_tier", 1) or 1),
+            tier_label=str(doc.get("tier_label") or ""),
+            prize_label=str(doc.get("prize_label") or ""),
+            prize_amount=int(doc.get("prize_amount", 0) or 0),
+            is_test_mode=bool(doc.get("is_test_mode", False)),
+            payout_status=doc.get("payout_status", "pending"),
+            notified_discord=bool(doc.get("notified_discord", False)),
+            paid_by=(
+                int(raw_paid_by)
+                if raw_paid_by is not None and str(raw_paid_by).strip().isdigit()
+                else None
+            ),
+            paid_at=doc.get("paid_at"),
+            created_at=doc.get("created_at") or datetime.now(UTC),
+        )
+
+    async def insert_gacha_payout_claim(
+        self, claim: GachaPayoutClaim
+    ) -> GachaPayoutClaim:
+        claim.__post_init__()
+        payload: Document = {
+            "claim_id": claim.claim_id,
+            "guild_id": claim.guild_id,
+            "user_id": claim.user_id,
+            "username": claim.username,
+            "display_name": claim.display_name,
+            "code": claim.code,
+            "key_type": claim.key_type,
+            "source_tier": claim.source_tier,
+            "tier_label": claim.tier_label,
+            "prize_label": claim.prize_label,
+            "prize_amount": claim.prize_amount,
+            "is_test_mode": claim.is_test_mode,
+            "payout_status": claim.payout_status,
+            "notified_discord": claim.notified_discord,
+            "paid_by": claim.paid_by,
+            "paid_at": claim.paid_at,
+            "created_at": claim.created_at,
+        }
+        await self.database["gacha_payout_claims"].insert_one(payload)
+        return deepcopy(claim)
+
+    async def get_gacha_payout_claim(
+        self, claim_id: str
+    ) -> GachaPayoutClaim | None:
+        cid = str(claim_id).strip()
+        doc = await self.database["gacha_payout_claims"].find_one({"claim_id": cid})
+        return self._doc_to_gacha_claim(doc) if doc is not None else None
+
+    async def claim_unnotified_gacha_payouts(
+        self, limit: int = 25
+    ) -> list[GachaPayoutClaim]:
+        cap = max(1, min(100, int(limit)))
+        col = self.database["gacha_payout_claims"]
+        claimed: list[GachaPayoutClaim] = []
+        for _ in range(cap):
+            doc = await col.find_one_and_update(
+                {"notified_discord": {"$ne": True}},
+                {"$set": {"notified_discord": True}},
+                sort=[("created_at", 1)],
+                return_document=ReturnDocument.AFTER,
+            )
+            if doc is None:
+                break
+            claimed.append(self._doc_to_gacha_claim(doc))
+        return claimed
+
+    async def mark_gacha_payout_paid(
+        self,
+        claim_id: str,
+        paid_by: int,
+        paid_at: datetime | None = None,
+    ) -> tuple[GachaPayoutClaim | None, bool]:
+        cid = str(claim_id).strip()
+        stamp = (paid_at or datetime.now(UTC)).astimezone(UTC)
+        col = self.database["gacha_payout_claims"]
+        updated_doc = await col.find_one_and_update(
+            {"claim_id": cid, "payout_status": {"$ne": "paid"}},
+            {
+                "$set": {
+                    "payout_status": "paid",
+                    "paid_by": int(paid_by),
+                    "paid_at": stamp,
+                }
+            },
+            return_document=ReturnDocument.AFTER,
+        )
+        if updated_doc is not None:
+            return self._doc_to_gacha_claim(updated_doc), True
+        existing_doc = await col.find_one({"claim_id": cid})
+        return (
+            self._doc_to_gacha_claim(existing_doc) if existing_doc is not None else None,
+            False,
+        )
+
 
 def _mongo_client_kwargs(uri: str) -> dict[str, Any]:
     kwargs: dict[str, Any] = {"serverSelectionTimeoutMS": 15000}
@@ -3340,6 +4211,19 @@ async def open_repository(settings: Settings) -> Repository:
             await repo.database["tet_event_reminders"].create_index(
                 [("guild_id", 1), ("event_key", 1), ("user_id", 1)], unique=True
             )
+            await repo.database["gacha_configs"].create_index(
+                [("guild_id", 1)], unique=True
+            )
+            await repo.database["user_gacha_inventory"].create_index(
+                [("guild_id", 1), ("user_id", 1), ("item_id", 1)], unique=True
+            )
+            keys_col = repo.database["gacha_redeem_keys"]
+            await keys_col.create_index([("code", 1)], unique=True)
+            await keys_col.create_index([("expires_at", 1)], expireAfterSeconds=0)
+            await keys_col.create_index([("guild_id", 1), ("user_id", 1)])
+            claims_col = repo.database["gacha_payout_claims"]
+            await claims_col.create_index([("claim_id", 1)], unique=True)
+            await claims_col.create_index([("notified_discord", 1), ("created_at", 1)])
             return repo
         except BaseException:
             client.close()
@@ -3398,6 +4282,55 @@ async def open_repository(settings: Settings) -> Repository:
             "subscribed_at REAL NOT NULL DEFAULT 0, "
             "notified_5m INTEGER NOT NULL DEFAULT 0, "
             "PRIMARY KEY(guild_id, event_key, user_id));"
+            "CREATE TABLE IF NOT EXISTS gacha_configs ("
+            "guild_id INTEGER PRIMARY KEY, "
+            "vnd_stock_remaining INTEGER NOT NULL DEFAULT 5, "
+            "payout_log_channel_id INTEGER, "
+            "tiers_json TEXT NOT NULL);"
+            "CREATE TABLE IF NOT EXISTS user_gacha_inventory ("
+            "guild_id INTEGER NOT NULL, "
+            "user_id INTEGER NOT NULL, "
+            "item_id TEXT NOT NULL, "
+            "item_name TEXT NOT NULL, "
+            "item_type TEXT NOT NULL, "
+            "source_tier INTEGER NOT NULL DEFAULT 1, "
+            "quantity INTEGER NOT NULL DEFAULT 0, "
+            "reward_pool_json TEXT NOT NULL DEFAULT '[]', "
+            "updated_at REAL NOT NULL DEFAULT 0, "
+            "PRIMARY KEY(guild_id, user_id, item_id));"
+            "CREATE TABLE IF NOT EXISTS gacha_redeem_keys ("
+            "code TEXT PRIMARY KEY, "
+            "guild_id INTEGER NOT NULL, "
+            "user_id INTEGER NOT NULL, "
+            "key_type TEXT NOT NULL, "
+            "card_id TEXT NOT NULL, "
+            "title TEXT NOT NULL, "
+            "source_tier INTEGER NOT NULL DEFAULT 1, "
+            "tier_label TEXT NOT NULL, "
+            "reward_pool_json TEXT NOT NULL DEFAULT '[]', "
+            "status TEXT NOT NULL DEFAULT 'unused', "
+            "is_test_mode INTEGER NOT NULL DEFAULT 0, "
+            "created_at REAL NOT NULL, "
+            "claimed_at REAL, "
+            "expires_at REAL NOT NULL);"
+            "CREATE TABLE IF NOT EXISTS gacha_payout_claims ("
+            "claim_id TEXT PRIMARY KEY, "
+            "guild_id INTEGER NOT NULL, "
+            "user_id INTEGER NOT NULL, "
+            "username TEXT NOT NULL, "
+            "display_name TEXT NOT NULL, "
+            "code TEXT NOT NULL, "
+            "key_type TEXT NOT NULL, "
+            "source_tier INTEGER NOT NULL DEFAULT 1, "
+            "tier_label TEXT NOT NULL, "
+            "prize_label TEXT NOT NULL, "
+            "prize_amount INTEGER NOT NULL DEFAULT 0, "
+            "is_test_mode INTEGER NOT NULL DEFAULT 0, "
+            "payout_status TEXT NOT NULL DEFAULT 'pending', "
+            "notified_discord INTEGER NOT NULL DEFAULT 0, "
+            "paid_by INTEGER, "
+            "paid_at REAL, "
+            "created_at REAL NOT NULL);"
         )
         async with connection.execute("PRAGMA table_info(user_economy)") as cursor:
             existing_cols = {str(row[1]).lower() for row in await cursor.fetchall()}

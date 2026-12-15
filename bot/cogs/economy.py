@@ -637,7 +637,7 @@ class Economy(MoonCog):
             "Gán role màu cá nhân", member.add_roles(role, reason="Cửa hàng Moonys")
         )
 
-    @hybrid("ECONOMY", aliases=["inventory"], with_app_command=False)
+    @hybrid("ECONOMY", name="econinv", with_app_command=False, hidden=True)
     async def inv(self, ctx: commands.Context) -> None:
         """Xem vật phẩm, hộp và mảnh vũ khí trong túi đồ."""
         guild = guild_of(ctx)
@@ -668,7 +668,7 @@ class Economy(MoonCog):
             "\n".join(lines) or t(lang, "economy.inventory_empty"),
         )
 
-    @hybrid("ECONOMY", with_app_command=False)
+    @hybrid("ECONOMY", name="econuse", with_app_command=False, hidden=True)
     async def use(self, ctx: commands.Context, item: str) -> None:
         """Sử dụng bình EXP, hộp bí ẩn hoặc hộp OwO trong túi đồ."""
         norm = normalize_item_key(item)

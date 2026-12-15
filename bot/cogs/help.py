@@ -138,7 +138,7 @@ CORE_CATEGORIES: tuple[CategorySpec, ...] = (
         key="economy",
         label_key="help.cat.economy.label",
         desc_key="help.cat.economy.desc",
-        cogs=("Economy", "Loan", "Progression", "Quests"),
+        cogs=("Economy", "Gacha", "Loan", "Progression", "Quests"),
         tone=Tone.BRAND,
     ),
     CategorySpec(key="games", label_key="owo.games", desc_key="owo.games_desc", cogs=("Gambling",)),

@@ -69,6 +69,7 @@ ECONOMY_ALLOWED_UTILITY_COMMANDS: frozenset[str] = frozenset(
 ECONOMY_BANNED_COGS: frozenset[str] = frozenset(
     {
         "Economy",
+        "Gacha",
         "Loan",
         "Gambling",
         "Marriage",
@@ -99,7 +100,13 @@ ECONOMY_BANNED_COMMANDS: frozenset[str] = frozenset(
         "inv",
         "inventory",
         "bag",
+        "tui",
         "use",
+        "xai",
+        "dung",
+        "gacha",
+        "quay",
+        "roll",
         "bank",
         "dep",
         "deposit",

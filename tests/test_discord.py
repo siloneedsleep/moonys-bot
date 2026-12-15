@@ -170,9 +170,10 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_command_inventory_and_setup_payloads(self) -> None:
-        self.assertEqual(len(self.bot.cogs), 47)
+        self.assertEqual(len(self.bot.cogs), 48)
         self.assertLessEqual(len(self.bot.tree.get_commands()), 100)
         self.assertIsNone(self.bot.help_command)
+        self.assertIn("bot.cogs.gacha", self.bot.extensions)
         self.assertIn("bot.cogs.troll", self.bot.extensions)
         self.assertIn("bot.cogs.tet_events", self.bot.extensions)
         self.assertIn("bot.cogs.tet_kitchen", self.bot.extensions)
@@ -248,7 +249,10 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             "gieoque",
             "tettop",
             "tetconfig",
-            "clearwarns",
+            "gacha",
+            "inventory",
+            "use",
+            "gachaconfig",
             "gconfig",
             "gcreate",
             "gend",
@@ -269,7 +273,6 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             "unban",
             "unmute",
             "warn",
-            "warnings",
             "welcome",
             "voan",
         ):
@@ -286,6 +289,8 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             "botnick",
             "geminikeys",
             "boosters",
+            "warnings",
+            "clearwarns",
         ):
             self.assertIsNotNone(self.bot.get_command(prefix_only))
             self.assertIsNone(self.bot.tree.get_command(prefix_only))

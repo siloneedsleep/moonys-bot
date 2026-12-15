@@ -25,6 +25,7 @@ from bot.ui.command_errors_v2 import (
     member_command_error,
 )
 from bot.ui.confession_v2 import ConfessionButton
+from bot.ui.gacha_v2 import GachaPayoutPaidButton
 from bot.ui.pick_role_v2 import PickRoleButton, PickRoleSelect
 from bot.ui.temp_voice_v2 import TempVoiceButton
 from bot.ui.tet_events_v2 import (
@@ -221,6 +222,7 @@ class Moonys(commands.Bot):
             TetReminderAllButton,
             TetReminderOneButton,
             TetScheduleEditButton,
+            GachaPayoutPaidButton,
         )
         if isinstance(self.db, MongoRepository):
             self._dashboard_sync_task = asyncio.create_task(dashboard_sync(self))

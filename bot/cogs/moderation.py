@@ -464,9 +464,7 @@ class Moderation(MoonCog):
         )
         await respond(ctx, t(lang, "mod.warn_title"), body, Tone.WARN, lang=lang)
 
-    @hybrid(name="warnings", aliases=["warns"])
-    @app_commands.default_permissions(moderate_members=True)
-    @app_commands.describe(user="Thành viên cần xem lịch sử cảnh cáo")
+    @hybrid(name="warnings", aliases=["warns"], with_app_command=False)
     async def warnings(
         self,
         ctx: commands.Context[Any],
@@ -495,9 +493,7 @@ class Moderation(MoonCog):
             )
         await respond(ctx, t(lang, "mod.warnings_title"), body, Tone.BRAND, lang=lang)
 
-    @hybrid(name="clearwarns", aliases=["cw", "xoawarn"])
-    @app_commands.default_permissions(moderate_members=True)
-    @app_commands.describe(user="Thành viên cần xóa toàn bộ lịch sử cảnh cáo")
+    @hybrid(name="clearwarns", aliases=["cw", "xoawarn"], with_app_command=False)
     async def clearwarns(
         self,
         ctx: commands.Context[Any],

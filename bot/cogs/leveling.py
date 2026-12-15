@@ -467,7 +467,7 @@ class Leveling(MoonCog):
         """Thêm, đặt hoặc đặt lại XP thành viên (hỗ trợ inf cho Owner)."""
         await self._mutate_member_exp(ctx, action, member, amount)
 
-    @hybrid("UTILITY", name="setexp", aliases=["setxp"])
+    @hybrid("UTILITY", name="setexp", aliases=["setxp"], with_app_command=False)
     @is_bot_admin()
     async def setexp(
         self,
