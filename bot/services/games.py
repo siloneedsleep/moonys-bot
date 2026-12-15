@@ -6,7 +6,7 @@ import asyncio
 import math
 import random
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from bot.services.ledger import Ledger
 
 from bot.database.adapter import Transaction
-from bot.database.models import DailyQuestProgress, UserEconomy
+from bot.database.models import DailyQuestProgress, GuildConfig, UserEconomy
 from bot.economy.config import ECON
 from bot.economy.engine import (
     add_wallet_cash,
@@ -25,43 +25,209 @@ from bot.economy.engine import (
 )
 from bot.utils.discord_io import Problem
 
-SYMBOLS = ("🍒", "🍋", "🍇", "🔔", "💎", "🌙")
-WEIGHTS = (35, 25, 18, 12, 7, 3)
-SLOTS_MULTIPLIERS = (1, 2, 3, 4, 4, 10)
+# ---------------------------------------------------------------------------
+# 1. Slots (82.64% Analytical RTP; < 0.11% Combined Jackpot Hit Rate)
+# ---------------------------------------------------------------------------
+SYMBOLS: tuple[str, ...] = ("🍒", "🍋", "🍇", "🔔", "💎", "🌙")
+WEIGHTS: tuple[int, ...] = (68, 6, 5, 5, 9, 7)
+SLOTS_TRIPLE_CENTI: tuple[int, ...] = (250, 180, 450, 600, 1200, 1200)
+SLOTS_MULTIPLIERS: tuple[float, ...] = (2.5, 1.8, 4.5, 6.0, 12.0, 12.0)
+SLOTS_RARE_PAIR_SYMBOLS: frozenset[str] = frozenset({"🔔", "💎", "🌙"})
+SLOTS_RARE_PAIR_CENTI: int = 60  # 0.60x partial refund only on rare pairs; common pairs pay 0x
 
 
 def slots_payout(reels: list[str], bet: int) -> int:
     if len(reels) != 3 or any(symbol not in SYMBOLS for symbol in reels):
         raise ValueError("invalid slots reels")
-    count = len(set(reels))
-    if count == 1:
-        return bet * SLOTS_MULTIPLIERS[SYMBOLS.index(reels[0])]
-    return bet if count == 2 else 0
+    if reels[0] == reels[1] == reels[2]:
+        centi = SLOTS_TRIPLE_CENTI[SYMBOLS.index(reels[0])]
+        return (bet * centi) // 100
+    for rare_sym in SLOTS_RARE_PAIR_SYMBOLS:
+        if reels.count(rare_sym) == 2:
+            return (bet * SLOTS_RARE_PAIR_CENTI) // 100
+    return 0
 
 
-def create_deck(rng: random.Random) -> list[tuple[int, int]]:
-    """Build and shuffle a standard 52-card (rank, suit) deck."""
-    deck = [(rank, suit) for suit in range(4) for rank in range(1, 14)]
+# ---------------------------------------------------------------------------
+# 2. Coinflip (42% Win Probability * 1.95x Return = 81.90% RTP)
+# ---------------------------------------------------------------------------
+COINFLIP_WIN_CHANCE_PCT: int = 42
+COINFLIP_PAYOUT_CENTI: int = 195
+
+
+def coinflip_payout(bet: int, won: bool) -> int:
+    return (bet * COINFLIP_PAYOUT_CENTI) // 100 if won else 0
+
+
+def resolve_coinflip(
+    rng: random.Random, chosen_side: Literal["heads", "tails"], bet: int
+) -> tuple[Literal["heads", "tails"], int]:
+    other_side: Literal["heads", "tails"] = (
+        "tails" if chosen_side == "heads" else "heads"
+    )
+    won = rng.randrange(100) < COINFLIP_WIN_CHANCE_PCT
+    landed: Literal["heads", "tails"] = chosen_side if won else other_side
+    return landed, coinflip_payout(bet, won)
+
+
+# ---------------------------------------------------------------------------
+# 3. Blackjack (6-Deck Shoe, Dealer Hits Soft 17, 1.25x Net BJ, 5% Table Rake)
+# ---------------------------------------------------------------------------
+BLACKJACK_DECKS: int = 6
+BLACKJACK_NATURAL_CENTI: int = 225  # 1.25x net profit (2.25x gross return)
+BLACKJACK_RAKE_CENTI: int = 5  # 5% table rake on winning hands
+
+
+def create_deck(
+    rng: random.Random, decks: int = BLACKJACK_DECKS
+) -> list[tuple[int, int]]:
+    """Build and shuffle a fresh multi-deck (rank, suit) shoe via CSPRNG."""
+    deck = [
+        (rank, suit)
+        for _ in range(max(1, decks))
+        for suit in range(4)
+        for rank in range(1, 14)
+    ]
     rng.shuffle(deck)
     return deck
 
 
+def hand_value_and_soft(hand: list[int]) -> tuple[int, bool]:
+    raw_total = sum(min(card, 10) for card in hand)
+    is_soft = 1 in hand and raw_total <= 11
+    return (raw_total + 10 if is_soft else raw_total), is_soft
+
+
 def hand_value(hand: list[int]) -> int:
-    total = sum(min(card, 10) for card in hand)
-    return total + 10 if 1 in hand and total <= 11 else total
+    return hand_value_and_soft(hand)[0]
+
+
+def dealer_should_hit(hand: list[int]) -> bool:
+    """H17 rule: Dealer hits on any total < 17 AND hits on Soft 17."""
+    val, is_soft = hand_value_and_soft(hand)
+    return val < 17 or (val == 17 and is_soft)
+
+
+def blackjack_payout(
+    wager: int, outcome: Literal["loss", "push", "win", "natural"]
+) -> int:
+    if outcome == "loss":
+        return 0
+    if outcome == "push":
+        return wager
+    gross = (
+        (wager * BLACKJACK_NATURAL_CENTI) // 100
+        if outcome == "natural"
+        else 2 * wager
+    )
+    return (gross * (100 - BLACKJACK_RAKE_CENTI)) // 100
+
+
+def resolve_blackjack_hands(
+    wager: int, player_total: int, dealer_total: int
+) -> int:
+    """Resolve non-natural Blackjack totals: 5% win rake, dealer wins <=17 ties, 18..21 pushes."""
+    if player_total > 21:
+        return 0
+    if dealer_total > 21 or player_total > dealer_total:
+        return blackjack_payout(wager, "win")
+    if player_total == dealer_total:
+        return 0 if player_total <= 17 else blackjack_payout(wager, "push")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# 4. Mines 3x3 (9 Tiles, 1..8 Mines, 0.86 Factor = 86% RTP, Capped at 25.00x)
+# ---------------------------------------------------------------------------
+MINES_TOTAL_TILES: int = 9
+MINES_MAX_COUNT: int = 8
+MINES_RTP_CENTI: int = 86
+MINES_MAX_MULTIPLIER: float = 25.0
+MINES_MAX_CENTI: int = 2500
+
+
+def mines_multiplier_centi(mines: int, safe: int) -> int:
+    if not 1 <= mines <= MINES_MAX_COUNT or safe < 0 or safe > MINES_TOTAL_TILES - mines:
+        raise ValueError("invalid 3x3 mines parameters")
+    if safe == 0:
+        return 0
+    raw_centi = (
+        MINES_RTP_CENTI * math.comb(MINES_TOTAL_TILES, safe)
+    ) // math.comb(MINES_TOTAL_TILES - mines, safe)
+    return min(MINES_MAX_CENTI, raw_centi)
+
+
+def mines_multiplier(mines: int, safe: int) -> float:
+    return mines_multiplier_centi(mines, safe) / 100.0
 
 
 def mines_payout(bet: int, mines: int, safe: int) -> int:
-    if safe <= 0:
+    if not 1 <= mines <= MINES_MAX_COUNT or safe < 0 or safe > MINES_TOTAL_TILES - mines:
+        raise ValueError("invalid 3x3 mines parameters")
+    if safe == 0:
         return 0
-    if not 1 <= mines <= 15 or safe > 16 - mines:
-        raise ValueError("invalid mines parameters")
-    return bet * math.comb(16, safe) * 95 // (100 * math.comb(16 - mines, safe))
+    return (bet * mines_multiplier_centi(mines, safe)) // 100
+
+
+# ---------------------------------------------------------------------------
+# 5. HighLow (Hint 15..85, Hidden 1..100, Dynamic 0.84 / win_prob = 84% RTP)
+# ---------------------------------------------------------------------------
+HIGHLOW_HINT_MIN: int = 15
+HIGHLOW_HINT_MAX: int = 85
+HIGHLOW_EQUAL_MULTIPLIER: float = 8.0
+
+
+def highlow_multiplier(hint: int, choice: str) -> float:
+    if choice == "equal":
+        return HIGHLOW_EQUAL_MULTIPLIER
+    if choice == "up":
+        win_prob = max(0.01, (100 - hint) / 100.0)
+    elif choice == "down":
+        win_prob = max(0.01, (hint - 1) / 100.0)
+    else:
+        raise ValueError("invalid highlow choice")
+    return min(2.4, max(1.15, round(0.84 / win_prob, 2)))
 
 
 def highlow_payout(bet: int, hint: int, hidden: int, choice: str) -> int:
+    if choice not in {"up", "down", "equal"}:
+        raise ValueError("invalid highlow choice")
     answer = "up" if hidden > hint else "down" if hidden < hint else "equal"
-    return (5 * bet if answer == "equal" else 18 * bet // 10) if choice == answer else 0
+    if choice != answer:
+        return 0
+    mult_centi = round(highlow_multiplier(hint, choice) * 100)
+    return (bet * mult_centi) // 100
+
+
+# ---------------------------------------------------------------------------
+# 6. Snail Race & Lottery (15% Track/Pool Burn = 85% RTP) + 5% Big-Win Tax
+# ---------------------------------------------------------------------------
+SNAIL_TRACK_RETURN_CENTI: int = 85
+LOTTERY_POOL_RETURN_CENTI: int = 85
+
+
+def snail_race_payout(bet: int, won: bool, num_snails: int = 4) -> int:
+    if not won:
+        return 0
+    return (bet * max(2, num_snails) * SNAIL_TRACK_RETURN_CENTI) // 100
+
+
+def lottery_payout_from_pool(total_pool: int) -> tuple[int, int]:
+    gross = max(0, int(total_pool))
+    prize = (gross * LOTTERY_POOL_RETURN_CENTI) // 100
+    return prize, gross - prize
+
+
+def apply_big_win_wealth_tax(wager: int, gross_payout: int) -> tuple[int, int]:
+    """Burn 5% Big-Win Wealth Tax on net winnings exceeding 500,000 MoonCoin."""
+    payout = max(0, int(gross_payout))
+    base_wager = max(0, int(wager))
+    net_profit = payout - base_wager
+    if net_profit <= ECON.BIG_WIN_TAX_THRESHOLD:
+        return payout, 0
+    taxable_excess = net_profit - ECON.BIG_WIN_TAX_THRESHOLD
+    tax = max(1, (taxable_excess * ECON.BIG_WIN_TAX_BPS) // 10_000)
+    return max(0, payout - tax), tax
 
 
 @dataclass
@@ -71,6 +237,7 @@ class Round:
     wager: int
     token: str
     kind: str = "arcade"
+    max_entry: int = ECON.MAX_ARCADE_ENTRY
 
 
 class Games:
@@ -87,6 +254,13 @@ class Games:
             lock = self.user_locks[user] = asyncio.Lock()
         return lock
 
+    async def resolve_guild_max_bet(
+        self, guild: int, fallback: int = ECON.MAX_ARCADE_ENTRY
+    ) -> int:
+        cfg = await self.ledger.repo.config(guild)
+        raw = getattr(cfg, "gambling_max_bet", fallback)
+        return max(ECON.MIN_ARCADE_ENTRY, int(raw)) if raw else fallback
+
     async def begin(
         self,
         guild: int,
@@ -94,7 +268,7 @@ class Games:
         raw: str | int,
         *,
         min_entry: int = ECON.MIN_ARCADE_ENTRY,
-        max_entry: int = ECON.MAX_ARCADE_ENTRY,
+        max_entry: int | None = None,
         kind: str = "arcade",
     ) -> Round:
         async with self.user_lock(user):
@@ -104,30 +278,36 @@ class Games:
             token = uuid4().hex
             now = int(self.ledger.clock())
 
-            async def debit(tx: Transaction) -> int:
+            async def debit(tx: Transaction) -> tuple[int, int]:
+                cfg = await tx.get(GuildConfig, guild)
+                effective_max = (
+                    max_entry
+                    if max_entry is not None
+                    else max(min_entry, int(cfg.gambling_max_bet))
+                )
                 account = await tx.get(UserEconomy, guild, user)
                 ensure_not_in_debt(account)
                 if is_infinite_keyword(raw):
                     bet_key = (
                         "owo.coinflip_bet"
-                        if min_entry == ECON.COINFLIP_MIN_ENTRY
+                        if kind == "coinflip"
                         else "owo.bet"
                     )
                     raise Problem.from_key(bet_key)
                 effective_wallet = (
-                    max_entry if account.infinite_balance else account.wallet
+                    effective_max if account.infinite_balance else account.wallet
                 )
                 try:
                     amount = parse_wager_amount(
                         raw,
                         effective_wallet,
                         min_entry=min_entry,
-                        max_entry=max_entry,
+                        max_entry=effective_max,
                     )
                 except ValueError as exc:
                     bet_key = (
                         "owo.coinflip_bet"
-                        if min_entry == ECON.COINFLIP_MIN_ENTRY
+                        if kind == "coinflip"
                         else "owo.bet"
                     )
                     raise Problem.from_key(bet_key) from exc
@@ -135,7 +315,7 @@ class Games:
                     raise Problem.from_key(
                         "owo.wait", ready=account.timers["next_game"]
                     )
-                account.timers["next_game"] = now + 5
+                account.timers["next_game"] = now + ECON.GAMBLING_COOLDOWN_SECONDS
                 account.game_token = token
                 if not account.infinite_balance:
                     add_wallet_cash(account, -amount)
@@ -149,14 +329,18 @@ class Games:
                         ts=now,
                     )
                 await tx.put(account)
-                return amount
+                return amount, effective_max
 
             try:
-                bet = await self.ledger.repo.mutate(guild, (user,), debit)
+                bet, resolved_max = await self.ledger.repo.mutate(
+                    guild, (0, user), debit
+                )
             except BaseException:
                 self.active_game_users.discard(user)
                 raise
-            return Round(guild, user, bet, token, kind=kind)
+            return Round(
+                guild, user, bet, token, kind=kind, max_entry=resolved_max
+            )
 
     async def double(self, game: Round) -> None:
         async with self.user_lock(game.user):
@@ -171,7 +355,7 @@ class Games:
                         not account.infinite_balance
                         and game.wager > account.wallet
                     )
-                    or game.wager * 2 > ECON.MAX_ARCADE_ENTRY
+                    or game.wager * 2 > game.max_entry
                 ):
                     raise Problem.from_key("owo.bet")
                 if not account.infinite_balance:
@@ -190,22 +374,27 @@ class Games:
             await self.ledger.repo.mutate(game.guild, (game.user,), debit)
             game.wager *= 2
 
-    async def finish(self, game: Round, credit: int, *, played: bool = True) -> None:
+    async def finish(self, game: Round, credit: int, *, played: bool = True) -> int:
         async with self.user_lock(game.user):
             now = self.ledger.clock()
+            raw_payout = max(0, int(credit))
+            final_payout, _tax = (
+                apply_big_win_wealth_tax(game.wager, raw_payout)
+                if played
+                else (raw_payout, 0)
+            )
 
             async def settle(tx: Transaction) -> bool:
                 account = await tx.get(UserEconomy, game.guild, game.user)
                 if account.game_token != game.token:
                     return False
                 account.game_token = ""
-                payout = max(0, int(credit))
-                if payout > 0 and not account.infinite_balance:
-                    add_wallet_cash(account, payout)
+                if final_payout > 0 and not account.infinite_balance:
+                    add_wallet_cash(account, final_payout)
                     await tx.log_economy_ledger(
                         game.guild,
                         game.user,
-                        delta=payout,
+                        delta=final_payout,
                         account="wallet",
                         reason=(
                             f"arcade_payout:{game.kind}"
@@ -231,6 +420,7 @@ class Games:
 
             if await self.ledger.repo.mutate(game.guild, (game.user,), settle):
                 self.active_game_users.discard(game.user)
+            return final_payout
 
 
 def draw_card(rng: random.Random) -> int:

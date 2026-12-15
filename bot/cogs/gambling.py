@@ -12,7 +12,12 @@ from discord.ext import commands, tasks
 from pymongo.errors import AutoReconnect
 
 from bot.database.adapter import Transaction
-from bot.database.models import DailyQuestProgress, LotteryPool, UserEconomy
+from bot.database.models import (
+    DailyQuestProgress,
+    GuildConfig,
+    LotteryPool,
+    UserEconomy,
+)
 from bot.economy.config import ECON
 from bot.economy.engine import (
     add_wallet_cash,
@@ -22,17 +27,28 @@ from bot.economy.engine import (
     record_daily_action,
 )
 from bot.services.games import (
+    HIGHLOW_HINT_MAX,
+    HIGHLOW_HINT_MIN,
+    MINES_MAX_COUNT,
+    MINES_TOTAL_TILES,
     SYMBOLS,
     WEIGHTS,
     Round,
+    apply_big_win_wealth_tax,
+    blackjack_payout,
     create_deck,
+    dealer_should_hit,
     draw_card,
     hand_value,
+    highlow_multiplier,
     highlow_payout,
+    lottery_payout_from_pool,
+    mines_multiplier,
     mines_payout,
+    resolve_blackjack_hands,
     slots_payout,
+    snail_race_payout,
 )
-from bot.services.progression import MAX_ENTRY
 from bot.ui.games_v2 import (
     TABLE_COLOR,
     blackjack_image,
@@ -52,12 +68,12 @@ log = logging.getLogger(__name__)
 _DEFAULT_DRAW_CARD = draw_card
 
 
-class GameButton(discord.ui.Button):
+class GameButton(discord.ui.Button[Any]):
     def __init__(self, key: str, label: str, disabled: bool = False):
         style = discord.ButtonStyle.secondary
         if key in {"hit", "cash"}:
             style = discord.ButtonStyle.success
-        elif key == "stand":
+        elif key in {"stand", "forfeit"}:
             style = discord.ButtonStyle.danger
         super().__init__(label=label, disabled=disabled, style=style)
         self.key = key
@@ -70,7 +86,7 @@ class GameButton(discord.ui.Button):
 class Table(BaseV2LayoutView):
     def __init__(
         self,
-        ledger,
+        ledger: Any,
         game: Round,
         kind: str,
         lang: str,
@@ -111,11 +127,12 @@ class Table(BaseV2LayoutView):
                 self.dealer.append(rank)
                 self.dealer_suits.append(suit)
         elif kind == "mines":
-            if not 1 <= count <= 15:
-                raise Problem.from_key("owo.bet")
-            self.mines = set(rng.sample(range(16), count))
+            if not 1 <= count <= MINES_MAX_COUNT:
+                raise Problem.from_key("owo.mines_range")
+            self.mines = set(rng.sample(range(MINES_TOTAL_TILES), count))
         else:
-            self.hint, self.hidden = rng.randint(1, 100), rng.randint(1, 100)
+            self.hint = rng.randint(HIGHLOW_HINT_MIN, HIGHLOW_HINT_MAX)
+            self.hidden = rng.randint(1, 100)
         self.render()
 
     def _deal_card(self) -> tuple[int, int]:
@@ -131,7 +148,7 @@ class Table(BaseV2LayoutView):
                 return rank, suit
         return rank, rng.randrange(4)
 
-    def rows(self):
+    def rows(self) -> list[discord.ui.ActionRow[Any]]:
         if self.kind == "mines":
             buttons = [
                 GameButton(
@@ -143,22 +160,40 @@ class Table(BaseV2LayoutView):
                     else str(i + 1),
                     self.done or i in self.opened,
                 )
-                for i in range(16)
+                for i in range(MINES_TOTAL_TILES)
             ]
+            grid_rows = [
+                discord.ui.ActionRow(*buttons[i : i + 3])
+                for i in range(0, MINES_TOTAL_TILES, 3)
+            ]
+            control_row = discord.ui.ActionRow(
+                GameButton(
+                    "cash",
+                    t(self.lang, "owo.cash"),
+                    self.done or not self.opened,
+                ),
+                GameButton(
+                    "forfeit",
+                    t(self.lang, "owo.stop_mines"),
+                    self.done,
+                ),
+            )
+            return [*grid_rows, control_row]
+
+        if self.kind == "highlow":
             return [
-                discord.ui.ActionRow(*buttons[i : i + 4]) for i in range(0, 16, 4)
-            ] + [
                 discord.ui.ActionRow(
-                    GameButton(
-                        "cash", t(self.lang, "owo.cash"), self.done or not self.opened
+                    *(
+                        GameButton(
+                            key,
+                            f"{t(self.lang, 'owo.' + key)} (x{highlow_multiplier(self.hint, key):.2f})",
+                            self.done,
+                        )
+                        for key in ("up", "down", "equal")
                     )
                 )
             ]
-        keys = (
-            ["up", "down", "equal"]
-            if self.kind == "highlow"
-            else ["hit", "stand", "double"]
-        )
+
         return [
             discord.ui.ActionRow(
                 *(
@@ -168,10 +203,13 @@ class Table(BaseV2LayoutView):
                         self.done
                         or (
                             key == "double"
-                            and (len(self.hand) != 2 or self.game.wager * 2 > MAX_ENTRY)
+                            and (
+                                len(self.hand) != 2
+                                or self.game.wager * 2 > self.game.max_entry
+                            )
                         ),
                     )
-                    for key in keys
+                    for key in ("hit", "stand", "double")
                 )
             )
         ]
@@ -183,8 +221,10 @@ class Table(BaseV2LayoutView):
             status, color = result_status(self.lang, self.game.wager, self.credit)
             if self.timed_out:
                 status = t(self.lang, "owo.forfeit") + "\n" + status
-        details = []
+        details: list[str] = []
+        footer_text: str | None = None
         if self.kind == "blackjack":
+            footer_text = t(self.lang, "game.blackjack_footer")
             dealer = list(zip(self.dealer, self.dealer_suits, strict=True))
             visible_dealer: list[tuple[int, int] | None] = (
                 list(dealer) if self.done else [dealer[0], None]
@@ -209,12 +249,18 @@ class Table(BaseV2LayoutView):
             elif self.done and len(self.dealer) == 2 and hand_value(self.dealer) == 21:
                 status = t(self.lang, "game.dealer_blackjack") + "\n" + status
         elif self.kind == "mines":
+            cur_mult = (
+                mines_multiplier(len(self.mines), len(self.opened))
+                if self.opened
+                else 0.0
+            )
             details = [
                 t(
                     self.lang,
                     "game.mines_end" if self.done else "game.mines",
                     mines=len(self.mines),
                     safe=len(self.opened),
+                    mult=f"{cur_mult:.2f}",
                     credit=self.safe_credit(),
                 )
             ]
@@ -238,6 +284,7 @@ class Table(BaseV2LayoutView):
                 status=status,
                 color=color,
                 image_url="attachment://blackjack.png" if self.image_bytes else None,
+                footer_text=footer_text,
             )
         )
         for row in self.rows():
@@ -258,15 +305,15 @@ class Table(BaseV2LayoutView):
         )
 
     async def settle(self, credit: int, *, timeout: bool = False) -> None:
-        await self.ledger.games.finish(self.game, credit)
-        self.credit = credit
+        final_credit = await self.ledger.games.finish(self.game, credit)
+        self.credit = final_credit
         self.timed_out = timeout
         self.done = True
         self.stop()
         self.render(
             t(self.lang, "owo.forfeit")
             if timeout
-            else t(self.lang, "owo.result", credit=credit)
+            else t(self.lang, "owo.result", credit=final_credit)
         )
 
     async def blackjack_move(self, key: str) -> int | None:
@@ -285,14 +332,12 @@ class Table(BaseV2LayoutView):
             return 0
         if key == "hit" and total < 21:
             return None
-        while hand_value(self.dealer) < 17:
+        while dealer_should_hit(self.dealer):
             rank, suit = self._deal_card()
             self.dealer.append(rank)
             self.dealer_suits.append(suit)
         other = hand_value(self.dealer)
-        if total == other:
-            return self.game.wager
-        return 2 * self.game.wager if other > 21 or total > other else 0
+        return resolve_blackjack_hands(self.game.wager, total, other)
 
     async def play(self, interaction: discord.Interaction, key: str) -> None:
         if not await self.interaction_check(interaction):
@@ -311,7 +356,7 @@ class Table(BaseV2LayoutView):
             )
             if reason:
                 raise Problem(reason)
-            credit = None
+            credit: int | None = None
             if self.kind == "highlow":
                 credit = highlow_payout(self.game.wager, self.hint, self.hidden, key)
             elif self.kind == "blackjack":
@@ -320,17 +365,19 @@ class Table(BaseV2LayoutView):
                 if not self.opened:
                     raise Problem.from_key("buttons.choice_recorded")
                 credit = self.safe_credit()
+            elif key == "forfeit":
+                credit = 0
             else:
                 if not key.isdigit():
                     raise Problem.from_key("buttons.choice_recorded")
                 tile = int(key)
-                if not 0 <= tile < 16 or tile in self.opened:
+                if not 0 <= tile < MINES_TOTAL_TILES or tile in self.opened:
                     raise Problem.from_key("buttons.choice_recorded")
                 if tile in self.mines:
                     credit = 0
                 else:
                     self.opened.add(tile)
-                    if len(self.opened) + len(self.mines) == 16:
+                    if len(self.opened) + len(self.mines) == MINES_TOTAL_TILES:
                         credit = self.safe_credit()
             if credit is None:
                 self.render()
@@ -371,6 +418,8 @@ class Gambling(MoonCog):
     ) -> None:
         guild = guild_of(ctx)
         lang = await guild_lang(self.bot, guild.id)
+        if kind == "mines" and not 1 <= count <= MINES_MAX_COUNT:
+            raise Problem.from_key("owo.mines_range")
         ledger = self.bot.ledger
         game = await ledger.games.begin(
             guild.id, ctx.author.id, bet, kind=kind
@@ -386,9 +435,9 @@ class Gambling(MoonCog):
                 player = hand_value(view.hand) == 21
                 dealer = hand_value(view.dealer) == 21
                 await view.settle(
-                    game.wager
+                    blackjack_payout(game.wager, "push")
                     if player and dealer
-                    else game.wager * 5 // 2
+                    else blackjack_payout(game.wager, "natural")
                     if player
                     else 0
                 )
@@ -405,29 +454,29 @@ class Gambling(MoonCog):
             raise
 
     @hybrid("ECONOMY", aliases=["bj"])
-    @app_commands.describe(bet="Số điểm MoonCoin đặt (50 - 250,000, all, half, 1.5k)")
-    async def blackjack(self, ctx: commands.Context, bet: str):
-        """Chơi xì dách với nhà cái."""
+    @app_commands.describe(bet="Số điểm MoonCoin đặt (50 - 100,000, all, half, 1.5k)")
+    async def blackjack(self, ctx: commands.Context[Any], bet: str) -> None:
+        """Chơi xì dách 6 bộ bài với nhà cái (rút Soft 17, phí bàn 5%)."""
         await self.table(ctx, bet, "blackjack")
 
     @hybrid("ECONOMY")
     @app_commands.describe(
-        bet="Số điểm MoonCoin đặt (50 - 250,000, all, half, 1.5k)",
-        mines_count="Số ô mìn trên lưới 4x4 (1–15, mặc định 3)",
+        bet="Số điểm MoonCoin đặt (50 - 100,000, all, half, 1.5k)",
+        mines_count="Số ô mìn trên lưới 3x3 (1–8, mặc định 3)",
     )
     async def mines(
         self,
-        ctx: commands.Context,
+        ctx: commands.Context[Any],
         bet: str,
-        mines_count: commands.Range[int, 1, 15] = 3,
-    ):
-        """Mở ô tìm kim cương và rút thưởng trước khi gặp mìn."""
+        mines_count: commands.Range[int, 1, 8] = 3,
+    ) -> None:
+        """Mở ô trên bàn 3x3 tìm kim cương và rút thưởng trước khi gặp mìn."""
         await self.table(ctx, bet, "mines", mines_count)
 
     @hybrid("ECONOMY", aliases=["hl"])
-    @app_commands.describe(bet="Số điểm MoonCoin đặt (50 - 250,000, all, half, 1.5k)")
-    async def highlow(self, ctx: commands.Context, bet: str):
-        """Đoán số ẩn cao hơn, thấp hơn hoặc bằng gợi ý."""
+    @app_commands.describe(bet="Số điểm MoonCoin đặt (50 - 100,000, all, half, 1.5k)")
+    async def highlow(self, ctx: commands.Context[Any], bet: str) -> None:
+        """Đoán số ẩn (1–100) cao hơn, thấp hơn hoặc bằng gợi ý (15–85)."""
         await self.table(ctx, bet, "highlow")
 
     async def animate(
@@ -443,6 +492,7 @@ class Gambling(MoonCog):
         player = discord.utils.escape_markdown(str(ctx.author.display_name))
         msg: discord.Message | None = None
         settled = False
+        final_credit = 0
         try:
             view = game_card(
                 player,
@@ -498,15 +548,17 @@ class Gambling(MoonCog):
                             ),
                         )
                 result = f"🐌 #{snail}\n" + "\n".join(lanes) + f"\n🏁 #{order[0]}"
-                credit = game.wager * 7 // 2 if snail == order[0] else 0
-            await ledger.games.finish(game, credit)
+                credit = snail_race_payout(
+                    game.wager, snail == order[0], num_snails=4
+                )
+            final_credit = await ledger.games.finish(game, credit)
             settled = True
         except BaseException:
             if not settled:
                 await ledger.games.finish(game, game.wager, played=False)
             raise
         if msg:
-            status, color = result_status(lang, game.wager, credit)
+            status, color = result_status(lang, game.wager, final_credit)
             await attempt(
                 "Hiển thị kết quả trò chơi",
                 msg.edit(
@@ -523,72 +575,79 @@ class Gambling(MoonCog):
             )
 
     @hybrid("ECONOMY", aliases=["sl"])
-    @app_commands.describe(bet="Số điểm MoonCoin đặt (50 - 250,000, all, half, 1.5k)")
-    async def slots(self, ctx: commands.Context, bet: str):
+    @app_commands.describe(bet="Số điểm MoonCoin đặt (50 - 100,000, all, half, 1.5k)")
+    async def slots(self, ctx: commands.Context[Any], bet: str) -> None:
         """Quay ba cuộn biểu tượng."""
         await self.animate(ctx, bet, None)
 
     @hybrid("ECONOMY", aliases=["sg", "snail"])
     @app_commands.describe(
-        bet="Số điểm MoonCoin đặt (50 - 250,000, all, half, 1.5k)",
+        bet="Số điểm MoonCoin đặt (50 - 100,000, all, half, 1.5k)",
         snail="Làn ốc sên bạn chọn (1–4)",
     )
     async def snailgarden(
-        self, ctx: commands.Context, bet: str, snail: commands.Range[int, 1, 4]
-    ):
-        """Chọn một trong bốn ốc sên để đua."""
+        self, ctx: commands.Context[Any], bet: str, snail: commands.Range[int, 1, 4]
+    ) -> None:
+        """Chọn một trong bốn ốc sên để đua (thắng nhận 3.40x sau phí đường đua 15%)."""
         await self.animate(ctx, bet, snail)
 
     @hybrid("ECONOMY", aliases=["lot"])
-    @app_commands.describe(bet="Số điểm MoonCoin góp vào quỹ (50 - 250,000, all, half, 1.5k)")
-    async def lottery(self, ctx: commands.Context, bet: str):
-        """Góp MoonCoin vào kỳ quay sáu giờ."""
+    @app_commands.describe(bet="Số điểm MoonCoin góp vào quỹ (50 - 100,000, all, half, 1.5k)")
+    async def lottery(self, ctx: commands.Context[Any], bet: str) -> None:
+        """Góp MoonCoin vào kỳ quay sáu giờ (đốt 15% quỹ chống lạm phát, nhận 85%)."""
         guild, uid = guild_of(ctx).id, ctx.author.id
         now = int(self.bot.ledger.clock())
         lang = await guild_lang(self.bot, guild)
 
         async def buy(tx: Transaction) -> tuple[int, str, str | None]:
+            cfg = await tx.get(GuildConfig, guild)
+            max_cap = max(
+                ECON.MIN_ARCADE_ENTRY,
+                min(ECON.LOTTERY_MAX_ENTRY, int(cfg.gambling_max_bet)),
+            )
             pool = await tx.get(LotteryPool, guild)
             user = await tx.get(UserEconomy, guild, uid)
             ensure_not_in_debt(user)
+            if user.infinite_balance:
+                raise Problem.from_key("owo.lottery_infinite_blocked")
             if is_infinite_keyword(bet):
                 raise Problem.from_key("owo.bet")
-            try:
-                remaining = ECON.LOTTERY_MAX_ENTRY - pool.entries.get(str(uid), 0)
-                effective_wallet = (
-                    remaining
-                    if user.infinite_balance
-                    else min(user.wallet, remaining)
+            if now < user.timers.get("next_game", 0):
+                raise Problem.from_key(
+                    "owo.wait", ready=user.timers["next_game"]
                 )
+            try:
+                remaining = max_cap - pool.entries.get(str(uid), 0)
+                effective_wallet = min(user.wallet, remaining)
                 amt = parse_wager_amount(
                     bet,
                     effective_wallet,
                     min_entry=ECON.MIN_ARCADE_ENTRY,
-                    max_entry=ECON.LOTTERY_MAX_ENTRY,
+                    max_entry=max_cap,
                 )
             except ValueError as exc:
                 raise Problem.from_key("owo.bet") from exc
             weight = pool.entries.get(str(uid), 0) + amt
-            if weight > ECON.LOTTERY_MAX_ENTRY:
+            if weight > max_cap:
                 raise Problem.from_key("owo.bet")
             if pool.closes and now >= pool.closes:
                 raise Problem.from_key("owo.drawing")
+            user.timers["next_game"] = now + ECON.GAMBLING_COOLDOWN_SECONDS
             pool.closes = pool.closes or (now // 21600 + 1) * 21600
             pool.ends_at = pool.closes
             pool.drawn = False
             pool.entries[str(uid)] = weight
             pool.total_pool = sum(pool.entries.values())
-            if not user.infinite_balance:
-                add_wallet_cash(user, -amt)
-                await tx.log_economy_ledger(
-                    guild,
-                    uid,
-                    delta=-amt,
-                    account="wallet",
-                    reason="lottery_entry",
-                    balance_after=user.wallet,
-                    ts=now,
-                )
+            add_wallet_cash(user, -amt)
+            await tx.log_economy_ledger(
+                guild,
+                uid,
+                delta=-amt,
+                account="wallet",
+                reason="lottery_entry",
+                balance_after=user.wallet,
+                ts=now,
+            )
             progress = await tx.get(DailyQuestProgress, guild, uid)
             await record_daily_action(
                 tx, user, progress, "game", now=now, rng=self.bot.ledger.random
@@ -597,11 +656,12 @@ class Gambling(MoonCog):
             await tx.put(user)
             await tx.put(pool)
             total = pool.total_pool
+            net_pool, _burned = lottery_payout_from_pool(total)
             detail = t(
                 lang,
                 "game.lottery",
                 weight=weight,
-                total=total,
+                total=net_pool,
                 chance=f"{100 * weight / total:.2f}",
                 closes=pool.closes,
             )
@@ -669,18 +729,24 @@ class Gambling(MoonCog):
                     ):
                         return
                     user = await tx.get(UserEconomy, pool.guild_id, winner)
-                    prize = sum(live.entries.values())
-                    live.last_winner, live.last_prize = winner, prize
-                    add_wallet_cash(user, prize)
-                    await tx.log_economy_ledger(
-                        pool.guild_id,
-                        winner,
-                        delta=prize,
-                        account="wallet",
-                        reason="lottery_win",
-                        balance_after=user.wallet,
-                        ts=now,
+                    gross_pool = sum(live.entries.values())
+                    winner_stake = live.entries.get(str(winner), 0)
+                    prize_after_burn, _burned = lottery_payout_from_pool(gross_pool)
+                    final_prize, _tax = apply_big_win_wealth_tax(
+                        winner_stake, prize_after_burn
                     )
+                    live.last_winner, live.last_prize = winner, final_prize
+                    if not user.infinite_balance and final_prize > 0:
+                        add_wallet_cash(user, final_prize)
+                        await tx.log_economy_ledger(
+                            pool.guild_id,
+                            winner,
+                            delta=final_prize,
+                            account="wallet",
+                            reason="lottery_win",
+                            balance_after=user.wallet,
+                            ts=now,
+                        )
                     live.entries.clear()
                     live.total_pool = 0
                     live.closes = 0

@@ -145,6 +145,7 @@ def game_container(
     status: str = "",
     color: int = TABLE_COLOR,
     image_url: str | None = None,
+    footer_text: str | None = None,
 ) -> discord.ui.Container[Any]:
     box = ComponentV2Factory.build_container(
         sections=[
@@ -164,6 +165,9 @@ def game_container(
     if image_url:
         box.add_item(discord.ui.MediaGallery(discord.MediaGalleryItem(media=image_url)))
     box.add_item(discord.ui.TextDisplay(status or t(lang, "game.progress")))
+    if footer_text:
+        box.add_item(discord.ui.Separator(spacing=discord.SeparatorSpacing.small))
+        box.add_item(discord.ui.TextDisplay(f"-# {footer_text}"))
     return box
 
 

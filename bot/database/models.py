@@ -684,9 +684,15 @@ class GuildConfig(Record):
     bot_commands_locked: bool = False
     bot_lock_reason: str = DEFAULT_BOT_LOCK_REASON
     bot_lock_notice_channel_id: int = DEFAULT_BOT_LOCK_NOTICE_CHANNEL_ID
+    gambling_max_bet: int = 100_000
 
     def __post_init__(self) -> None:
         self.language = normalize_lang(self.language)
+        try:
+            parsed_max_bet = int(self.gambling_max_bet)
+        except (TypeError, ValueError):
+            parsed_max_bet = 100_000
+        self.gambling_max_bet = max(50, min(parsed_max_bet, 10_000_000))
         self.anti_nuke_punishment = (
             "ban"
             if str(self.anti_nuke_punishment).strip().lower() == "ban"

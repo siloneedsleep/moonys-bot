@@ -32,6 +32,7 @@ from bot.economy.engine import (
     parse_setbal_inputs,
 )
 from bot.services.accounts import card, is_give_unlimited_owner
+from bot.services.games import resolve_coinflip
 from bot.services.ledger import MAX_ADMIN_AMOUNT, consume, normalize_item_key
 from bot.services.progression import (
     MAX_BET,
@@ -789,14 +790,14 @@ class Economy(MoonCog):
 
     @hybrid("ECONOMY", aliases=["cf", "tungxu"])
     @app_commands.describe(
-        bet="Số MoonCoin muốn đặt (1 - 250,000, all, half, 1.5k)",
+        bet="Số MoonCoin muốn đặt (50 - 100,000, all, half, 1.5k)",
         side="Mặt đồng xu: heads/h/ngua hoặc tails/t/sap (mặc định heads)",
     )
     async def coinflip(
         self, ctx: commands.Context, bet: str, side: str = "heads"
     ) -> None:
-        """Tung đồng xu (1..250,000 MoonCoin, mặc định heads, thắng nhận 2x)."""
-        sides = {
+        """Tung đồng xu (50..100,000 MoonCoin, mặc định heads, thắng nhận 1.95x)."""
+        sides: dict[str, Literal["heads", "tails"]] = {
             "heads": "heads",
             "h": "heads",
             "head": "heads",
@@ -821,11 +822,11 @@ class Economy(MoonCog):
             ctx.author.id,
             bet,
             min_entry=ECON.COINFLIP_MIN_ENTRY,
-            max_entry=ECON.COINFLIP_MAX_ENTRY,
             kind="coinflip",
         )
         player = discord.utils.escape_markdown(str(ctx.author.display_name))
         settled = False
+        final_credit = 0
         try:
             if interactive_mode:
                 view = CoinflipV2View(
@@ -843,9 +844,10 @@ class Economy(MoonCog):
                 allowed_mentions=discord.AllowedMentions.none(),
             )
             await asyncio.sleep(0.8)
-            landed = self.bot.ledger.random.choice(("heads", "tails"))
-            credit = game.wager * 2 if sides[normalized_side] == landed else 0
-            await games.finish(game, credit)
+            landed, raw_credit = resolve_coinflip(
+                self.bot.ledger.random, sides[normalized_side], game.wager
+            )
+            final_credit = await games.finish(game, raw_credit)
             settled = True
         except BaseException:
             if not settled:
@@ -853,7 +855,7 @@ class Economy(MoonCog):
             raise
         result = t(lang, "economy.coinflip_side." + landed)
         if msg:
-            status, color = result_status(lang, game.wager, credit)
+            status, color = result_status(lang, game.wager, final_credit)
             await attempt(
                 "Hiển thị kết quả tung đồng xu",
                 msg.edit(

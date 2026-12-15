@@ -113,23 +113,24 @@ class RulesTests(unittest.TestCase):
         self.assertFalse(user.quest_claims)
 
     def test_round_math_and_zoo(self):
-        self.assertEqual((MIN_ENTRY, MAX_ENTRY), (50, 250_000))
+        self.assertEqual((MIN_ENTRY, MAX_ENTRY), (50, 100_000))
         self.assertEqual(parse_amount("2m", 5_000_000), 2_000_000)
         with self.assertRaises(ValueError):
-            parse_bet_amount("2m", 5_000_000)
+            parse_bet_amount("200k", 5_000_000)
         with self.assertRaises(ValueError):
             parse_bet_amount("49", 5_000)
         self.assertEqual(parse_bet_amount("1.5k", 5_000), 1500)
 
-        for sym, mult in zip(SYMBOLS, (1, 2, 3, 4, 4, 10), strict=True):
-            self.assertEqual(slots_payout([sym] * 3, 100), 100 * mult)
-        self.assertEqual(slots_payout(["🍒", "🍒", "💎"], 101), 101)
+        for sym, centi in zip(SYMBOLS, (250, 180, 450, 600, 1200, 1200), strict=True):
+            self.assertEqual(slots_payout([sym] * 3, 100), centi)
+        self.assertEqual(slots_payout(["🍒", "🍒", "💎"], 100), 0)
+        self.assertEqual(slots_payout(["💎", "💎", "🍒"], 100), 60)
         self.assertEqual(slots_payout(["🍒", "🍋", "💎"], 100), 0)
         with self.assertRaises(ValueError):
             slots_payout(["🍒", "🍒"], 100)
 
         deck = create_deck(random.Random(7))
-        self.assertEqual(len(deck), 52)
+        self.assertEqual(len(deck), 312)
         self.assertEqual(len(set(deck)), 52)
         self.assertEqual(hand_value([1, 1]), 12)
         self.assertEqual(hand_value([1, 1, 9]), 21)
@@ -139,19 +140,23 @@ class RulesTests(unittest.TestCase):
         self.assertEqual(hand_value([1, 13]), 21)
         self.assertEqual(hand_value([12, 11, 1]), 21)
 
-        self.assertEqual(highlow_payout(100, 4, 7, "up"), 180)
-        self.assertEqual(highlow_payout(100, 7, 4, "down"), 180)
-        self.assertEqual(highlow_payout(100, 5, 5, "equal"), 500)
-        self.assertEqual(highlow_payout(100, 4, 7, "down"), 0)
+        self.assertEqual(highlow_payout(100, 50, 75, "up"), 168)
+        self.assertEqual(highlow_payout(100, 50, 20, "down"), 171)
+        self.assertEqual(highlow_payout(100, 50, 50, "equal"), 800)
+        self.assertEqual(highlow_payout(100, 50, 50, "up"), 0)
+        self.assertEqual(highlow_payout(100, 40, 70, "down"), 0)
 
         self.assertEqual(mines_payout(100, 3, 0), 0)
-        self.assertEqual(mines_payout(100, 3, 1), 116)
-        self.assertEqual(mines_payout(100, 15, 1), 1520)
+        self.assertEqual(mines_payout(100, 3, 1), 129)
+        self.assertEqual(mines_payout(100, 3, 6), 2500)
+        self.assertEqual(mines_payout(100, 8, 1), 774)
         self.assertGreater(mines_payout(100, 3, 3), mines_payout(100, 3, 2))
         with self.assertRaises(ValueError):
             mines_payout(100, 0, 1)
         with self.assertRaises(ValueError):
-            mines_payout(100, 3, 14)
+            mines_payout(100, 9, 1)
+        with self.assertRaises(ValueError):
+            mines_payout(100, 3, 7)
 
         zoo = UserZooData(1, 1)
         catch(zoo, random.Random(2), 5, 0)
@@ -344,16 +349,17 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
             await view.play(interaction, "double")
         self.assertTrue(view.done)
         self.assertEqual(view.game.wager, 200)
-        self.assertEqual(view.credit, 400)
-        self.assertEqual((await self.bot.db.get(UserEconomy, 99, 101)).balance, 1200)
+        self.assertEqual(view.credit, 380)
+        self.assertEqual((await self.bot.db.get(UserEconomy, 99, 101)).balance, 1180)
         self.assertNotEqual(first_image, view.image_bytes)
         edit = interaction.edit_original_response.await_args.kwargs
         self.assertEqual(edit["attachments"][0].fp.getvalue(), view.image_bytes)
         self.assertTrue(all(item.disabled for item in view.walk_children() if isinstance(item, discord.ui.Button)))
         self.assertIn("200 MC", extract_v2_text(view))
+        self.assertIn("Phí bàn 5%", extract_v2_text(view))
         await view.play(interaction, "stand")
         await view.on_timeout()
-        self.assertEqual((await self.bot.db.get(UserEconomy, 99, 101)).balance, 1200)
+        self.assertEqual((await self.bot.db.get(UserEconomy, 99, 101)).balance, 1180)
 
     async def test_blackjack_timeout_reveals_and_disables_controls(self):
         await self.bot.db.save(UserEconomy(99, 101, balance=500))
@@ -540,7 +546,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         ledger = self.bot.ledger
         game = await ledger.games.begin(99, 101, "100")
         view = Table(ledger, game, "mines", "vi", 3)
-        self.assertEqual([len(row.children) for row in view.rows()], [4, 4, 4, 4, 1])
+        self.assertEqual([len(row.children) for row in view.rows()], [3, 3, 3, 2])
         await view.on_timeout()
         self.assertEqual((await self.bot.db.get(UserEconomy, 99, 101)).balance, 100)
         self.assertNotIn(101, ledger.games.active_game_users)
@@ -554,7 +560,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         await cog.draw_lotteries()
         await cog.draw_lotteries()
         self.assertEqual(
-            (await self.bot.db.get(UserEconomy, 99, 101)).balance, after_entry + 100
+            (await self.bot.db.get(UserEconomy, 99, 101)).balance, after_entry + 85
         )
         self.assertEqual((await self.bot.db.get(LotteryPool, 99)).last_winner, 101)
 
@@ -566,15 +572,18 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         games = self.bot.ledger.games
         game = await games.begin(99, 101, "all")
         wallet = await self.bot.db.get(UserEconomy, 99, 101)
-        self.assertEqual((game.wager, wallet.balance, wallet.bank), (250000, 750000, 500000))
+        self.assertEqual((game.wager, wallet.balance, wallet.bank), (100000, 900000, 500000))
         await games.finish(game, 0, played=False)
         cog = self.bot.get_cog("Gambling")
-        await cog.lottery.callback(cog, self.ctx, "100k")
+        self.now += 6
+        await cog.lottery.callback(cog, self.ctx, "60k")
         before = (await self.bot.db.get(UserEconomy, 99, 101)).balance
+        self.now += 6
         await cog.lottery.callback(cog, self.ctx, "all")
-        self.assertEqual((await self.bot.db.get(LotteryPool, 99)).entries, {"101": 250000})
+        self.assertEqual((await self.bot.db.get(LotteryPool, 99)).entries, {"101": 100000})
         after = (await self.bot.db.get(UserEconomy, 99, 101)).balance
-        self.assertEqual(before - after, 150000)
+        self.assertEqual(before - after, 40000)
+        self.now += 6
         with self.assertRaises(Problem):
             await cog.lottery.callback(cog, self.ctx, "all")
         self.assertEqual((await self.bot.db.get(UserEconomy, 99, 101)).balance, after)
@@ -633,20 +642,22 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         with patch("bot.cogs.gambling.asyncio.sleep", AsyncMock()):
             with patch.object(ledger.random, "sample", return_value=[2, 1, 3, 4]):
                 await gambling.snailgarden.callback(gambling, self.ctx, "100", 2)
-            self.assertEqual(await balance(), 1250)
+            self.assertEqual(await balance(), 1240)
             self.assertEqual(msg.edit.await_count, 4)
             self.now += 6
             with patch.object(ledger.random, "choices", return_value=["🌙"] * 3):
                 await gambling.slots.callback(gambling, self.ctx, "100")
-            self.assertEqual(await balance(), 2150)
+            self.assertEqual(await balance(), 2340)
             self.now += 6
-            with patch.object(ledger.random, "choice", return_value="heads"):
+            with patch("bot.cogs.economy.asyncio.sleep", AsyncMock()), patch.object(
+                ledger.random, "randrange", return_value=10
+            ):
                 await economy.coinflip.callback(economy, self.ctx, "100", "ngua")
-            self.assertEqual(await balance(), 2250)
+            self.assertEqual(await balance(), 2435)
         self.now += 6
         with patch("bot.cogs.gambling.draw_card", side_effect=[1, 10, 4, 5]):
             await gambling.blackjack.callback(gambling, self.ctx, "100")
-        self.assertEqual(await balance(), 2400)
+        self.assertEqual(await balance(), 2548)
         self.assertFalse(ledger.games.active_game_users)
 
     async def test_chat_xp_cooldown_and_command_exclusion(self):
@@ -832,12 +843,12 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         msg.edit = AsyncMock()
         self.ctx.send.return_value = msg
         with patch("bot.cogs.economy.asyncio.sleep", AsyncMock()), patch.object(
-            self.bot.ledger.random, "choice", side_effect=["tails", "heads"]
+            self.bot.ledger.random, "randrange", side_effect=[10, 80]
         ):
             await economy.coinflip.callback(economy, self.ctx, "100", "sap")
             self.now += 6
             await economy.coinflip.callback(economy, self.ctx, "100", "t")
-        self.assertEqual((await self.bot.db.get(UserEconomy, 99, 101)).balance, 1000)
+        self.assertEqual((await self.bot.db.get(UserEconomy, 99, 101)).balance, 995)
 
         self.now += 6
         await economy.coinflip.callback(economy, self.ctx, "100", "pick")
@@ -845,7 +856,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         view.message = msg
         await view.on_timeout()
         self.assertTrue(view.done)
-        self.assertEqual((await self.bot.db.get(UserEconomy, 99, 101)).balance, 900)
+        self.assertEqual((await self.bot.db.get(UserEconomy, 99, 101)).balance, 895)
         self.assertFalse(self.bot.ledger.games.active_game_users)
 
     async def test_blackjack_52_deck_hit_double_lock_push_and_dealer_rule(self):
@@ -853,11 +864,11 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         live_table = sys.modules["bot.cogs.gambling"].Table
         game = await self.bot.ledger.games.begin(99, 101, "100")
         view = live_table(self.bot.ledger, game, "blackjack", "vi", 3, "Silo")
-        self.assertEqual(len(view.deck), 48)
+        self.assertEqual(len(view.deck), 308)
         initial_cards = list(
             zip(view.hand + view.dealer, view.hand_suits + view.dealer_suits, strict=True)
         )
-        self.assertEqual(len(set(initial_cards)), 4)
+        self.assertEqual(len(initial_cards), 4)
 
         # Force deterministic non-bust hand so hit -> 3 cards disables Double
         view.hand = [2, 3]
@@ -915,12 +926,12 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         await gambling.mines.callback(gambling, self.ctx, "100", 3)
         view = self.ctx.send.await_args.kwargs["view"]
         rows = view.rows()
-        self.assertEqual([len(r.children) for r in rows], [4, 4, 4, 4, 1])
-        cash_btn = rows[4].children[0]
-        self.assertEqual(cash_btn.label, "💰 Dừng & Nhận điểm")
+        self.assertEqual([len(r.children) for r in rows], [3, 3, 3, 2])
+        cash_btn = rows[3].children[0]
+        self.assertEqual(cash_btn.label, "💰 Rút Tiền (Cash Out)")
         self.assertTrue(cash_btn.disabled)
 
-        safe_tiles = [i for i in range(16) if i not in view.mines]
+        safe_tiles = [i for i in range(9) if i not in view.mines]
         inter = MagicMock(spec=discord.Interaction)
         inter.user = self.member
         inter.client = self.bot
@@ -932,7 +943,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         with patch("bot.cogs.gambling.restriction", AsyncMock(return_value=None)):
             await view.play(inter, str(safe_tiles[0]))
             self.assertFalse(view.done)
-            self.assertEqual(view.rows()[4].children[0].disabled, False)
+            self.assertEqual(view.rows()[3].children[0].disabled, False)
             await view.play(inter, "cash")
         self.assertTrue(view.done)
         self.assertEqual(view.credit, mines_payout(100, 3, 1))
@@ -947,7 +958,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
 
         # Hitting a mine forfeits wager
         self.now += 6
-        await gambling.mines.callback(gambling, self.ctx, "100", 15)
+        await gambling.mines.callback(gambling, self.ctx, "100", 8)
         view2 = self.ctx.send.await_args.kwargs["view"]
         mine_tile = next(iter(view2.mines))
         with patch("bot.cogs.gambling.restriction", AsyncMock(return_value=None)):
@@ -976,8 +987,8 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         with patch("bot.cogs.gambling.restriction", AsyncMock(return_value=None)):
             await view.play(inter, "equal")
         self.assertTrue(view.done)
-        self.assertEqual(view.credit, 500)
-        self.assertEqual((await self.bot.db.get(UserEconomy, 99, 101)).balance, 1400)
+        self.assertEqual(view.credit, 800)
+        self.assertEqual((await self.bot.db.get(UserEconomy, 99, 101)).balance, 1700)
 
         orig_db, orig_repo = self.bot.db, self.bot.ledger.repo
         try:
@@ -1008,8 +1019,8 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(after_draw.entries, {})
                     self.assertEqual(after_draw.closes, 0)
                     self.assertEqual(after_draw.last_winner, 101)
-                    self.assertEqual(after_draw.last_prize, 1000)
-                    self.assertEqual((await reopened.get(UserEconomy, 99, 101)).balance, 5000)
+                    self.assertEqual(after_draw.last_prize, 850)
+                    self.assertEqual((await reopened.get(UserEconomy, 99, 101)).balance, 4850)
 
                     # Empty pool with stale closes cleans up safely without IndexError
                     await reopened.save(LotteryPool(99, entries={}, closes=self.now - 10))

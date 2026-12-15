@@ -29,7 +29,7 @@ from bot.economy.engine import (
     transfer_give,
 )
 from bot.services.accounts import is_give_limit_exempt, is_give_unlimited_owner
-from bot.services.games import Round
+from bot.services.games import Round, resolve_coinflip
 from bot.services.ledger import CATALOG, JOB_KEYS, ring_display_name
 from bot.ui.games_v2 import game_container, result_status
 from bot.ui.v2_factory import (
@@ -1000,14 +1000,14 @@ class CoinflipV2View(BaseV2LayoutView):
             if reason:
                 raise Problem(reason)
             self.lang = await guild_lang(self.bot, self.guild.id)
-            landed = self.bot.ledger.random.choice(("heads", "tails"))
-            won = side == landed
-            credit = self.bet * 2 if won else 0
+            landed, raw_credit = resolve_coinflip(
+                self.bot.ledger.random, side, self.bet
+            )
             await asyncio.sleep(0.8)
-            await self.bot.ledger.games.finish(self.game, credit)
+            final_credit = await self.bot.ledger.games.finish(self.game, raw_credit)
             self.done = True
             self.stop()
-            self._build_result(landed, credit)
+            self._build_result(landed, final_credit)
             await ComponentV2Factory.edit_v2(interaction, self)
 
 

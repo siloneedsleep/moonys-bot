@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-import random
+import secrets
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from bot.database.adapter import Repository, Transaction, get_user_tet_buff
 from bot.database.models import CoupleData, UserEconomy, UserZooData
@@ -20,7 +20,7 @@ from bot.economy.engine import (
     set_wallet_cash,
     sync_zoo_wallet,
 )
-from bot.services.games import Games
+from bot.services.games import Games, resolve_coinflip
 from bot.utils.discord_io import Problem
 from bot.utils.i18n import DEFAULT_LANGUAGE, t
 
@@ -209,7 +209,7 @@ class Ledger:
         self.repo = repo
         self.clock = clock
         self.games = Games(self)
-        self.random = random.SystemRandom()
+        self.random = secrets.SystemRandom()
 
     async def _lang(self, guild: int) -> str:
         return (await self.repo.config(guild)).language
@@ -479,23 +479,27 @@ class Ledger:
 
     async def flip(self, guild: int, user: int, bet: int, side: str = "heads") -> str:
         lang = await self._lang(guild)
+        chosen: Literal["heads", "tails"] = (
+            "tails" if side == "tails" else "heads"
+        )
         game = await self.games.begin(
             guild,
             user,
             str(bet),
             min_entry=ECON.COINFLIP_MIN_ENTRY,
-            max_entry=ECON.COINFLIP_MAX_ENTRY,
             kind="coinflip",
         )
-        landed = self.random.choice(("heads", "tails"))
-        won = landed == side
-        await self.games.finish(game, 2 * game.wager if won else 0)
+        landed, raw_credit = resolve_coinflip(
+            cast("Any", self.random), chosen, game.wager
+        )
+        won = landed == chosen
+        credited = await self.games.finish(game, raw_credit)
         user_wallet = await self.repo.get(UserEconomy, guild, user)
         return t(
             lang,
             "economy.coinflip_won" if won else "economy.coinflip_lost",
             landed=t(lang, f"economy.coinflip_side.{landed}"),
-            bet=game.wager,
+            bet=credited - game.wager if won else game.wager,
             balance=format_mooncoin_balance(
                 user_wallet.wallet, user_wallet.infinite_balance
             ),

@@ -699,27 +699,29 @@ class LogicEconomySpecTests(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertEqual(len(ledger_again), 1)
 
-    # 20. /coinflip (mcf) -> chấp nhận 1..250.000, mặc định heads, thắng nhận 2x
-    async def test_20_coinflip_1_to_250k_default_heads_2x_payout(self) -> None:
+    # 20. /coinflip (mcf) -> chấp nhận 50..100.000, mặc định heads, xác suất 42%, thắng nhận 1.95x
+    async def test_20_coinflip_50_to_100k_default_heads_195x_payout(self) -> None:
         econ = self.bot.get_cog("Economy")
-        await self.bot.db.save(UserEconomy(self.guild.id, 101, wallet=10))
+        await self.bot.db.save(UserEconomy(self.guild.id, 101, wallet=100))
         ctx = self._ctx()
+        with self.assertRaises(Problem):
+            await econ.coinflip.callback(econ, ctx, "49")
         with patch("bot.cogs.economy.asyncio.sleep", AsyncMock()), patch.object(
-            self.bot.ledger.random, "choice", return_value="heads"
+            self.bot.ledger.random, "randrange", return_value=10
         ):
-            # Minimum 1 MoonCoin and omitted side defaults to "heads" -> wins 2x!
-            await econ.coinflip.callback(econ, ctx, "1")
+            # Minimum 50 MoonCoin and omitted side defaults to "heads" -> wins 1.95x (97 MC)!
+            await econ.coinflip.callback(econ, ctx, "50")
         self.assertEqual(
-            (await self.bot.db.get(UserEconomy, self.guild.id, 101)).wallet, 11
+            (await self.bot.db.get(UserEconomy, self.guild.id, 101)).wallet, 147
         )
 
         self.now += 6
         await self.bot.db.save(UserEconomy(self.guild.id, 101, wallet=300_000))
         with self.assertRaises(Problem):
-            await econ.coinflip.callback(econ, ctx, "250001")
+            await econ.coinflip.callback(econ, ctx, "100001")
 
-    # 21. /lottery (mlot) -> trần 250.000/user/phiên, lưu DB bền vững qua restart
-    async def test_21_lottery_250k_cap_and_restart_persistence(self) -> None:
+    # 21. /lottery (mlot) -> trần 100.000/user/phiên, lưu DB bền vững qua restart
+    async def test_21_lottery_100k_cap_and_restart_persistence(self) -> None:
         gambling = self.bot.get_cog("Gambling")
         orig_db, orig_repo = self.bot.db, self.bot.ledger.repo
         try:
@@ -732,8 +734,10 @@ class LogicEconomySpecTests(unittest.IsolatedAsyncioTestCase):
                     self.bot.db = repo
                     self.bot.ledger.repo = repo
                     await repo.save(UserEconomy(self.guild.id, 101, wallet=500_000))
-                    await gambling.lottery.callback(gambling, self._ctx(), "200k")
+                    await gambling.lottery.callback(gambling, self._ctx(), "60k")
+                    self.now += 6
                     await gambling.lottery.callback(gambling, self._ctx(), "all")
+                    self.now += 6
                     with self.assertRaises(Problem):
                         await gambling.lottery.callback(gambling, self._ctx(), "50")
                 finally:
@@ -744,8 +748,8 @@ class LogicEconomySpecTests(unittest.IsolatedAsyncioTestCase):
                     self.bot.db = reopened
                     self.bot.ledger.repo = reopened
                     round_data = await reopened.get(LotteryRound, self.guild.id)
-                    self.assertEqual(round_data.entries, {"101": 250_000})
-                    self.assertEqual(round_data.total_pool, 250_000)
+                    self.assertEqual(round_data.entries, {"101": 100_000})
+                    self.assertEqual(round_data.total_pool, 100_000)
                 finally:
                     await reopened.close()
         finally:
@@ -819,9 +823,9 @@ class LogicEconomySpecTests(unittest.IsolatedAsyncioTestCase):
         await econ.buy.callback(econ, ctx, "shield")
         # 6) Coinflip
         with patch("bot.cogs.economy.asyncio.sleep", AsyncMock()), patch.object(
-            self.bot.ledger.random, "choice", return_value="heads"
+            self.bot.ledger.random, "randrange", return_value=10
         ):
-            await econ.coinflip.callback(econ, ctx, "25", "heads")
+            await econ.coinflip.callback(econ, ctx, "50", "heads")
         # 7) Transfer give to partner (102)
         await self.bot.db.mutate(
             self.guild.id,
