@@ -6130,3 +6130,122 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         own_help = await help_cog._visible_commands(owner_member)
         self.assertNotIn("botnick", reg_help)
         self.assertIn("botnick", own_help)
+
+
+class ActivityEntryPointSyncTests(unittest.IsolatedAsyncioTestCase):
+    async def test_global_sync_preserves_primary_entry_point_type_4_and_avoids_50240(
+        self,
+    ) -> None:
+        bot = Moonys(Settings("offline", "!", "", "test", Path(":memory:"), None))
+        async with bot:
+            with patch.object(bot.tree, "sync", AsyncMock(return_value=[])):
+                await bot.setup_hook()
+
+            slash_count = len(bot.tree.get_commands())
+            self.assertLessEqual(slash_count, 100)
+
+            app_id = 999888777
+            launch_entry_point: dict[str, Any] = {
+                "id": "1330000000000000001",
+                "application_id": str(app_id),
+                "version": "1330000000000000002",
+                "type": 4,
+                "name": "launch",
+                "description": "",
+                "handler": 2,
+                "contexts": [0, 1, 2],
+                "integration_types": [0, 1],
+            }
+            duplicate_launch: dict[str, Any] = {
+                **launch_entry_point,
+                "id": "1330000000000000099",
+                "name": "Launch",
+            }
+            stale_slash_command: dict[str, Any] = {
+                "id": "1330000000000000005",
+                "application_id": str(app_id),
+                "type": 1,
+                "name": "obsolete-removed-cmd",
+                "description": "old",
+            }
+
+            async def _fake_bulk_upsert(
+                target_app_id: int, *, payload: list[dict[str, Any]]
+            ) -> list[dict[str, Any]]:
+                self.assertEqual(target_app_id, app_id)
+                return [
+                    {
+                        "id": str(entry.get("id") or (10_000 + idx)),
+                        "application_id": str(target_app_id),
+                        "type": entry.get("type", 1),
+                        "name": entry["name"],
+                        "description": entry.get("description") or "",
+                    }
+                    for idx, entry in enumerate(payload)
+                ]
+
+            with (
+                patch.object(Moonys, "application_id", property(lambda _: app_id)),
+                patch.object(
+                    bot.http,
+                    "get_global_commands",
+                    AsyncMock(
+                        return_value=[
+                            stale_slash_command,
+                            launch_entry_point,
+                            duplicate_launch,
+                        ]
+                    ),
+                ) as mock_get_global,
+                patch.object(
+                    bot.http,
+                    "bulk_upsert_global_commands",
+                    AsyncMock(side_effect=_fake_bulk_upsert),
+                ) as mock_bulk_global,
+                patch.object(
+                    bot.http,
+                    "bulk_upsert_guild_commands",
+                    AsyncMock(return_value=[]),
+                ) as mock_bulk_guild,
+            ):
+                cleared_guilds, synced = await bot.sync_commands()
+
+                self.assertEqual(cleared_guilds, [DEFAULT_TARGET_GUILD_ID])
+                mock_bulk_guild.assert_awaited_once_with(
+                    app_id, DEFAULT_TARGET_GUILD_ID, payload=[]
+                )
+                mock_get_global.assert_awaited_once_with(app_id)
+                mock_bulk_global.assert_awaited_once()
+
+                sent_payload = mock_bulk_global.await_args.kwargs["payload"]
+                self.assertEqual(len(sent_payload), slash_count + 1)
+
+                type_4_entries = [
+                    item for item in sent_payload if item.get("type") == 4
+                ]
+                self.assertEqual(len(type_4_entries), 1)
+                self.assertEqual(type_4_entries[0]["name"], "launch")
+                self.assertEqual(type_4_entries[0]["handler"], 2)
+                self.assertEqual(
+                    type_4_entries[0]["id"], launch_entry_point["id"]
+                )
+
+                sent_names = [item["name"] for item in sent_payload]
+                self.assertNotIn("obsolete-removed-cmd", sent_names)
+                self.assertEqual(len(synced), slash_count + 1)
+                self.assertLessEqual(len(bot.tree.get_commands()), 100)
+
+                # Guild-specific sync continues working without touching global commands
+                mock_get_global.reset_mock()
+                mock_bulk_global.reset_mock()
+                mock_bulk_guild.reset_mock()
+                guild_synced = await bot.tree.sync(
+                    guild=discord.Object(id=DEFAULT_TARGET_GUILD_ID)
+                )
+                self.assertEqual(guild_synced, [])
+                mock_get_global.assert_not_awaited()
+                mock_bulk_global.assert_not_awaited()
+                mock_bulk_guild.assert_awaited_once_with(
+                    app_id, DEFAULT_TARGET_GUILD_ID, payload=[]
+                )
+

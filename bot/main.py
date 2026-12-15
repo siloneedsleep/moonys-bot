@@ -66,6 +66,89 @@ log = logging.getLogger(__name__)
 
 
 COMPACT_PREFIX = "m"
+PRIMARY_ENTRY_POINT_COMMAND_TYPE = 4
+
+
+class ActivitySafeMoonysTree(MoonysTree):
+    async def sync(
+        self, *, guild: discord.abc.Snowflake | None = None
+    ) -> list[app_commands.AppCommand]:
+        if guild is not None:
+            return await super().sync(guild=guild)
+
+        app_id = self.client.application_id
+        if app_id is None:
+            raise app_commands.MissingApplicationID
+
+        tree_commands = self.get_commands()
+        translator = self.translator
+        if translator is not None:
+            payload: list[dict[str, Any]] = [
+                await cmd.get_translated_payload(self, translator)
+                for cmd in tree_commands
+            ]
+        else:
+            payload = [cmd.to_dict(self) for cmd in tree_commands]
+
+        seen_names = {
+            str(entry.get("name", "")).strip().lower()
+            for entry in payload
+            if entry.get("name")
+        }
+        seen_entry_ids: set[str] = set()
+
+        try:
+            existing: list[Any] = list(
+                await self.client.http.get_global_commands(app_id)
+            )
+        except discord.HTTPException as exc:
+            log.warning(
+                "Không thể tải danh sách lệnh Global hiện có để giữ Entry Point (type=4): %s",
+                exc,
+            )
+            existing = []
+
+        for raw_cmd in existing:
+            if not isinstance(raw_cmd, dict):
+                continue
+            if raw_cmd.get("type") != PRIMARY_ENTRY_POINT_COMMAND_TYPE:
+                continue
+            name_key = str(raw_cmd.get("name") or "").strip().lower()
+            cmd_id = str(raw_cmd.get("id") or "").strip()
+            if name_key and name_key in seen_names:
+                continue
+            if cmd_id and cmd_id in seen_entry_ids:
+                continue
+            if name_key:
+                seen_names.add(name_key)
+            if cmd_id:
+                seen_entry_ids.add(cmd_id)
+            payload.append(dict(raw_cmd))
+
+        try:
+            data = await self.client.http.bulk_upsert_global_commands(
+                app_id, payload=payload
+            )
+        except discord.HTTPException as exc:
+            if exc.status == 400 and exc.code == 50035:
+                raise app_commands.CommandSyncFailure(
+                    exc, tree_commands  # type: ignore[arg-type]
+                ) from None
+            raise
+
+        synced: list[app_commands.AppCommand] = []
+        for item in data:
+            normalized = (
+                item
+                if "description" in item and item["description"] is not None
+                else {**item, "description": ""}
+            )
+            synced.append(
+                app_commands.AppCommand(
+                    data=cast(Any, normalized), state=self._state
+                )
+            )
+        return synced
 
 
 def _prefix_variants(prefix: str) -> tuple[str, ...]:
@@ -106,7 +189,7 @@ class Moonys(commands.Bot):
             strip_after_prefix=True,
             intents=intents,
             help_command=None,
-            tree_cls=MoonysTree,
+            tree_cls=ActivitySafeMoonysTree,
             allowed_mentions=discord.AllowedMentions(
                 everyone=False, users=True, roles=True, replied_user=True
             ),
