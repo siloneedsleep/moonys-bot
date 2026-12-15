@@ -4,7 +4,8 @@ import asyncio
 import re
 import time
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, Literal
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import discord
 from discord import app_commands
@@ -88,6 +89,77 @@ MESSAGE_LINK_RE = re.compile(
 )
 MASS_PING_RE = re.compile(r"(?<![\w<])@(?:everyone|here)\b", re.IGNORECASE)
 ROLE_MENTION_ID_RE = re.compile(r"<@&(\d+)>")
+
+_LOCK_TARGETS = frozenset({"bot", "web", "all"})
+_LOCK_MODE_ON = frozenset({"on", "lock", "bật", "bat", "khóa", "khoa"})
+_LOCK_MODE_OFF = frozenset({"off", "unlock", "mở", "mo", "tắt", "tat", "open"})
+_LOCK_MODE_TOGGLE = frozenset({"toggle", "đảo", "dao"})
+
+
+def _normalize_lock_mode(token: str) -> Literal["on", "off", "toggle"] | None:
+    low = token.strip().lower()
+    if low in _LOCK_MODE_ON:
+        return "on"
+    if low in _LOCK_MODE_OFF:
+        return "off"
+    if low in _LOCK_MODE_TOGGLE:
+        return "toggle"
+    return None
+
+
+def parse_lock_invocation(
+    target: str | None = None,
+    mode: str | None = None,
+    reason: str | None = None,
+) -> tuple[Literal["bot", "web", "all"], Literal["on", "off", "toggle"], str | None]:
+    raw_target = (target or "").strip()
+    raw_mode = (mode or "").strip()
+    raw_reason = (reason or "").strip()
+
+    resolved_target: Literal["bot", "web", "all"] = "bot"
+    resolved_mode: Literal["on", "off", "toggle"] = "toggle"
+    reason_parts: list[str] = []
+
+    if not raw_target:
+        if raw_mode:
+            parsed_mode = _normalize_lock_mode(raw_mode)
+            if parsed_mode is not None:
+                resolved_mode = parsed_mode
+            else:
+                reason_parts.append(raw_mode)
+        if raw_reason:
+            reason_parts.append(raw_reason)
+    else:
+        low_target = raw_target.lower()
+        if low_target in _LOCK_TARGETS:
+            resolved_target = cast(Literal["bot", "web", "all"], low_target)
+            if raw_mode:
+                parsed_mode = _normalize_lock_mode(raw_mode)
+                if parsed_mode is not None:
+                    resolved_mode = parsed_mode
+                else:
+                    reason_parts.append(raw_mode)
+            if raw_reason:
+                reason_parts.append(raw_reason)
+        else:
+            parsed_target_as_mode = _normalize_lock_mode(raw_target)
+            if parsed_target_as_mode is not None:
+                resolved_mode = parsed_target_as_mode
+                if raw_mode:
+                    reason_parts.append(raw_mode)
+                if raw_reason:
+                    reason_parts.append(raw_reason)
+            else:
+                reason_parts.append(raw_target)
+                if raw_mode:
+                    reason_parts.append(raw_mode)
+                if raw_reason:
+                    reason_parts.append(raw_reason)
+
+    combined_reason = " ".join(part for part in reason_parts if part).strip()[:500] or None
+    if combined_reason is not None and resolved_mode != "off":
+        resolved_mode = "on"
+    return resolved_target, resolved_mode, combined_reason
 
 
 def typing_delay(text: str) -> float:
@@ -1186,114 +1258,192 @@ class Admin(MoonCog):
             lang=lang,
         )
 
-    async def _apply_bot_lock(
+    async def _apply_lock(
         self,
         ctx: commands.Context[Any],
-        mode: str,
+        *,
+        target: str = "bot",
+        mode: str | None = None,
         reason: str | None = None,
         notice_channel: discord.TextChannel | None = None,
+        strict_target: bool = False,
     ) -> None:
         guild = guild_of(ctx)
         await require_guild_owner(self.bot, guild, ctx.author)
         config = await self.bot.db.config(guild.id)
         lang = config.language
-        norm_mode = str(mode or "toggle").strip().lower()
-        if norm_mode not in ("on", "off", "toggle"):
-            raise Problem.from_key("botlock.err.invalid_mode")
 
-        target_locked = (
-            True
-            if norm_mode == "on"
-            else False
-            if norm_mode == "off"
-            else not config.bot_commands_locked
-        )
-        clean_reason = (
-            reason.strip()[:500]
-            if reason and reason.strip()
-            else (config.bot_lock_reason or DEFAULT_BOT_LOCK_REASON)
-        )
-        notice_cid = (
-            notice_channel.id
-            if notice_channel is not None
-            else (
-                config.bot_lock_notice_channel_id
-                or DEFAULT_BOT_LOCK_NOTICE_CHANNEL_ID
-            )
-        )
-        updated = await self.bot.db.configure(
-            guild.id,
-            bot_commands_locked=target_locked,
-            bot_lock_reason=clean_reason,
-            bot_lock_notice_channel_id=notice_cid,
-        )
-        if updated.bot_commands_locked:
-            view = ComponentV2Factory.build_card(
-                title=t(lang, "botlock.locked_title"),
-                sections=[
-                    t(
-                        lang,
-                        "botlock.locked_body",
-                        reason=updated.bot_lock_reason,
-                        notice_channel_id=updated.bot_lock_notice_channel_id,
-                        actor=ctx.author.mention,
-                    )
-                ],
-                accent_color=V2Palette.WARNING,
-                footer_text=t(lang, "botlock.blocked_footer"),
-                brand=guild.name,
-                lang=lang,
-            )
+        if strict_target:
+            norm_target = str(target or "all").strip().lower()
+            if norm_target not in _LOCK_TARGETS:
+                raise Problem.from_key("botlock.err.invalid_target")
+            resolved_target = cast(Literal["bot", "web", "all"], norm_target)
+            norm_mode = _normalize_lock_mode(mode or "off")
+            if norm_mode is None:
+                raise Problem.from_key("botlock.err.invalid_mode")
+            resolved_mode = norm_mode
+            clean_reason = (reason or "").strip()[:500] or None
         else:
-            view = ComponentV2Factory.build_card(
-                title=t(lang, "botlock.unlocked_title"),
-                sections=[
-                    t(
-                        lang,
-                        "botlock.unlocked_body",
-                        actor=ctx.author.mention,
-                    )
-                ],
-                accent_color=V2Palette.SUCCESS,
-                brand=guild.name,
-                lang=lang,
+            resolved_target, resolved_mode, clean_reason = parse_lock_invocation(
+                target, mode, reason
             )
+
+        changes: dict[str, Any] = {}
+        if notice_channel is not None:
+            changes["bot_lock_notice_channel_id"] = notice_channel.id
+        elif not config.bot_lock_notice_channel_id:
+            changes["bot_lock_notice_channel_id"] = DEFAULT_BOT_LOCK_NOTICE_CHANNEL_ID
+
+        if resolved_target == "all" and resolved_mode == "toggle":
+            next_all_locked = not (config.bot_commands_locked and config.web_locked)
+        else:
+            next_all_locked = resolved_mode == "on"
+
+        if resolved_target in ("bot", "all"):
+            next_bot_locked = (
+                next_all_locked
+                if resolved_target == "all"
+                else (
+                    True
+                    if resolved_mode == "on"
+                    else False
+                    if resolved_mode == "off"
+                    else not config.bot_commands_locked
+                )
+            )
+            changes["bot_commands_locked"] = next_bot_locked
+            if clean_reason is not None:
+                changes["bot_lock_reason"] = clean_reason
+            elif not config.bot_lock_reason:
+                changes["bot_lock_reason"] = DEFAULT_BOT_LOCK_REASON
+
+        if resolved_target in ("web", "all"):
+            next_web_locked = (
+                next_all_locked
+                if resolved_target == "all"
+                else (
+                    True
+                    if resolved_mode == "on"
+                    else False
+                    if resolved_mode == "off"
+                    else not config.web_locked
+                )
+            )
+            changes["web_locked"] = next_web_locked
+            if next_web_locked:
+                changes["web_lock_reason"] = (
+                    clean_reason
+                    if clean_reason is not None
+                    else (config.web_lock_reason or DEFAULT_BOT_LOCK_REASON)
+                )
+                changes["web_locked_by"] = ctx.author.id
+                changes["web_locked_at"] = datetime.now(UTC).isoformat()
+            else:
+                changes["web_locked_by"] = None
+                changes["web_locked_at"] = None
+
+        updated = await self.bot.db.configure(guild.id, **changes)
+
+        bot_state = (
+            f"{t(lang, 'botlock.state_locked')} — *{updated.bot_lock_reason}*"
+            if updated.bot_commands_locked
+            else t(lang, "botlock.state_active")
+        )
+        web_state = (
+            f"{t(lang, 'botlock.state_locked')} — *{updated.web_lock_reason}*"
+            if updated.web_locked
+            else t(lang, "botlock.state_active")
+        )
+        any_locked = updated.bot_commands_locked or updated.web_locked
+        body = "\n".join(
+            [
+                t(lang, "botlock.status_actor", actor=ctx.author.mention),
+                t(lang, "botlock.status_line_bot", state=bot_state),
+                t(lang, "botlock.status_line_web", state=web_state),
+                t(
+                    lang,
+                    "botlock.status_line_notice",
+                    notice_channel_id=updated.bot_lock_notice_channel_id,
+                ),
+            ]
+        )
+        view = ComponentV2Factory.build_card(
+            title=t(
+                lang,
+                "botlock.status_locked_title"
+                if any_locked
+                else "botlock.status_unlocked_title",
+            ),
+            sections=[body],
+            accent_color=V2Palette.WARNING if any_locked else V2Palette.SUCCESS,
+            footer_text=t(lang, "botlock.blocked_footer") if any_locked else None,
+            brand=guild.name,
+            lang=lang,
+        )
         await ComponentV2Factory.send_v2(
             ctx,
             view,
             allowed_mentions=discord.AllowedMentions.none(),
-            action="Cập nhật trạng thái khóa lệnh bảo trì",
+            action="Cập nhật trạng thái khóa bảo trì",
         )
 
     @hybrid(name="lock", aliases=["botlock", "maintlock"])
     @is_guild_owner()
     @app_commands.choices(
+        target=[
+            app_commands.Choice(name="🤖 Bot", value="bot"),
+            app_commands.Choice(name="🌐 Web (/moonys)", value="web"),
+            app_commands.Choice(name="🔒 Cả Bot & Web", value="all"),
+        ],
         mode=[
             app_commands.Choice(name="🔒 Bật khóa bảo trì (on)", value="on"),
-            app_commands.Choice(name="🔓 Mở khóa lệnh (off)", value="off"),
+            app_commands.Choice(name="🔓 Mở khóa (off)", value="off"),
             app_commands.Choice(name="🔄 Đảo trạng thái (toggle)", value="toggle"),
-        ]
+        ],
     )
     @app_commands.describe(
-        mode="Chế độ khóa lệnh: on (bật), off (tắt), hoặc toggle (đảo trạng thái)",
-        reason="Lý do tạm khóa lệnh hiển thị cho thành viên",
+        target="Phạm vi khóa: bot, web (/moonys), hoặc all (cả Bot & Web)",
+        mode="Chế độ khóa: on (bật), off (tắt), hoặc toggle (đảo trạng thái)",
         notice_channel="Kênh thông báo bảo trì (mặc định: 1576602259356262440)",
+        reason="Lý do tạm khóa hiển thị cho thành viên",
     )
     async def lock(
         self,
         ctx: commands.Context[Any],
-        mode: Literal["on", "off", "toggle"] = "toggle",
-        reason: str | None = None,
+        target: str = "bot",
+        mode: str | None = None,
         notice_channel: discord.TextChannel | None = None,
+        *,
+        reason: str | None = None,
     ) -> None:
-        """Tạm khóa hoặc mở khóa toàn bộ lệnh bot để bảo trì (Owner Server / Owner BOT)."""
-        await self._apply_bot_lock(ctx, mode, reason, notice_channel)
+        """Tạm khóa hoặc mở khóa Bot và/hoặc Web /moonys để bảo trì (Owner Server / Owner BOT)."""
+        await self._apply_lock(
+            ctx,
+            target=target,
+            mode=mode,
+            reason=reason,
+            notice_channel=notice_channel,
+        )
 
     @hybrid(name="unlock", aliases=["botunlock"])
     @is_guild_owner()
-    async def unlock(self, ctx: commands.Context[Any]) -> None:
-        """Mở khóa toàn bộ lệnh bot sau khi bảo trì xong."""
-        await self._apply_bot_lock(ctx, "off")
+    @app_commands.choices(
+        target=[
+            app_commands.Choice(name="🔒 Cả Bot & Web", value="all"),
+            app_commands.Choice(name="🤖 Bot", value="bot"),
+            app_commands.Choice(name="🌐 Web (/moonys)", value="web"),
+        ]
+    )
+    @app_commands.describe(
+        target="Phạm vi mở khóa: bot, web (/moonys), hoặc all (mặc định mở tất cả)",
+    )
+    async def unlock(
+        self,
+        ctx: commands.Context[Any],
+        target: str = "all",
+    ) -> None:
+        """Mở khóa lệnh Bot và/hoặc Web /moonys sau khi bảo trì xong."""
+        await self._apply_lock(ctx, target=target, mode="off", strict_target=True)
 
     async def _send_botban_audit(
         self,

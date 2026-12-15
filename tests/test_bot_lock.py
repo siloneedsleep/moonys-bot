@@ -215,3 +215,172 @@ class BotLockTests(unittest.IsolatedAsyncioTestCase):
             o_inter = self._inter(owner)
             self.assertTrue(await self.bot.tree.interaction_check(o_inter))
             o_inter.response.send_message.assert_not_awaited()
+
+    async def test_web_bot_all_targets_fast_prefix_parsing_and_persistence(self) -> None:
+        from dataclasses import asdict
+
+        from bot.cogs.admin import parse_lock_invocation
+        from bot.database.adapter import _GUILD_CONFIG_FIELDS
+
+        # Pure parser cases for fast prefix syntax
+        self.assertEqual(
+            parse_lock_invocation("web", "bảo", "trì"),
+            ("web", "on", "bảo trì"),
+        )
+        self.assertEqual(
+            parse_lock_invocation("web", "off", None),
+            ("web", "off", None),
+        )
+        self.assertEqual(
+            parse_lock_invocation("web", "unlock", None),
+            ("web", "off", None),
+        )
+        self.assertEqual(
+            parse_lock_invocation("web", "mở", None),
+            ("web", "off", None),
+        )
+        self.assertEqual(
+            parse_lock_invocation("web", None, None),
+            ("web", "toggle", None),
+        )
+        self.assertEqual(
+            parse_lock_invocation("bot", "bảo", "trì hệ thống"),
+            ("bot", "on", "bảo trì hệ thống"),
+        )
+        self.assertEqual(
+            parse_lock_invocation("all", "bảo", "trì toàn hệ thống"),
+            ("all", "on", "bảo trì toàn hệ thống"),
+        )
+        self.assertEqual(
+            parse_lock_invocation("bảo", "trì", "đột xuất"),
+            ("bot", "on", "bảo trì đột xuất"),
+        )
+
+        admin_cog = self.bot.get_cog("Admin")
+        assert admin_cog is not None
+
+        # 1. `mlock web bảo trì` -> locks Web ONLY, records actor & ISO UTC timestamp, keeps Bot open
+        srv_ctx = self._ctx(self.server_owner)
+        await admin_cog.lock.callback(
+            admin_cog, srv_ctx, "web", "bảo", None, reason="trì"
+        )
+        cfg = await self.bot.db.config(self.guild.id)
+        self.assertTrue(cfg.web_locked)
+        self.assertEqual(cfg.web_lock_reason, "bảo trì")
+        self.assertEqual(cfg.web_locked_by, self.server_owner.id)
+        self.assertIsNotNone(cfg.web_locked_at)
+        self.assertFalse(cfg.bot_commands_locked)
+
+        # Confirmation card shows BOTH targets cleanly in V2
+        v2_view = srv_ctx.send.await_args.kwargs["view"]
+        rendered = extract_v2_text(v2_view)
+        self.assertIn("Moonys BOT:", rendered)
+        self.assertIn("🟢 Hoạt động", rendered)
+        self.assertIn("Moonys Web (/moonys):", rendered)
+        self.assertIn("🔒 Đang khóa", rendered)
+        self.assertIn("bảo trì", rendered)
+        self.assertIn("<#1576602259356262440>", rendered)
+
+        # Smart rule: calling `mlock web bảo trì nâng cấp` while already locked updates reason & stays locked
+        await admin_cog.lock.callback(
+            admin_cog, srv_ctx, "web", "bảo", None, reason="trì nâng cấp"
+        )
+        cfg = await self.bot.db.config(self.guild.id)
+        self.assertTrue(cfg.web_locked)
+        self.assertEqual(cfg.web_lock_reason, "bảo trì nâng cấp")
+
+        # Crucial: `web_locked = True` MUST NOT falsely block Discord bot commands for regular members!
+        member_ctx = self._ctx(self.regular_member)
+        self.assertTrue(await command_guard(member_ctx))
+        member_ctx.send.assert_not_awaited()
+        member_inter = self._inter(self.regular_member)
+        self.assertTrue(await self.bot.tree.interaction_check(member_inter))
+        member_inter.response.send_message.assert_not_awaited()
+
+        # 2. `mlock web off` unlocks Web and clears metadata
+        await admin_cog.lock.callback(admin_cog, srv_ctx, "web", "off", None)
+        cfg = await self.bot.db.config(self.guild.id)
+        self.assertFalse(cfg.web_locked)
+        self.assertIsNone(cfg.web_locked_by)
+        self.assertIsNone(cfg.web_locked_at)
+
+        # 3. `mlock all bảo trì toàn hệ thống` locks BOTH Bot & Web
+        bot_ctx = self._ctx(self.bot_owner)
+        await admin_cog.lock.callback(
+            admin_cog, bot_ctx, "all", "bảo", None, reason="trì toàn hệ thống"
+        )
+        cfg = await self.bot.db.config(self.guild.id)
+        self.assertTrue(cfg.bot_commands_locked)
+        self.assertEqual(cfg.bot_lock_reason, "bảo trì toàn hệ thống")
+        self.assertTrue(cfg.web_locked)
+        self.assertEqual(cfg.web_lock_reason, "bảo trì toàn hệ thống")
+        self.assertEqual(cfg.web_locked_by, self.bot_owner.id)
+
+        # 4. `munlock web` unlocks ONLY Web while keeping Bot locked
+        await admin_cog.unlock.callback(admin_cog, srv_ctx, "web")
+        cfg = await self.bot.db.config(self.guild.id)
+        self.assertFalse(cfg.web_locked)
+        self.assertTrue(cfg.bot_commands_locked)
+
+        # 5. `munlock all` unlocks both cleanly
+        await admin_cog.unlock.callback(admin_cog, bot_ctx, "all")
+        cfg = await self.bot.db.config(self.guild.id)
+        self.assertFalse(cfg.web_locked)
+        self.assertFalse(cfg.bot_commands_locked)
+
+        # 6. SQLite restart persistence for web_locked fields
+        with TemporaryDirectory() as tmp:
+            settings = Settings(
+                "offline", "m!", "", "test", Path(tmp) / "web_lock.sqlite3", None
+            )
+            repo = await open_repository(settings)
+            try:
+                await repo.configure(
+                    self.guild.id,
+                    web_locked=True,
+                    web_lock_reason="Bảo trì Web Moonys",
+                    web_locked_by=909,
+                    web_locked_at="2026-12-15T14:00:00+00:00",
+                )
+            finally:
+                await repo.close()
+
+            reopened = await open_repository(settings)
+            try:
+                loaded = await reopened.config(self.guild.id)
+                self.assertTrue(loaded.web_locked)
+                self.assertEqual(loaded.web_lock_reason, "Bảo trì Web Moonys")
+                self.assertEqual(loaded.web_locked_by, 909)
+                self.assertEqual(loaded.web_locked_at, "2026-12-15T14:00:00+00:00")
+            finally:
+                await reopened.close()
+
+        # 7. MongoDB payload serialization round-trip preserves all web_locked fields
+        for field_name in (
+            "web_locked",
+            "web_lock_reason",
+            "web_locked_by",
+            "web_locked_at",
+        ):
+            self.assertIn(field_name, _GUILD_CONFIG_FIELDS)
+        doc = asdict(
+            GuildConfig(
+                self.guild.id,
+                web_locked=True,
+                web_lock_reason="Mongo sync test",
+                web_locked_by=1234,
+                web_locked_at="2026-12-15T14:05:00+00:00",
+            )
+        )
+        self.assertTrue(doc["web_locked"])
+        self.assertEqual(doc["web_lock_reason"], "Mongo sync test")
+        self.assertEqual(doc["web_locked_by"], 1234)
+        self.assertEqual(doc["web_locked_at"], "2026-12-15T14:05:00+00:00")
+        restored = GuildConfig(
+            **{k: v for k, v in doc.items() if k in _GUILD_CONFIG_FIELDS}
+        )
+        self.assertTrue(restored.web_locked)
+        self.assertEqual(restored.web_lock_reason, "Mongo sync test")
+        self.assertEqual(restored.web_locked_by, 1234)
+        self.assertEqual(restored.web_locked_at, "2026-12-15T14:05:00+00:00")
+

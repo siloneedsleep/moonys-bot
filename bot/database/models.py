@@ -684,6 +684,10 @@ class GuildConfig(Record):
     bot_commands_locked: bool = False
     bot_lock_reason: str = DEFAULT_BOT_LOCK_REASON
     bot_lock_notice_channel_id: int = DEFAULT_BOT_LOCK_NOTICE_CHANNEL_ID
+    web_locked: bool = False
+    web_lock_reason: str = DEFAULT_BOT_LOCK_REASON
+    web_locked_by: int | None = None
+    web_locked_at: str | None = None
     gambling_max_bet: int = 100_000
 
     def __post_init__(self) -> None:
@@ -786,6 +790,23 @@ class GuildConfig(Record):
         self.bot_lock_notice_channel_id = (
             notice_cid if notice_cid > 0 else DEFAULT_BOT_LOCK_NOTICE_CHANNEL_ID
         )
+        self.web_locked = bool(self.web_locked)
+        self.web_lock_reason = (
+            str(self.web_lock_reason or DEFAULT_BOT_LOCK_REASON).strip()[:500]
+            or DEFAULT_BOT_LOCK_REASON
+        )
+        try:
+            self.web_locked_by = (
+                int(self.web_locked_by) if self.web_locked_by else None
+            )
+        except (TypeError, ValueError):
+            self.web_locked_by = None
+        raw_web_locked_at = (
+            str(self.web_locked_at).strip()[:64]
+            if self.web_locked_at is not None
+            else ""
+        )
+        self.web_locked_at = raw_web_locked_at or None
 
     @property
     def security_log_channel_id(self) -> int:

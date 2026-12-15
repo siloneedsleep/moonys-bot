@@ -1925,15 +1925,23 @@ class Repository(ABC):
                     "verify_initialized",
                     "verify_lock_new_channels",
                     "bot_commands_locked",
+                    "web_locked",
                 ):
                     value = bool(value)
-                elif name == "bot_lock_reason":
+                elif name in ("bot_lock_reason", "web_lock_reason"):
                     value = str(value or "").strip()[:500]
                 elif name == "bot_lock_notice_channel_id":
                     try:
                         value = int(value)
                     except (TypeError, ValueError):
                         value = 0
+                elif name == "web_locked_by":
+                    try:
+                        value = int(value) if value else None
+                    except (TypeError, ValueError):
+                        value = None
+                elif name == "web_locked_at":
+                    value = str(value).strip()[:64] if value else None
                 setattr(config, name, value)
             config.__post_init__()
             await tx.put(config)
