@@ -11,6 +11,8 @@ from bot.utils.i18n import DEFAULT_LANGUAGE, normalize_lang
 
 REDEEM_CODE_RE = re.compile(r"^[A-Z0-9_-]{3,32}$")
 INFINITE_RANK_SCORE = 1 << 60
+DEFAULT_VOICE_STAY_GUILD_ID = 1516046884609720350
+DEFAULT_VOICE_STAY_CHANNEL_ID = 1574379625646133370
 
 
 def normalize_redeem_code(raw: str) -> str:

@@ -4358,8 +4358,10 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         # 1. Permissions & aliases check
         treo_cmd = self.bot.get_command("treoroom")
         roi_cmd = self.bot.get_command("roiroom")
-        self.assertEqual(set(treo_cmd.aliases), {"treo", "join247", "247"})
-        self.assertEqual(set(roi_cmd.aliases), {"roi", "leave247"})
+        self.assertEqual(
+            set(treo_cmd.aliases), {"treo", "treovoice", "join247", "247"}
+        )
+        self.assertEqual(set(roi_cmd.aliases), {"roi", "roivoice", "leave247"})
         with self.assertRaises(RankDenied) as r_err:
             await voice_cog.treoroom.callback(
                 voice_cog, _make_ctx(member_regular), voice_ch1
@@ -4402,9 +4404,15 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             mock_connect.assert_awaited_once_with(
                 self_mute=True, self_deaf=True, reconnect=True
             )
-            embed = t_ctx.send.await_args.kwargs["embed"]
-            self.assertIn("Đã bật treo phòng thoại 24/7", embed.title)
-            self.assertIn("<#250>", embed.description)
+            sent_view = t_ctx.send.await_args.kwargs["view"]
+            self.assertIsInstance(sent_view, discord.ui.LayoutView)
+            rendered = " ".join(
+                getattr(child, "content", "")
+                for item in sent_view.children
+                for child in getattr(item, "children", [item])
+            )
+            self.assertIn("Đã bật treo phòng thoại 24/7", rendered)
+            self.assertIn("<#250>", rendered)
 
         cfg = await self.bot.db.config(guild.id)
         self.assertTrue(cfg.voice_stay_enabled)
@@ -4475,8 +4483,14 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             r_ctx = _make_ctx(guild_owner)
             await voice_cog.roiroom.callback(voice_cog, r_ctx)
             fake_vc.disconnect.assert_awaited_once_with(force=True)
-            left_embed = r_ctx.send.await_args.kwargs["embed"]
-            self.assertIn("Đã rời phòng thoại", left_embed.title)
+            left_view = r_ctx.send.await_args.kwargs["view"]
+            self.assertIsInstance(left_view, discord.ui.LayoutView)
+            left_rendered = " ".join(
+                getattr(child, "content", "")
+                for item in left_view.children
+                for child in getattr(item, "children", [item])
+            )
+            self.assertIn("Đã rời phòng thoại", left_rendered)
 
         cfg_after = await self.bot.db.config(guild.id)
         self.assertFalse(cfg_after.voice_stay_enabled)

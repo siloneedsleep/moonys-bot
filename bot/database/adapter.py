@@ -52,6 +52,8 @@ from bot.database.models import (
     _VOICE_AI_CONFIG_FIELDS,
     _WINTER_CONFIG_FIELDS,
     _ZOO_FIELDS,
+    DEFAULT_VOICE_STAY_CHANNEL_ID,
+    DEFAULT_VOICE_STAY_GUILD_ID,
     TET_EVENT_KEYS,
     AutoResponderRule,
     AutoResponderStore,
@@ -457,13 +459,33 @@ class Transaction(ABC):
             data = dict(data)
             if not data.get("level_up_channel_id"):
                 data["level_up_channel_id"] = DEFAULT_LEVEL_UP_CHANNEL_ID
+        if model is GuildConfig:
+            data = dict(data)
+            if (
+                int(guild) == DEFAULT_VOICE_STAY_GUILD_ID
+                and "voice_stay_enabled" not in data
+                and not data.get("voice_stay_channel_id")
+            ):
+                data["voice_stay_enabled"] = True
+                data["voice_stay_channel_id"] = DEFAULT_VOICE_STAY_CHANNEL_ID
         allowed = _MODEL_FIELD_FILTERS.get(model)
         if allowed is not None:
             data = {k: v for k, v in data.items() if k in allowed}
         return model(**data)
 
     async def get(self, model: type[R], guild: int, key: int = 0) -> R:
-        return await self.find(model, guild, key) or model(guild, key)
+        found = await self.find(model, guild, key)
+        if found is not None:
+            return found
+        if model is GuildConfig and int(guild) == DEFAULT_VOICE_STAY_GUILD_ID:
+            return GuildConfig(
+                guild_id=guild,
+                voice_stay_enabled=True,
+                voice_stay_channel_id=DEFAULT_VOICE_STAY_CHANNEL_ID,
+                voice_stay_mute=True,
+                voice_stay_deaf=True,
+            )  # type: ignore[return-value]
+        return model(guild, key)
 
 
 class Repository(ABC):

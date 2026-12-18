@@ -10,7 +10,12 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from bot.database.models import GuildConfig
+from bot.database.models import (
+    DEFAULT_VOICE_STAY_CHANNEL_ID,
+    DEFAULT_VOICE_STAY_GUILD_ID,
+    GuildConfig,
+)
+from bot.ui.v2_factory import ComponentV2Factory, V2Palette
 from bot.utils.checks import (
     MoonCog,
     guild_of,
@@ -18,8 +23,7 @@ from bot.utils.checks import (
     is_guild_owner,
     require_guild_owner,
 )
-from bot.utils.discord_io import Problem, acknowledge, api, respond
-from bot.utils.embed_factory import Tone
+from bot.utils.discord_io import Problem, acknowledge, api
 from bot.utils.i18n import guild_lang, t
 
 if TYPE_CHECKING:
@@ -49,6 +53,50 @@ class VoiceStay(MoonCog):
 
     def is_reconnect_suppressed(self, guild_id: int) -> bool:
         return guild_id in self._suppressed_guilds
+
+    def _is_voice_occupied_by_other_feature(self, guild: discord.Guild) -> bool:
+        vc = guild.voice_client
+        vc_connected = isinstance(vc, discord.VoiceClient) and vc.is_connected()
+        for cog_name in ("VoiceAI", "Music", "NightRadio"):
+            cog = self.bot.get_cog(cog_name)
+            if cog is None:
+                continue
+            managing = getattr(cog, "is_managing_voice", None)
+            if (
+                callable(managing)
+                and bool(managing(guild.id))
+                and (vc_connected or cog_name != "VoiceAI")
+            ):
+                return True
+            active_check = getattr(cog, "has_active_session", None)
+            if callable(active_check) and bool(active_check(guild.id)):
+                return True
+        return bool(
+            vc_connected
+            and isinstance(vc, discord.VoiceClient)
+            and (vc.is_playing() or vc.is_paused())
+        )
+
+    def _resolve_target_channel_id(
+        self, guild_id: int, config: GuildConfig
+    ) -> int | None:
+        if config.voice_stay_channel_id:
+            return config.voice_stay_channel_id
+        if guild_id == DEFAULT_VOICE_STAY_GUILD_ID and config.voice_stay_enabled:
+            return DEFAULT_VOICE_STAY_CHANNEL_ID
+        return None
+
+    def _needs_state_sync(
+        self, guild: discord.Guild, config: GuildConfig
+    ) -> bool:
+        me = guild.me
+        voice_state = me.voice if me is not None else None
+        if voice_state is None:
+            return False
+        return (
+            bool(voice_state.self_mute) != bool(config.voice_stay_mute)
+            or bool(voice_state.self_deaf) != bool(config.voice_stay_deaf)
+        )
 
     async def cog_load(self) -> None:
         if not self.voice_watchdog.is_running():
@@ -101,30 +149,49 @@ class VoiceStay(MoonCog):
         try:
             if initial_delay > 0:
                 await asyncio.sleep(initial_delay)
-            if guild.id in self._suppressed_guilds:
+            if (
+                guild.id in self._suppressed_guilds
+                or self._is_voice_occupied_by_other_feature(guild)
+            ):
                 return False
             latest = (
                 config
                 if initial_delay == 0 and config is not None
                 else await self.bot.db.config(guild.id)
             )
-            if not latest.voice_stay_enabled or not latest.voice_stay_channel_id:
+            target_id = self._resolve_target_channel_id(guild.id, latest)
+            if not latest.voice_stay_enabled or not target_id:
                 return False
-            channel = guild.get_channel(latest.voice_stay_channel_id)
+            channel = guild.get_channel(target_id)
             if not isinstance(channel, (discord.VoiceChannel, discord.StageChannel)):
+                log.warning(
+                    "Không tìm thấy phòng thoại 24/7 (%s) tại server %s.",
+                    target_id,
+                    guild.id,
+                )
                 return False
             me = guild.me
             if me is not None:
                 perms = channel.permissions_for(me)
                 if not (perms.view_channel and perms.connect):
+                    log.warning(
+                        "Thiếu quyền xem/kết nối phòng thoại 24/7 (%s) tại server %s.",
+                        target_id,
+                        guild.id,
+                    )
                     return False
 
             for attempt_idx, retry_delay in enumerate((*BACKOFF_STEPS, 0.0), start=1):
-                current_cfg = await self.bot.db.config(guild.id)
                 if (
-                    not current_cfg.voice_stay_enabled
-                    or not current_cfg.voice_stay_channel_id
+                    guild.id in self._suppressed_guilds
+                    or self._is_voice_occupied_by_other_feature(guild)
                 ):
+                    return False
+                current_cfg = await self.bot.db.config(guild.id)
+                current_target_id = self._resolve_target_channel_id(
+                    guild.id, current_cfg
+                )
+                if not current_cfg.voice_stay_enabled or not current_target_id:
                     return False
                 try:
                     await self.ensure_voice_connection(
@@ -156,24 +223,23 @@ class VoiceStay(MoonCog):
         for guild in list(self.bot.guilds):
             if guild.id in self._suppressed_guilds:
                 continue
-            voice_ai = self.bot.get_cog("VoiceAI")
-            if voice_ai is not None and getattr(
-                voice_ai, "is_managing_voice", lambda _gid: False
-            )(guild.id):
-                vc_cur = guild.voice_client
-                if isinstance(vc_cur, discord.VoiceClient) and vc_cur.is_connected():
-                    continue
+            if self._is_voice_occupied_by_other_feature(guild):
+                continue
             config = await self.bot.db.config(guild.id)
-            if not config.voice_stay_enabled or not config.voice_stay_channel_id:
+            target_id = self._resolve_target_channel_id(guild.id, config)
+            if not config.voice_stay_enabled or not target_id:
                 continue
             vc = guild.voice_client
-            connected = (
+            connected_right_channel = (
                 isinstance(vc, discord.VoiceClient)
                 and vc.is_connected()
                 and vc.channel is not None
-                and vc.channel.id == config.voice_stay_channel_id
+                and vc.channel.id == target_id
             )
-            if not connected and await self._reconnect_with_backoff(
+            state_ok = connected_right_channel and not self._needs_state_sync(
+                guild, config
+            )
+            if not state_ok and await self._reconnect_with_backoff(
                 guild, config, initial_delay=0.0
             ):
                 reconnected += 1
@@ -189,6 +255,7 @@ class VoiceStay(MoonCog):
     @voice_watchdog.before_loop
     async def _before_watchdog(self) -> None:
         await self.bot.wait_until_ready()
+        await asyncio.sleep(STARTUP_DELAY_SECONDS)
 
     @commands.Cog.listener()
     async def on_ready(self) -> None:
@@ -204,21 +271,39 @@ class VoiceStay(MoonCog):
     ) -> None:
         if self.bot.user is None or member.id != self.bot.user.id:
             return
-        if after.channel is not None or member.guild.id in self._suppressed_guilds:
+        guild = member.guild
+        if guild.id in self._suppressed_guilds:
             return
-        config = await self.bot.db.config(member.guild.id)
-        if not config.voice_stay_enabled or not config.voice_stay_channel_id:
+        if self._is_voice_occupied_by_other_feature(guild):
             return
+        config = await self.bot.db.config(guild.id)
+        target_id = self._resolve_target_channel_id(guild.id, config)
+        if not config.voice_stay_enabled or not target_id:
+            return
+
+        disconnected = after.channel is None
+        moved_away = after.channel is not None and after.channel.id != target_id
+        state_drifted = after.channel is not None and (
+            bool(after.self_mute) != bool(config.voice_stay_mute)
+            or bool(after.self_deaf) != bool(config.voice_stay_deaf)
+        )
+        if not (disconnected or moved_away or state_drifted):
+            return
+
         await self._reconnect_with_backoff(
-            member.guild,
+            guild,
             config,
             initial_delay=RECONNECT_DELAY_SECONDS,
         )
 
-    @hybrid(name="treoroom", aliases=["treo", "join247", "247"], with_app_command=False)
+    @hybrid(
+        name="treoroom",
+        aliases=["treo", "treovoice", "join247", "247"],
+        with_app_command=False,
+    )
     @is_guild_owner()
     @app_commands.describe(
-        channel="Phòng thoại muốn treo bot 24/7 (bỏ trống sẽ vào phòng bạn đang đứng)",
+        channel="Phòng thoại muốn treo bot 24/7 (bỏ trống sẽ vào phòng cố định mặc định)",
         mute="Tự tắt Mic của bot khi treo phòng (mặc định: Bật)",
         deaf="Tự tắt Loa của bot khi treo phòng (mặc định: Bật)",
     )
@@ -235,6 +320,10 @@ class VoiceStay(MoonCog):
         lang = await guild_lang(self.bot, guild.id)
 
         target_channel: VoiceRoom | None = channel
+        if target_channel is None:
+            pinned = guild.get_channel(DEFAULT_VOICE_STAY_CHANNEL_ID)
+            if isinstance(pinned, (discord.VoiceChannel, discord.StageChannel)):
+                target_channel = pinned
         if target_channel is None and isinstance(ctx.author, discord.Member):
             voice_state = ctx.author.voice
             if voice_state is not None and isinstance(
@@ -267,22 +356,28 @@ class VoiceStay(MoonCog):
         )
         mute_label = t(lang, "voice.state_muted" if mute else "voice.state_unmuted")
         deaf_label = t(lang, "voice.state_deaf" if deaf else "voice.state_undeaf")
-        await respond(
-            ctx,
-            t(lang, "voice.joined_title"),
-            t(
-                lang,
-                "voice.joined_body",
-                channel=target_channel.mention,
-                channel_id=target_channel.id,
-                mute=mute_label,
-                deaf=deaf_label,
-            ),
-            Tone.SUCCESS,
+        view = ComponentV2Factory.build_card(
+            title=t(lang, "voice.joined_title"),
+            sections=[
+                t(
+                    lang,
+                    "voice.joined_body",
+                    channel=target_channel.mention,
+                    channel_id=target_channel.id,
+                    mute=mute_label,
+                    deaf=deaf_label,
+                )
+            ],
+            accent_color=V2Palette.SUCCESS,
             lang=lang,
         )
+        await ComponentV2Factory.send_v2(ctx, view)
 
-    @hybrid(name="roiroom", aliases=["roi", "leave247"], with_app_command=False)
+    @hybrid(
+        name="roiroom",
+        aliases=["roi", "roivoice", "leave247"],
+        with_app_command=False,
+    )
     @is_guild_owner()
     async def roiroom(self, ctx: commands.Context[Any]) -> None:
         """Tắt chế độ treo phòng 24/7 và ngắt kết nối Moonys BOT khỏi phòng thoại."""
@@ -318,13 +413,13 @@ class VoiceStay(MoonCog):
             if prev_channel_id
             else t(lang, "voice.unknown_channel")
         )
-        await respond(
-            ctx,
-            t(lang, "voice.left_title"),
-            t(lang, "voice.left_body", channel=channel_ref),
-            Tone.SUCCESS,
+        view = ComponentV2Factory.build_card(
+            title=t(lang, "voice.left_title"),
+            sections=[t(lang, "voice.left_body", channel=channel_ref)],
+            accent_color=V2Palette.BRAND,
             lang=lang,
         )
+        await ComponentV2Factory.send_v2(ctx, view)
 
 
 async def setup(bot: Moonys) -> None:
