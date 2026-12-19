@@ -843,9 +843,15 @@ class VerifyChannelSnapshot(Record):
 class BotSettings(Record):
     bucket: ClassVar[str] = "bot_settings"
     bot_admin_ids: list[int] = field(default_factory=list)
+    deputy_owner_ids: list[int] = field(default_factory=list)
+    owners_resigned: bool = False
 
     def __post_init__(self) -> None:
         self.bot_admin_ids = list(dict.fromkeys(int(x) for x in (self.bot_admin_ids or [])))
+        self.deputy_owner_ids = list(
+            dict.fromkeys(int(x) for x in (self.deputy_owner_ids or []))
+        )
+        self.owners_resigned = bool(self.owners_resigned)
 
 
 @dataclass(slots=True)

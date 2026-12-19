@@ -8,7 +8,8 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from bot.database.models import BotPresenceConfig
+from bot.database.adapter import Transaction
+from bot.database.models import BotPresenceConfig, BotSettings
 from bot.ui.gemini_keys_v2 import GeminiKeysPanelView
 from bot.ui.presence_v2 import (
     ACTIVITY_KEYS,
@@ -27,8 +28,15 @@ from bot.ui.presence_v2 import (
     validate_stream_url,
 )
 from bot.ui.v2_factory import ComponentV2Factory
-from bot.utils.checks import MoonCog, guild_of, hybrid, is_bot_owner, require_bot_owner
-from bot.utils.discord_io import acknowledge, api, lang_of, respond
+from bot.utils.checks import (
+    MoonCog,
+    guild_of,
+    hybrid,
+    is_bot_owner,
+    is_owner_bot_user,
+    require_bot_owner,
+)
+from bot.utils.discord_io import RankDenied, acknowledge, api, lang_of, respond
 from bot.utils.embed_factory import Tone
 from bot.utils.i18n import t
 
@@ -276,6 +284,87 @@ class Owner(MoonCog):
             private=True,
             lang=lang,
         )
+
+    async def _require_real_owner(self, ctx: commands.Context[Any]) -> None:
+        if not await is_owner_bot_user(self.bot, ctx.author):
+            raise RankDenied("Owner BOT")
+
+    @hybrid(name="addown", with_app_command=False)
+    async def addown(
+        self, ctx: commands.Context[Any], member: discord.Member
+    ) -> None:
+        """Cấp hoặc thu hồi quyền Owner phụ (full quyền như Owner BOT & Server)."""
+        await self._require_real_owner(ctx)
+        if member.bot:
+            await respond(
+                ctx,
+                "Owner phụ",
+                "Không thể cấp quyền Owner cho bot.",
+                Tone.WARN,
+                private=True,
+            )
+            return
+
+        async def change(tx: Transaction) -> bool:
+            settings = await tx.get(BotSettings, 0)
+            ids = set(settings.deputy_owner_ids)
+            added = member.id not in ids
+            if added:
+                ids.add(member.id)
+            else:
+                ids.discard(member.id)
+            settings.deputy_owner_ids = sorted(ids)
+            await tx.put(settings)
+            return added
+
+        added = await self.bot.db.mutate(0, (0,), change)
+        body = (
+            f"{member.mention} đã được cấp quyền **Owner phụ** (full quyền như Owner BOT & Owner Server)."
+            if added
+            else f"Đã thu hồi quyền **Owner phụ** của {member.mention}."
+        )
+        await respond(
+            ctx,
+            "Owner phụ",
+            body,
+            Tone.SUCCESS if added else Tone.WARN,
+            private=True,
+        )
+
+    @hybrid(name="tuchuc", with_app_command=False)
+    async def tuchuc(self, ctx: commands.Context[Any]) -> None:
+        """Từ chức: gỡ toàn bộ quyền Owner của mọi người (kể cả Owner BOT)."""
+        await self._require_real_owner(ctx)
+        await self._set_resigned(True)
+        await respond(
+            ctx,
+            "Từ chức",
+            "Đã gỡ **toàn bộ quyền Owner** (Owner BOT, Owner Server, Owner phụ). "
+            "Dùng `mkhoiphuc` để khôi phục.",
+            Tone.WARN,
+            private=True,
+        )
+
+    @hybrid(name="khoiphuc", with_app_command=False)
+    async def khoiphuc(self, ctx: commands.Context[Any]) -> None:
+        """Khôi phục quyền Owner sau khi từ chức."""
+        await self._require_real_owner(ctx)
+        await self._set_resigned(False)
+        await respond(
+            ctx,
+            "Khôi phục quyền",
+            "Đã khôi phục toàn bộ quyền Owner.",
+            Tone.SUCCESS,
+            private=True,
+        )
+
+    async def _set_resigned(self, value: bool) -> None:
+        async def change(tx: Transaction) -> None:
+            settings = await tx.get(BotSettings, 0)
+            settings.owners_resigned = value
+            await tx.put(settings)
+
+        await self.bot.db.mutate(0, (0,), change)
 
     @hybrid(name="geminikeys", aliases=["gkeys"], with_app_command=False)
     @is_bot_owner()

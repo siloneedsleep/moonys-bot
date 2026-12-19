@@ -91,6 +91,18 @@ async def is_owner_bot_user(
 _is_bot_owner_only = is_owner_bot_user
 
 
+async def _owner_settings(bot: Moonys) -> BotSettings | None:
+    db = getattr(bot, "db", None)
+    getter = getattr(db, "get", None)
+    if getter is None:
+        return None
+    try:
+        settings = await getter(BotSettings, 0)
+    except (RuntimeError, OSError, ValueError, TypeError, AttributeError):
+        return None
+    return settings if isinstance(settings, BotSettings) else None
+
+
 async def is_owner_equivalent(
     bot: Moonys,
     guild: discord.Guild | None,
@@ -102,6 +114,11 @@ async def is_owner_equivalent(
     uid = user if isinstance(user, int) else getattr(user, "id", None)
     if not isinstance(uid, int):
         return False
+    settings = await _owner_settings(bot)
+    if settings is not None and settings.owners_resigned:
+        return False
+    if settings is not None and uid in settings.deputy_owner_ids:
+        return True
     resolved_guild = guild if guild is not None else getattr(user, "guild", None)
     guild_owner_id = (
         getattr(resolved_guild, "owner_id", None)
