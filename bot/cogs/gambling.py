@@ -34,6 +34,7 @@ from bot.services.games import (
     SYMBOLS,
     WEIGHTS,
     Round,
+    RpsChoice,
     apply_big_win_wealth_tax,
     blackjack_payout,
     create_deck,
@@ -45,7 +46,9 @@ from bot.services.games import (
     lottery_payout_from_pool,
     mines_multiplier,
     mines_payout,
+    parse_rps_choice,
     resolve_blackjack_hands,
+    resolve_rps,
     slots_payout,
     snail_race_payout,
 )
@@ -75,6 +78,8 @@ class GameButton(discord.ui.Button[Any]):
             style = discord.ButtonStyle.success
         elif key in {"stand", "forfeit"}:
             style = discord.ButtonStyle.danger
+        elif key in {"scissors", "rock", "paper"}:
+            style = discord.ButtonStyle.primary
         super().__init__(label=label, disabled=disabled, style=style)
         self.key = key
 
@@ -116,6 +121,8 @@ class Table(BaseV2LayoutView):
         self.opened: set[int] = set()
         self.hint = 0
         self.hidden = 0
+        self.rps_player: RpsChoice | None = None
+        self.rps_bot: RpsChoice | None = None
         if kind == "blackjack":
             self.deck = create_deck(rng)
             for _ in range(2):
@@ -130,6 +137,8 @@ class Table(BaseV2LayoutView):
             if not 1 <= count <= MINES_MAX_COUNT:
                 raise Problem.from_key("owo.mines_range")
             self.mines = set(rng.sample(range(MINES_TOTAL_TILES), count))
+        elif kind == "rps":
+            pass
         else:
             self.hint = rng.randint(HIGHLOW_HINT_MIN, HIGHLOW_HINT_MAX)
             self.hidden = rng.randint(1, 100)
@@ -179,6 +188,20 @@ class Table(BaseV2LayoutView):
                 ),
             )
             return [*grid_rows, control_row]
+
+        if self.kind == "rps":
+            return [
+                discord.ui.ActionRow(
+                    *(
+                        GameButton(
+                            key,
+                            t(self.lang, "owo." + key),
+                            self.done,
+                        )
+                        for key in ("scissors", "rock", "paper")
+                    )
+                )
+            ]
 
         if self.kind == "highlow":
             return [
@@ -264,6 +287,19 @@ class Table(BaseV2LayoutView):
                     credit=self.safe_credit(),
                 )
             ]
+        elif self.kind == "rps":
+            footer_text = t(self.lang, "game.rps_footer")
+            if self.rps_player is not None and self.rps_bot is not None:
+                details = [
+                    t(
+                        self.lang,
+                        "game.rps_round",
+                        player_move=t(self.lang, "owo." + self.rps_player),
+                        bot_move=t(self.lang, "owo." + self.rps_bot),
+                    )
+                ]
+            else:
+                details = [t(self.lang, "game.rps_pick")]
         else:
             details = [
                 t(
@@ -359,6 +395,15 @@ class Table(BaseV2LayoutView):
             credit: int | None = None
             if self.kind == "highlow":
                 credit = highlow_payout(self.game.wager, self.hint, self.hidden, key)
+            elif self.kind == "rps":
+                if key not in {"rock", "paper", "scissors"}:
+                    raise Problem.from_key("buttons.choice_recorded")
+                player_move = cast(RpsChoice, key)
+                bot_move, _outcome, credit = resolve_rps(
+                    self.ledger.random, player_move, self.game.wager
+                )
+                self.rps_player = player_move
+                self.rps_bot = bot_move
             elif self.kind == "blackjack":
                 credit = await self.blackjack_move(key)
             elif key == "cash":
@@ -414,7 +459,13 @@ class Gambling(MoonCog):
         self.draw_lotteries.cancel()
 
     async def table(
-        self, ctx: commands.Context[Any], bet: str, kind: str, count: int = 3
+        self,
+        ctx: commands.Context[Any],
+        bet: str,
+        kind: str,
+        count: int = 3,
+        *,
+        max_entry: int | None = None,
     ) -> None:
         guild = guild_of(ctx)
         lang = await guild_lang(self.bot, guild.id)
@@ -422,7 +473,7 @@ class Gambling(MoonCog):
             raise Problem.from_key("owo.mines_range")
         ledger = self.bot.ledger
         game = await ledger.games.begin(
-            guild.id, ctx.author.id, bet, kind=kind
+            guild.id, ctx.author.id, bet, kind=kind, max_entry=max_entry
         )
         settled = False
         try:
@@ -478,6 +529,67 @@ class Gambling(MoonCog):
     async def highlow(self, ctx: commands.Context[Any], bet: str) -> None:
         """Đoán số ẩn (1–100) cao hơn, thấp hơn hoặc bằng gợi ý (15–85)."""
         await self.table(ctx, bet, "highlow")
+
+    @commands.command(
+        name="rps",
+        aliases=["kbb", "keobuabao", "oan"],
+        extras={"category": "ECONOMY"},
+    )
+    async def rps(
+        self,
+        ctx: commands.Context[Any],
+        bet: str,
+        choice: str | None = None,
+    ) -> None:
+        """Chơi Kéo Búa Bao với bot (cược 50 – 1 tỷ MoonCoin, thắng x1.95, hòa hoàn tiền)."""
+        if choice is None:
+            await self.table(ctx, bet, "rps", max_entry=ECON.RPS_MAX_ENTRY)
+            return
+        player_move = parse_rps_choice(choice)
+        if player_move is None:
+            raise Problem.from_key("owo.rps_choice")
+        guild = guild_of(ctx)
+        lang = await guild_lang(self.bot, guild.id)
+        ledger = self.bot.ledger
+        game = await ledger.games.begin(
+            guild.id,
+            ctx.author.id,
+            bet,
+            kind="rps",
+            max_entry=ECON.RPS_MAX_ENTRY,
+        )
+        settled = False
+        try:
+            bot_move, _outcome, credit = resolve_rps(
+                ledger.random, player_move, game.wager
+            )
+            final_credit = await ledger.games.finish(game, credit)
+            settled = True
+        except BaseException:
+            if not settled:
+                await ledger.games.finish(game, game.wager, played=False)
+            raise
+        status, color = result_status(lang, game.wager, final_credit)
+        view = game_card(
+            discord.utils.escape_markdown(str(ctx.author.display_name)),
+            game.wager,
+            "rps",
+            lang,
+            details=[
+                t(
+                    lang,
+                    "game.rps_round",
+                    player_move=t(lang, "owo." + player_move),
+                    bot_move=t(lang, "owo." + bot_move),
+                )
+            ],
+            status=status,
+            color=color,
+            footer_text=t(lang, "game.rps_footer"),
+        )
+        await ComponentV2Factory.send_v2(
+            ctx, view, allowed_mentions=discord.AllowedMentions.none()
+        )
 
     async def animate(
         self, ctx: commands.Context[Any], bet: str, snail: int | None

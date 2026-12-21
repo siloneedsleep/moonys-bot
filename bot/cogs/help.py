@@ -210,6 +210,7 @@ LEDGER_COOLDOWN_KEYS: dict[str, str] = {
     "blackjack": "help.cooldown.coinflip",
     "mines": "help.cooldown.coinflip",
     "highlow": "help.cooldown.coinflip",
+    "rps": "help.cooldown.coinflip",
     "snailgarden": "help.cooldown.coinflip",
     "love": "help.cooldown.love",
 }

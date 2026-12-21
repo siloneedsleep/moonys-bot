@@ -39,7 +39,7 @@ from bot.utils.discord_io import Problem
 if TYPE_CHECKING:
     from bot.database.adapter import Transaction
 
-AMOUNT_RE = re.compile(r"([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.([0-9]+))?([km]?)")
+AMOUNT_RE = re.compile(r"([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.([0-9]+))?([kmb]?)")
 MENTION_RE = re.compile(r"^<@!?\d+>$")
 SAY_TRIGGER_RE = re.compile(r"\b(?:moonys|owo|uwu)\b", re.IGNORECASE)
 
@@ -178,6 +178,10 @@ DEFAULT_KNOWN_COMMANDS: frozenset[str] = frozenset(
         "lot",
         "blackjack",
         "bj",
+        "rps",
+        "kbb",
+        "keobuabao",
+        "oan",
         "mines",
         "highlow",
         "hl",
@@ -338,7 +342,7 @@ def parse_amount(raw: str | int, max_value: int | None = None) -> int:
     if not match:
         raise ValueError("invalid amount")
     digits, fraction, suffix = match.groups()
-    places = {"": 0, "k": 3, "m": 6}[suffix]
+    places = {"": 0, "k": 3, "m": 6, "b": 9}[suffix]
     fraction = (fraction or "").rstrip("0")
     if len(fraction) > places:
         raise ValueError("fractional MoonCoin")

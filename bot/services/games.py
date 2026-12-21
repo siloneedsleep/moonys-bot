@@ -230,6 +230,81 @@ def apply_big_win_wealth_tax(wager: int, gross_payout: int) -> tuple[int, int]:
     return max(0, payout - tax), tax
 
 
+# ---------------------------------------------------------------------------
+# 7. Rock-Paper-Scissors (Kéo Búa Bao — Max Bet 1,000,000,000 MC)
+# ---------------------------------------------------------------------------
+RpsChoice = Literal["rock", "paper", "scissors"]
+RPS_CHOICES: tuple[RpsChoice, ...] = ("rock", "paper", "scissors")
+RPS_WIN_PAYOUT_CENTI: int = 195
+_RPS_BEATS: dict[RpsChoice, RpsChoice] = {
+    "rock": "scissors",
+    "paper": "rock",
+    "scissors": "paper",
+}
+_RPS_ALIASES: dict[str, RpsChoice] = {
+    "rock": "rock",
+    "r": "rock",
+    "bua": "rock",
+    "búa": "rock",
+    "b": "rock",
+    "da": "rock",
+    "đá": "rock",
+    "✊": "rock",
+    "🪨": "rock",
+    "paper": "paper",
+    "p": "paper",
+    "bao": "paper",
+    "giay": "paper",
+    "giấy": "paper",
+    "✋": "paper",
+    "📄": "paper",
+    "scissors": "scissors",
+    "scissor": "scissors",
+    "s": "scissors",
+    "keo": "scissors",
+    "kéo": "scissors",
+    "k": "scissors",
+    "✌️": "scissors",
+    "✌": "scissors",
+    "✂️": "scissors",
+    "✂": "scissors",
+}
+
+
+def parse_rps_choice(raw: str | None) -> RpsChoice | None:
+    if raw is None:
+        return None
+    token = raw.strip().lower()
+    if not token:
+        return None
+    return _RPS_ALIASES.get(token)
+
+
+def rps_payout(bet: int, outcome: Literal["win", "tie", "loss"]) -> int:
+    if outcome == "win":
+        return (bet * RPS_WIN_PAYOUT_CENTI) // 100
+    if outcome == "tie":
+        return bet
+    return 0
+
+
+def resolve_rps(
+    rng: random.Random,
+    player_choice: RpsChoice,
+    bet: int,
+) -> tuple[RpsChoice, Literal["win", "tie", "loss"], int]:
+    if player_choice not in _RPS_BEATS:
+        raise ValueError("invalid rps choice")
+    bot_choice: RpsChoice = rng.choice(RPS_CHOICES)
+    if player_choice == bot_choice:
+        outcome: Literal["win", "tie", "loss"] = "tie"
+    elif _RPS_BEATS[player_choice] == bot_choice:
+        outcome = "win"
+    else:
+        outcome = "loss"
+    return bot_choice, outcome, rps_payout(bet, outcome)
+
+
 @dataclass
 class Round:
     guild: int
@@ -291,6 +366,8 @@ class Games:
                     bet_key = (
                         "owo.coinflip_bet"
                         if kind == "coinflip"
+                        else "owo.rps_bet"
+                        if kind == "rps"
                         else "owo.bet"
                     )
                     raise Problem.from_key(bet_key)
@@ -308,6 +385,8 @@ class Games:
                     bet_key = (
                         "owo.coinflip_bet"
                         if kind == "coinflip"
+                        else "owo.rps_bet"
+                        if kind == "rps"
                         else "owo.bet"
                     )
                     raise Problem.from_key(bet_key) from exc

@@ -65,6 +65,7 @@ class EconomyConstants:
     GIVE_MIN_DAILY_LIMIT: int = 50_000
     MIN_ARCADE_ENTRY: int = 50
     MAX_ARCADE_ENTRY: int = 100_000
+    RPS_MAX_ENTRY: int = 1_000_000_000
 
 
 ECON = EconomyConstants()
