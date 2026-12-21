@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 
-from bot.cogs.gambling import Table
+from bot.cogs.gambling import RpsPvpView, Table
 from bot.config import Settings
 from bot.database.models import UserEconomy
 from bot.economy.config import ECON
@@ -21,6 +21,7 @@ from bot.services.games import (
     RPS_WIN_PAYOUT_CENTI,
     parse_rps_choice,
     resolve_rps,
+    resolve_rps_pvp,
     rps_payout,
 )
 from bot.ui.v2_factory import extract_v2_text
@@ -181,6 +182,133 @@ class RpsDiscordFlowTests(unittest.IsolatedAsyncioTestCase):
         acc = await self.bot.db.get(UserEconomy, guild_id, user_id)
         # Started with 1.5B, bet 1B -> 0.5B; won 1.95B gross -> net 950M -> 5% tax on (950M - 500k) = 47,475,000 -> payout 1,902,525,000
         self.assertEqual(acc.wallet, 500_000_000 + 1_902_525_000)
+
+    async def test_pvp_challenge_accept_secret_ephemeral_pick_and_settlement(self) -> None:
+        self.assertEqual(resolve_rps_pvp("rock", "scissors"), "a")
+        self.assertEqual(resolve_rps_pvp("scissors", "rock"), "b")
+        self.assertEqual(resolve_rps_pvp("paper", "paper"), "tie")
+
+        guild_id = 1516046884609720350
+        user_a_id = 1110001
+        user_b_id = 2220002
+        await self.bot.db.save(
+            UserEconomy(id=user_a_id, guild_id=guild_id, wallet=1_000_000_000, balance=1_000_000_000)
+        )
+        await self.bot.db.save(
+            UserEconomy(id=user_b_id, guild_id=guild_id, wallet=1_000_000_000, balance=1_000_000_000)
+        )
+
+        guild = MagicMock(spec=discord.Guild, id=guild_id, owner_id=909)
+        member_a = MagicMock(
+            spec=discord.Member,
+            id=user_a_id,
+            bot=False,
+            display_name="UserA",
+            guild=guild,
+            guild_permissions=discord.Permissions.none(),
+        )
+        member_b = MagicMock(
+            spec=discord.Member,
+            id=user_b_id,
+            bot=False,
+            display_name="UserB",
+            guild=guild,
+            guild_permissions=discord.Permissions.none(),
+        )
+
+        view = RpsPvpView(self.bot.ledger, guild_id, member_a, member_b, 1_000_000_000, "vi")
+        board_msg = MagicMock(edit=AsyncMock())
+        view.message = board_msg
+
+        # Challenge stage: ping opponent + 2 buttons (Chấp nhận / Từ chối)
+        challenge_text = extract_v2_text(view)
+        self.assertIn(f"<@{user_b_id}>", challenge_text)
+        challenge_buttons = [
+            c for c in view.walk_children() if isinstance(c, discord.ui.Button)
+        ]
+        self.assertEqual(len(challenge_buttons), 2)
+
+        def make_interaction(actor: Any) -> Any:
+            itx: Any = MagicMock()
+            itx.user = actor
+            itx.guild = guild
+            itx.client = self.bot
+            itx.channel = MagicMock(spec=discord.TextChannel, id=12345, guild=guild)
+            itx.message = board_msg
+            itx.response = MagicMock(
+                defer=AsyncMock(),
+                send_message=AsyncMock(),
+                is_done=MagicMock(return_value=False),
+            )
+            itx.followup = MagicMock(send=AsyncMock())
+            return itx
+
+        # User B accepts -> 3 buttons appear (Kéo, Búa, Bao)
+        itx_accept = make_interaction(member_b)
+        with patch("bot.ui.v2_factory.ComponentV2Factory.edit_v2", AsyncMock()):
+            await view.handle_action(itx_accept, "accept")
+
+        self.assertEqual(view.stage, "playing")
+        play_buttons = [
+            c for c in view.walk_children() if isinstance(c, discord.ui.Button)
+        ]
+        self.assertEqual(len(play_buttons), 3)
+
+        # User A picks rock -> ephemeral confirmation + board updated to "UserA đã chọn, chờ UserB"
+        itx_a = make_interaction(member_a)
+        await view.handle_action(itx_a, "rock")
+        itx_a.response.send_message.assert_awaited_once()
+        self.assertTrue(itx_a.response.send_message.await_args.kwargs.get("ephemeral"))
+        waiting_text = extract_v2_text(view)
+        self.assertIn("UserA", waiting_text)
+        self.assertIn("UserB", waiting_text)
+        self.assertNotIn("✊", waiting_text)
+
+        # User B picks scissors -> ephemeral confirmation + board reveals winner UserA & settles 1B pot
+        itx_b = make_interaction(member_b)
+        await view.handle_action(itx_b, "scissors")
+        itx_b.response.send_message.assert_awaited_once()
+        self.assertTrue(itx_b.response.send_message.await_args.kwargs.get("ephemeral"))
+        self.assertTrue(view.done)
+        final_text = extract_v2_text(view)
+        self.assertIn("UserA", final_text)
+        self.assertIn("Búa", final_text)
+        self.assertIn("Kéo", final_text)
+
+        acc_a = await self.bot.db.get(UserEconomy, guild_id, user_a_id)
+        acc_b = await self.bot.db.get(UserEconomy, guild_id, user_b_id)
+        self.assertEqual(acc_b.wallet, 0)
+        # UserA bet 1B, won 2B gross -> net 1B -> 5% tax on (1B - 500k) = 49,975,000 -> payout 1,950,025,000
+        self.assertEqual(acc_a.wallet, 1_950_025_000)
+
+    async def test_pvp_decline_leaves_wallets_untouched(self) -> None:
+        guild_id = 1516046884609720350
+        user_a_id = 3330001
+        user_b_id = 4440002
+        await self.bot.db.save(
+            UserEconomy(id=user_a_id, guild_id=guild_id, wallet=50_000, balance=50_000)
+        )
+        await self.bot.db.save(
+            UserEconomy(id=user_b_id, guild_id=guild_id, wallet=50_000, balance=50_000)
+        )
+        guild = MagicMock(spec=discord.Guild, id=guild_id, owner_id=909)
+        member_a = MagicMock(spec=discord.Member, id=user_a_id, display_name="UserA", guild=guild)
+        member_b = MagicMock(spec=discord.Member, id=user_b_id, display_name="UserB", guild=guild)
+
+        view = RpsPvpView(self.bot.ledger, guild_id, member_a, member_b, 10_000, "vi")
+        itx_decline: Any = MagicMock()
+        itx_decline.user = member_b
+        itx_decline.guild = guild
+        itx_decline.client = self.bot
+        itx_decline.message = MagicMock(edit=AsyncMock())
+        itx_decline.response = MagicMock(defer=AsyncMock(), is_done=MagicMock(return_value=False))
+
+        with patch("bot.ui.v2_factory.ComponentV2Factory.edit_v2", AsyncMock()):
+            await view.handle_action(itx_decline, "decline")
+
+        self.assertTrue(view.done)
+        self.assertEqual((await self.bot.db.get(UserEconomy, guild_id, user_a_id)).wallet, 50_000)
+        self.assertEqual((await self.bot.db.get(UserEconomy, guild_id, user_b_id)).wallet, 50_000)
 
 
 if __name__ == "__main__":

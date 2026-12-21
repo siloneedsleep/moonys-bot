@@ -305,6 +305,27 @@ def resolve_rps(
     return bot_choice, outcome, rps_payout(bet, outcome)
 
 
+def resolve_rps_pvp(
+    move_a: RpsChoice,
+    move_b: RpsChoice,
+) -> Literal["a", "b", "tie"]:
+    if move_a not in _RPS_BEATS or move_b not in _RPS_BEATS:
+        raise ValueError("invalid rps choice")
+    if move_a == move_b:
+        return "tie"
+    return "a" if _RPS_BEATS[move_a] == move_b else "b"
+
+
+@dataclass
+class PvpRound:
+    guild: int
+    player_a: int
+    player_b: int
+    wager: int
+    token: str
+    kind: str = "rps"
+
+
 @dataclass
 class Round:
     guild: int
@@ -500,6 +521,180 @@ class Games:
             if await self.ledger.repo.mutate(game.guild, (game.user,), settle):
                 self.active_game_users.discard(game.user)
             return final_payout
+
+    async def preview_wager(
+        self,
+        guild: int,
+        user: int,
+        raw: str | int,
+        *,
+        min_entry: int = ECON.MIN_ARCADE_ENTRY,
+        max_entry: int = ECON.RPS_MAX_ENTRY,
+        kind: str = "rps",
+    ) -> int:
+        if user in self.active_game_users:
+            raise Problem.from_key("owo.busy")
+        account = await self.ledger.repo.get(UserEconomy, guild, user)
+        ensure_not_in_debt(account)
+        bet_key = "owo.rps_bet" if kind == "rps" else "owo.bet"
+        if is_infinite_keyword(raw):
+            raise Problem.from_key(bet_key)
+        effective_wallet = max_entry if account.infinite_balance else account.wallet
+        try:
+            return parse_wager_amount(
+                raw,
+                effective_wallet,
+                min_entry=min_entry,
+                max_entry=max_entry,
+            )
+        except ValueError as exc:
+            raise Problem.from_key(bet_key) from exc
+
+    async def begin_pvp(
+        self,
+        guild: int,
+        player_a: int,
+        player_b: int,
+        wager: int,
+        *,
+        min_entry: int = ECON.MIN_ARCADE_ENTRY,
+        max_entry: int = ECON.RPS_MAX_ENTRY,
+        kind: str = "rps",
+    ) -> PvpRound:
+        if player_a == player_b:
+            raise Problem.from_key("owo.rps_self")
+        if not min_entry <= wager <= max_entry:
+            raise Problem.from_key("owo.rps_bet" if kind == "rps" else "owo.bet")
+        first, second = sorted((player_a, player_b))
+        async with self.user_lock(first), self.user_lock(second):
+            if player_a in self.active_game_users or player_b in self.active_game_users:
+                raise Problem.from_key("owo.pvp_busy")
+            self.active_game_users.add(player_a)
+            self.active_game_users.add(player_b)
+            token = uuid4().hex
+            now = int(self.ledger.clock())
+
+            async def debit_both(tx: Transaction) -> None:
+                acc_a = await tx.get(UserEconomy, guild, player_a)
+                acc_b = await tx.get(UserEconomy, guild, player_b)
+                ensure_not_in_debt(acc_a)
+                ensure_not_in_debt(acc_b)
+                if not acc_a.infinite_balance and acc_a.wallet < wager:
+                    raise Problem.from_key("owo.pvp_no_funds", user_id=player_a, wager=wager)
+                if not acc_b.infinite_balance and acc_b.wallet < wager:
+                    raise Problem.from_key("owo.pvp_no_funds", user_id=player_b, wager=wager)
+                acc_a.game_token = token
+                acc_b.game_token = token
+                if not acc_a.infinite_balance:
+                    add_wallet_cash(acc_a, -wager)
+                    await tx.log_economy_ledger(
+                        guild,
+                        player_a,
+                        delta=-wager,
+                        account="wallet",
+                        reason=f"pvp_entry:{kind}",
+                        balance_after=acc_a.wallet,
+                        ts=now,
+                    )
+                if not acc_b.infinite_balance:
+                    add_wallet_cash(acc_b, -wager)
+                    await tx.log_economy_ledger(
+                        guild,
+                        player_b,
+                        delta=-wager,
+                        account="wallet",
+                        reason=f"pvp_entry:{kind}",
+                        balance_after=acc_b.wallet,
+                        ts=now,
+                    )
+                await tx.put(acc_a)
+                await tx.put(acc_b)
+
+            try:
+                await self.ledger.repo.mutate(guild, (first, second), debit_both)
+            except BaseException:
+                self.active_game_users.discard(player_a)
+                self.active_game_users.discard(player_b)
+                raise
+            return PvpRound(
+                guild=guild,
+                player_a=player_a,
+                player_b=player_b,
+                wager=wager,
+                token=token,
+                kind=kind,
+            )
+
+    async def finish_pvp(
+        self,
+        match: PvpRound,
+        winner_id: int | None,
+        *,
+        played: bool = True,
+    ) -> int:
+        first, second = sorted((match.player_a, match.player_b))
+        async with self.user_lock(first), self.user_lock(second):
+            now = int(self.ledger.clock())
+            if winner_id is None:
+                payout_a = match.wager
+                payout_b = match.wager
+                reported_payout = match.wager
+            else:
+                gross = match.wager * 2
+                final_win, _tax = (
+                    apply_big_win_wealth_tax(match.wager, gross)
+                    if played
+                    else (gross, 0)
+                )
+                payout_a = final_win if winner_id == match.player_a else 0
+                payout_b = final_win if winner_id == match.player_b else 0
+                reported_payout = final_win
+
+            async def settle_both(tx: Transaction) -> bool:
+                acc_a = await tx.get(UserEconomy, match.guild, match.player_a)
+                acc_b = await tx.get(UserEconomy, match.guild, match.player_b)
+                if acc_a.game_token != match.token or acc_b.game_token != match.token:
+                    return False
+                acc_a.game_token = ""
+                acc_b.game_token = ""
+                reason = (
+                    f"pvp_payout:{match.kind}"
+                    if played and winner_id is not None
+                    else f"pvp_refund:{match.kind}"
+                )
+                for uid, acc, credit in (
+                    (match.player_a, acc_a, payout_a),
+                    (match.player_b, acc_b, payout_b),
+                ):
+                    if credit > 0 and not acc.infinite_balance:
+                        add_wallet_cash(acc, credit)
+                        await tx.log_economy_ledger(
+                            match.guild,
+                            uid,
+                            delta=credit,
+                            account="wallet",
+                            reason=reason,
+                            balance_after=acc.wallet,
+                            ts=now,
+                        )
+                    if played:
+                        progress = await tx.get(DailyQuestProgress, match.guild, uid)
+                        await record_daily_action(
+                            tx,
+                            acc,
+                            progress,
+                            "game",
+                            now=now,
+                            rng=self.ledger.random,
+                        )
+                        await tx.put(progress)
+                    await tx.put(acc)
+                return True
+
+            if await self.ledger.repo.mutate(match.guild, (first, second), settle_both):
+                self.active_game_users.discard(match.player_a)
+                self.active_game_users.discard(match.player_b)
+            return reported_payout
 
 
 def draw_card(rng: random.Random) -> int:

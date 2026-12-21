@@ -33,6 +33,7 @@ from bot.services.games import (
     MINES_TOTAL_TILES,
     SYMBOLS,
     WEIGHTS,
+    PvpRound,
     Round,
     RpsChoice,
     apply_big_win_wealth_tax,
@@ -49,6 +50,7 @@ from bot.services.games import (
     parse_rps_choice,
     resolve_blackjack_hands,
     resolve_rps,
+    resolve_rps_pvp,
     slots_payout,
     snail_race_payout,
 )
@@ -59,7 +61,7 @@ from bot.ui.games_v2 import (
     game_container,
     result_status,
 )
-from bot.ui.v2_factory import BaseV2LayoutView, ComponentV2Factory
+from bot.ui.v2_factory import BaseV2LayoutView, ComponentV2Factory, V2Palette
 from bot.utils.checks import MoonCog, guild_of, hybrid, restriction
 from bot.utils.discord_io import Problem, attempt
 from bot.utils.i18n import guild_lang, t
@@ -450,6 +452,393 @@ class Table(BaseV2LayoutView):
                     )
 
 
+class RpsPvpButton(discord.ui.Button[Any]):
+    def __init__(
+        self,
+        key: str,
+        label: str,
+        style: discord.ButtonStyle,
+        disabled: bool = False,
+    ) -> None:
+        super().__init__(label=label, style=style, disabled=disabled)
+        self.key = key
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        assert isinstance(self.view, RpsPvpView)
+        await self.view.handle_action(interaction, self.key)
+
+
+class RpsPvpView(BaseV2LayoutView):
+    def __init__(
+        self,
+        ledger: Any,
+        guild_id: int,
+        challenger: discord.abc.User,
+        opponent: discord.abc.User,
+        wager: int,
+        lang: str,
+    ) -> None:
+        super().__init__(author_id=None, lang=lang, timeout=60)
+        self.ledger = ledger
+        self.guild_id = guild_id
+        self.challenger_id = challenger.id
+        self.opponent_id = opponent.id
+        self.challenger_name = discord.utils.escape_markdown(
+            str(getattr(challenger, "display_name", challenger.id))
+        )
+        self.opponent_name = discord.utils.escape_markdown(
+            str(getattr(opponent, "display_name", opponent.id))
+        )
+        self.wager = wager
+        self.stage: str = "challenge"
+        self.match: PvpRound | None = None
+        self.choices: dict[int, RpsChoice] = {}
+        self.status_text: str = ""
+        self.detail_lines: list[str] = []
+        self.accent: int = int(V2Palette.BRAND)
+        self.lock = asyncio.Lock()
+        self.render()
+
+    def _rows(self) -> list[discord.ui.ActionRow[Any]]:
+        if self.stage == "challenge":
+            return [
+                discord.ui.ActionRow(
+                    RpsPvpButton(
+                        "accept",
+                        t(self.lang, "game.rps_pvp_accept"),
+                        discord.ButtonStyle.success,
+                        self.done,
+                    ),
+                    RpsPvpButton(
+                        "decline",
+                        t(self.lang, "game.rps_pvp_decline"),
+                        discord.ButtonStyle.danger,
+                        self.done,
+                    ),
+                )
+            ]
+        return [
+            discord.ui.ActionRow(
+                *(
+                    RpsPvpButton(
+                        key,
+                        t(self.lang, "owo." + key),
+                        discord.ButtonStyle.primary,
+                        self.done,
+                    )
+                    for key in ("scissors", "rock", "paper")
+                )
+            )
+        ]
+
+    def render(self) -> None:
+        sections: list[str] = []
+        if self.stage == "challenge":
+            sections.append(
+                t(
+                    self.lang,
+                    "game.rps_pvp_challenge",
+                    opponent_id=self.opponent_id,
+                    challenger=self.challenger_name,
+                    wager=self.wager,
+                )
+            )
+        elif self.stage == "playing":
+            sections.append(
+                f"**{self.challenger_name}** vs **{self.opponent_name}** · **{self.wager:,} MC**"
+            )
+            sections.append(
+                self.status_text
+                or t(
+                    self.lang,
+                    "game.rps_pvp_waiting_both",
+                    player_a=self.challenger_name,
+                    player_b=self.opponent_name,
+                )
+            )
+        else:
+            sections.append(
+                f"**{self.challenger_name}** vs **{self.opponent_name}** · **{self.wager:,} MC**"
+            )
+            sections.extend(self.detail_lines)
+            if self.status_text:
+                sections.append(self.status_text)
+
+        self.clear_items()
+        container = ComponentV2Factory.build_container(
+            title=t(self.lang, "game.name.rps"),
+            emoji="⚔️",
+            sections=sections,
+            accent_color=self.accent,
+            footer_text=t(self.lang, "game.rps_pvp_footer"),
+            include_header_divider=True,
+        )
+        self.add_item(container)
+        for row in self._rows():
+            self.add_item(row)
+
+    async def _send_ephemeral_notice(
+        self,
+        interaction: discord.Interaction,
+        text: str,
+        *,
+        color: int = int(V2Palette.BRAND),
+    ) -> None:
+        card = ComponentV2Factory.build_card(
+            title=t(self.lang, "game.name.rps"),
+            emoji="🔒",
+            sections=[text],
+            accent_color=color,
+            footer_text=None,
+        )
+        if interaction.response.is_done():
+            await interaction.followup.send(
+                view=card,
+                ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        else:
+            await interaction.response.send_message(
+                view=card,
+                ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+
+    async def _edit_board(self, interaction: discord.Interaction) -> None:
+        target_msg = self.message or interaction.message
+        if target_msg is not None:
+            await attempt("Cập nhật bàn Kéo Búa Bao PvP", target_msg.edit(view=self))
+        else:
+            await ComponentV2Factory.edit_v2(interaction, self)
+
+    async def handle_action(
+        self, interaction: discord.Interaction, key: str
+    ) -> None:
+        uid = interaction.user.id
+        if interaction.message is not None and self.message is None:
+            self.message = interaction.message
+
+        if self.stage == "challenge":
+            if key == "accept" and uid != self.opponent_id:
+                await self._send_ephemeral_notice(
+                    interaction,
+                    t(
+                        self.lang,
+                        "game.rps_pvp_only_opponent",
+                        opponent_id=self.opponent_id,
+                    ),
+                    color=int(V2Palette.WARNING),
+                )
+                return
+            if key == "decline" and uid not in (self.challenger_id, self.opponent_id):
+                await self._send_ephemeral_notice(
+                    interaction,
+                    t(self.lang, "game.rps_pvp_not_participant"),
+                    color=int(V2Palette.WARNING),
+                )
+                return
+            await interaction.response.defer()
+            async with self.lock:
+                if self.done or self.stage != "challenge":
+                    return
+                if key == "decline":
+                    actor = (
+                        self.opponent_name
+                        if uid == self.opponent_id
+                        else self.challenger_name
+                    )
+                    self.stage = "finished"
+                    self.done = True
+                    self.stop()
+                    self.accent = int(V2Palette.DANGER)
+                    self.status_text = t(
+                        self.lang, "game.rps_pvp_declined", actor=actor
+                    )
+                    self.render()
+                    await ComponentV2Factory.edit_v2(interaction, self)
+                    return
+
+                reason = await restriction(
+                    cast("Moonys", interaction.client),
+                    interaction.user,
+                    interaction.channel,
+                    "ECONOMY",
+                )
+                if reason:
+                    raise Problem(reason)
+                self.match = await self.ledger.games.begin_pvp(
+                    self.guild_id,
+                    self.challenger_id,
+                    self.opponent_id,
+                    self.wager,
+                    kind="rps",
+                    max_entry=ECON.RPS_MAX_ENTRY,
+                )
+                self.stage = "playing"
+                self.accent = TABLE_COLOR
+                self.status_text = ""
+                self.render()
+                await ComponentV2Factory.edit_v2(interaction, self)
+            return
+
+        if uid not in (self.challenger_id, self.opponent_id):
+            await self._send_ephemeral_notice(
+                interaction,
+                t(self.lang, "game.rps_pvp_not_participant"),
+                color=int(V2Palette.WARNING),
+            )
+            return
+        if key not in {"rock", "paper", "scissors"}:
+            raise Problem.from_key("buttons.choice_recorded")
+
+        async with self.lock:
+            if self.done or self.stage != "playing" or self.match is None:
+                return
+            if uid in self.choices:
+                await self._send_ephemeral_notice(
+                    interaction,
+                    t(
+                        self.lang,
+                        "game.rps_pvp_already_picked",
+                        move=t(self.lang, "owo." + self.choices[uid]),
+                    ),
+                    color=int(V2Palette.WARNING),
+                )
+                return
+
+            move = cast(RpsChoice, key)
+            self.choices[uid] = move
+            await self._send_ephemeral_notice(
+                interaction,
+                t(
+                    self.lang,
+                    "game.rps_pvp_secret_picked",
+                    move=t(self.lang, "owo." + move),
+                ),
+                color=int(V2Palette.SUCCESS),
+            )
+
+            if len(self.choices) < 2:
+                picked_name = (
+                    self.challenger_name
+                    if uid == self.challenger_id
+                    else self.opponent_name
+                )
+                waiting_name = (
+                    self.opponent_name
+                    if uid == self.challenger_id
+                    else self.challenger_name
+                )
+                self.status_text = t(
+                    self.lang,
+                    "game.rps_pvp_waiting_one",
+                    picked_name=picked_name,
+                    waiting_name=waiting_name,
+                )
+                self.render()
+                await self._edit_board(interaction)
+                return
+
+            move_a = self.choices[self.challenger_id]
+            move_b = self.choices[self.opponent_id]
+            outcome = resolve_rps_pvp(move_a, move_b)
+            winner_id = (
+                self.challenger_id
+                if outcome == "a"
+                else self.opponent_id
+                if outcome == "b"
+                else None
+            )
+            payout = await self.ledger.games.finish_pvp(
+                self.match, winner_id, played=True
+            )
+            self.stage = "finished"
+            self.done = True
+            self.stop()
+            self.detail_lines = [
+                t(
+                    self.lang,
+                    "game.rps_pvp_reveal",
+                    player_a=self.challenger_name,
+                    move_a=t(self.lang, "owo." + move_a),
+                    player_b=self.opponent_name,
+                    move_b=t(self.lang, "owo." + move_b),
+                )
+            ]
+            if winner_id is None:
+                self.accent = int(V2Palette.WARNING)
+                self.status_text = t(
+                    self.lang, "game.rps_pvp_tie", wager=self.wager
+                )
+            else:
+                winner_name = (
+                    self.challenger_name
+                    if winner_id == self.challenger_id
+                    else self.opponent_name
+                )
+                self.accent = int(V2Palette.SUCCESS)
+                self.status_text = t(
+                    self.lang,
+                    "game.rps_pvp_win",
+                    winner=winner_name,
+                    payout=payout,
+                )
+            self.render()
+            await self._edit_board(interaction)
+
+    async def on_timeout(self) -> None:
+        async with self.lock:
+            if self.done:
+                return
+            self.done = True
+            self.stop()
+            if self.stage == "challenge":
+                self.stage = "finished"
+                self.accent = int(V2Palette.SLATE)
+                self.status_text = t(self.lang, "game.rps_pvp_expired")
+            elif self.stage == "playing" and self.match is not None:
+                self.stage = "finished"
+                if len(self.choices) == 1:
+                    winner_id = next(iter(self.choices))
+                    payout = await self.ledger.games.finish_pvp(
+                        self.match, winner_id, played=True
+                    )
+                    winner_name = (
+                        self.challenger_name
+                        if winner_id == self.challenger_id
+                        else self.opponent_name
+                    )
+                    loser_name = (
+                        self.opponent_name
+                        if winner_id == self.challenger_id
+                        else self.challenger_name
+                    )
+                    self.accent = int(V2Palette.WARNING)
+                    self.status_text = t(
+                        self.lang,
+                        "game.rps_pvp_forfeit_win",
+                        loser=loser_name,
+                        winner=winner_name,
+                        payout=payout,
+                    )
+                else:
+                    await self.ledger.games.finish_pvp(
+                        self.match, None, played=False
+                    )
+                    self.accent = int(V2Palette.SLATE)
+                    self.status_text = t(
+                        self.lang,
+                        "game.rps_pvp_timeout_refund",
+                        wager=self.wager,
+                    )
+            self.render()
+            if self.message is not None:
+                await attempt(
+                    "Đóng bàn Kéo Búa Bao PvP hết giờ",
+                    self.message.edit(view=self),
+                )
+
+
 class Gambling(MoonCog):
     async def cog_load(self) -> None:
         self.draw_lotteries.add_exception_type(OperationalError, AutoReconnect)
@@ -538,10 +927,61 @@ class Gambling(MoonCog):
     async def rps(
         self,
         ctx: commands.Context[Any],
-        bet: str,
-        choice: str | None = None,
+        first: str,
+        second: str | None = None,
     ) -> None:
-        """Chơi Kéo Búa Bao với bot (cược 50 – 1 tỷ MoonCoin, thắng x1.95, hòa hoàn tiền)."""
+        """Thách đấu Kéo Búa Bao với người chơi khác (`mkbb @user <tiền>`) hoặc đấu với bot (`mkbb <tiền>`)."""
+        opponent: discord.Member | None = None
+        bet: str | None = None
+        choice: str | None = None
+        converter = commands.MemberConverter()
+
+        try:
+            opponent = await converter.convert(ctx, first)
+            bet = second
+        except commands.BadArgument:
+            bet = first
+            if second is not None:
+                try:
+                    opponent = await converter.convert(ctx, second)
+                except commands.BadArgument:
+                    choice = second
+
+        if opponent is not None:
+            if opponent.id == ctx.author.id:
+                raise Problem.from_key("owo.rps_self")
+            if opponent.bot:
+                raise Problem.from_key("owo.rps_bot_target")
+            if not bet:
+                raise Problem.from_key("owo.rps_bet")
+            guild = guild_of(ctx)
+            lang = await guild_lang(self.bot, guild.id)
+            wager = await self.bot.ledger.games.preview_wager(
+                guild.id,
+                ctx.author.id,
+                bet,
+                kind="rps",
+                max_entry=ECON.RPS_MAX_ENTRY,
+            )
+            pvp_view = RpsPvpView(
+                self.bot.ledger,
+                guild.id,
+                ctx.author,
+                opponent,
+                wager,
+                lang,
+            )
+            pvp_view.interaction = ctx.interaction
+            sent = await ComponentV2Factory.send_v2(
+                ctx,
+                pvp_view,
+                allowed_mentions=discord.AllowedMentions(users=[opponent]),
+            )
+            if sent is not None:
+                pvp_view.message = sent
+            return
+
+        assert bet is not None
         if choice is None:
             await self.table(ctx, bet, "rps", max_entry=ECON.RPS_MAX_ENTRY)
             return
