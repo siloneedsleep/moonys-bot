@@ -364,6 +364,7 @@ class GachaHubView(BaseV2LayoutView):
         inventory: list[GachaInventoryItem],
         selected_tier: int = 1,
         last_outcomes: list[GachaPullOutcome] | None = None,
+        is_owner: bool = False,
         lang: str = DEFAULT_LANGUAGE,
     ) -> None:
         super().__init__(author_id=user.id, lang=lang, timeout=240.0)
@@ -375,6 +376,7 @@ class GachaHubView(BaseV2LayoutView):
         self.inventory = inventory
         self.selected_tier = max(1, min(5, int(selected_tier)))
         self.last_outcomes = last_outcomes
+        self.is_owner = is_owner
         self._rebuild()
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
@@ -401,16 +403,16 @@ class GachaHubView(BaseV2LayoutView):
         ticket_id = str(tier_spec.get("ticket_item_id") or f"ticket_tier_{tier_num}")
         free_tickets = self._ticket_count(ticket_id)
 
-        bal_str = format_mooncoin_balance(
-            self.wallet.wallet, self.wallet.infinite_balance
-        )
+        is_inf = bool(self.wallet.infinite_balance or self.is_owner)
+        bal_str = format_mooncoin_balance(self.wallet.wallet, is_inf)
+        ticket_str = "∞" if self.is_owner else f"{free_tickets:,}"
         header_summary = (
-            f"💰 **Ví của bạn:** `{bal_str} MC` • 🎫 **Vé Bậc {tier_num} miễn phí:** `{free_tickets}`\n"
+            f"💰 **Ví của bạn:** `{bal_str}` • 🎫 **Vé Bậc {tier_num} miễn phí:** `{ticket_str}`\n"
             f"🏷️ **Giá quay:** `{price:,} MC / lượt` *(Quay x10: `{price * 10:,} MC` — Tự ưu tiên trừ vé miễn phí trước)*"
         )
-        if self.wallet.infinite_balance:
+        if is_inf:
             header_summary += (
-                "\n🧪 **Chế độ Test Owner (`infinite_balance`):** Không trừ quỹ VND & Key tạo ra gắn cờ `Test Mode`."
+                "\n🧪 **Chế độ Owner Vô Cực (`∞`):** Miễn phí vé quay cả 5 hũ, không trừ quỹ VND & Key tạo ra gắn cờ `Test Mode`."
             )
 
         pool_block = (
@@ -528,9 +530,19 @@ class GachaHubView(BaseV2LayoutView):
         await ComponentV2Factory.edit_v2(interaction, self)
 
     async def _on_open_bag(self, interaction: discord.Interaction) -> None:
+        from bot.cogs.gacha import build_owner_infinite_gacha_inventory
+
+        is_owner = await is_owner_equivalent(
+            self.cog.bot, self.guild, interaction.user
+        )
         inv = await self.cog.bot.db.list_gacha_inventory(
             self.guild.id, interaction.user.id
         )
+        if is_owner:
+            cfg = await self.cog.bot.db.get_gacha_config(self.guild.id)
+            inv = build_owner_infinite_gacha_inventory(
+                cfg, self.guild.id, interaction.user.id, inv
+            )
         wallet = await self.cog.bot.db.get(
             UserEconomy, self.guild.id, interaction.user.id
         )
@@ -540,6 +552,7 @@ class GachaHubView(BaseV2LayoutView):
             user=interaction.user,
             items=inv,
             wallet=wallet,
+            is_owner=is_owner,
             lang=self.lang,
         )
         await ComponentV2Factory.edit_v2(interaction, bag_view)
@@ -555,6 +568,7 @@ class GachaInventoryView(BaseV2LayoutView):
         items: list[GachaInventoryItem],
         wallet: UserEconomy,
         selected_item_id: str | None = None,
+        is_owner: bool = False,
         lang: str = DEFAULT_LANGUAGE,
     ) -> None:
         super().__init__(author_id=user.id, lang=lang, timeout=240.0)
@@ -563,6 +577,7 @@ class GachaInventoryView(BaseV2LayoutView):
         self.user = user
         self.items = items
         self.wallet = wallet
+        self.is_owner = is_owner
         redeemable = [
             it
             for it in items
@@ -597,8 +612,9 @@ class GachaInventoryView(BaseV2LayoutView):
                     if it.item_type in ("owo_card", "vnd_card")
                     else "⚡ *Dùng qua `/use`*"
                 )
+                qty_str = "∞" if self.is_owner else f"{it.quantity:,}"
                 lines.append(
-                    f"• **{it.item_name}** (`{it.item_id}`) × **`{it.quantity:,}`** — Bậc {it.source_tier} · {tag}"
+                    f"• **{it.item_name}** (`{it.item_id}`) × **`{qty_str}`** — Bậc {it.source_tier} · {tag}"
                 )
             lines.append(
                 "\n💡 *Gõ `/use <mã_vật_phẩm>` (hoặc `muse <mã>`) hay bấm nút **`🔑 Tạo Key Đổi Web`** bên dưới để nhận Key riêng tư!*"
@@ -606,17 +622,30 @@ class GachaInventoryView(BaseV2LayoutView):
             sections.append("\n".join(lines))
 
         classic_lines: list[str] = []
-        if self.wallet.lootboxes > 0:
-            classic_lines.append(
-                f"📦 Hộp thú (`lootbox`) × `{self.wallet.lootboxes:,}`"
+        if self.is_owner:
+            classic_lines.extend(
+                [
+                    "📦 Hộp thú (`lootbox`) × `∞`",
+                    "🧰 Hộp vũ khí (`weapon_crate`) × `∞`",
+                    "🧩 Mảnh vũ khí (`weapon_shards`) × `∞`",
+                    "✨ Essence (`essence`) × `∞`",
+                    "✨ Bình EXP (`xp_booster`) × `∞`",
+                    "🎁 Hộp bí ẩn (`mystery_box`) × `∞`",
+                    "💍 Toàn bộ Nhẫn / Bùa / Khiên (`shop`) × `∞`",
+                ]
             )
-        if self.wallet.weapon_crates > 0:
-            classic_lines.append(
-                f"🧰 Hộp vũ khí (`weapon_crate`) × `{self.wallet.weapon_crates:,}`"
-            )
-        for k, qty in sorted(self.wallet.inventory.items()):
-            if qty > 0:
-                classic_lines.append(f"🔹 `{k}` × `{qty:,}`")
+        else:
+            if self.wallet.lootboxes > 0:
+                classic_lines.append(
+                    f"📦 Hộp thú (`lootbox`) × `{self.wallet.lootboxes:,}`"
+                )
+            if self.wallet.weapon_crates > 0:
+                classic_lines.append(
+                    f"🧰 Hộp vũ khí (`weapon_crate`) × `{self.wallet.weapon_crates:,}`"
+                )
+            for k, qty in sorted(self.wallet.inventory.items()):
+                if qty > 0:
+                    classic_lines.append(f"🔹 `{k}` × `{qty:,}`")
         if classic_lines:
             sections.append(
                 "**📦 Túi đồ Economy cơ bản:**\n" + " • ".join(classic_lines[:10])
@@ -631,7 +660,10 @@ class GachaInventoryView(BaseV2LayoutView):
         if redeemable:
             options = [
                 discord.SelectOption(
-                    label=clamp_text(f"{it.item_name} (x{it.quantity})", 95),
+                    label=clamp_text(
+                        f"{it.item_name} (x{'∞' if self.is_owner else it.quantity})",
+                        95,
+                    ),
                     value=it.item_id,
                     description=f"Mã: {it.item_id} • Hũ Bậc {it.source_tier}",
                     default=(it.item_id == self.selected_item_id),

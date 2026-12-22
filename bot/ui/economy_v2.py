@@ -153,9 +153,10 @@ class GiveConfirmationView(BaseV2LayoutView):
                     recipient = self.guild.get_member(self.recipient.id)
                     if sender is None or recipient is None or recipient.bot:
                         raise Problem.from_key("give.member_unavailable")
-                    owner_unlimited = await is_give_unlimited_owner(
+                    sender_is_owner = await is_give_unlimited_owner(
                         self.bot, self.guild, sender.id
-                    ) or await is_give_unlimited_owner(
+                    )
+                    owner_unlimited = sender_is_owner or await is_give_unlimited_owner(
                         self.bot, self.guild, recipient.id
                     )
                     exempt = owner_unlimited or await is_give_limit_exempt(
@@ -177,6 +178,7 @@ class GiveConfirmationView(BaseV2LayoutView):
                             sender_exempt=exempt,
                             receiver_exempt=receiver_exempt,
                             owner_unlimited=owner_unlimited,
+                            sender_is_owner=sender_is_owner,
                             receiver_is_bot=recipient.bot,
                             now=now,
                         ),
@@ -445,6 +447,7 @@ class BalanceV2View(BaseV2LayoutView):
         wallet: UserEconomy,
         couple: CoupleData | None = None,
         *,
+        is_owner: bool = False,
         notice: str | None = None,
         lang: str = DEFAULT_LANGUAGE,
         timeout: float = 180.0,
@@ -456,6 +459,7 @@ class BalanceV2View(BaseV2LayoutView):
         self.caller_id = caller_id
         self.wallet = wallet
         self.couple = couple
+        self.is_owner = is_owner
         self.notice = notice
         self._lock = asyncio.Lock()
         self._build()
@@ -463,7 +467,8 @@ class BalanceV2View(BaseV2LayoutView):
     def _build(self) -> None:
         self.clear_items()
         couple_bank = self.couple.bank if self.couple is not None else 0
-        is_inf = bool(self.wallet.infinite_balance)
+        is_inf = bool(self.wallet.infinite_balance or self.is_owner)
+        is_inf_exp = bool(self.wallet.infinite_exp or self.is_owner)
         net = self.wallet.wallet + self.wallet.bank
         bank_text = (
             t(self.lang, "economy.bal.bank_value", bank=couple_bank)
@@ -507,25 +512,41 @@ class BalanceV2View(BaseV2LayoutView):
             ]
         )
 
-        inv_items = [
-            f"• {t(self.lang, f'economy.item_name.{k}')}: `×{v}`"
-            for k, v in self.wallet.inventory.items()
-            if v
-        ]
-        if self.wallet.lootboxes:
-            inv_items.append(
-                f"• {t(self.lang, 'economy.item_name.lootbox')}: `×{self.wallet.lootboxes:,}`"
+        if self.is_owner:
+            inv_items = [
+                f"• {t(self.lang, f'economy.item_name.{k}')}: `×∞`"
+                for k in CATALOG
+                if k not in {"lootbox", "weapon_crate"}
+            ]
+            inv_items.extend(
+                [
+                    f"• {t(self.lang, 'economy.item_name.lootbox')}: `×∞`",
+                    f"• {t(self.lang, 'economy.item_name.weapon_crate')}: `×∞`",
+                    f"• {t(self.lang, 'economy.item_name.weapon_shards')}: `×∞`",
+                    "• ✨ Essence: `×∞`",
+                    "• 🎟️ Vé Quay Gacha (5 Hũ): `×∞`",
+                ]
             )
-        if self.wallet.weapon_crates:
-            inv_items.append(
-                f"• {t(self.lang, 'economy.item_name.weapon_crate')}: `×{self.wallet.weapon_crates:,}`"
-            )
-        if self.wallet.weapon_shards:
-            inv_items.append(
-                f"• {t(self.lang, 'economy.item_name.weapon_shards')}: `×{self.wallet.weapon_shards:,}`"
-            )
-        if self.wallet.essence:
-            inv_items.append(f"• ✨ Essence: `×{self.wallet.essence:,}`")
+        else:
+            inv_items = [
+                f"• {t(self.lang, f'economy.item_name.{k}')}: `×{v}`"
+                for k, v in self.wallet.inventory.items()
+                if v
+            ]
+            if self.wallet.lootboxes:
+                inv_items.append(
+                    f"• {t(self.lang, 'economy.item_name.lootbox')}: `×{self.wallet.lootboxes:,}`"
+                )
+            if self.wallet.weapon_crates:
+                inv_items.append(
+                    f"• {t(self.lang, 'economy.item_name.weapon_crate')}: `×{self.wallet.weapon_crates:,}`"
+                )
+            if self.wallet.weapon_shards:
+                inv_items.append(
+                    f"• {t(self.lang, 'economy.item_name.weapon_shards')}: `×{self.wallet.weapon_shards:,}`"
+                )
+            if self.wallet.essence:
+                inv_items.append(f"• ✨ Essence: `×{self.wallet.essence:,}`")
         inv_text = "\n".join(inv_items) or t(self.lang, "economy.inventory_empty")
         inventory_block = f"{t(self.lang, 'economy.bal.inventory_header')}\n{inv_text}"
 
@@ -536,17 +557,26 @@ class BalanceV2View(BaseV2LayoutView):
         refresh_give_quota(self.wallet, vn_date_str(now_ts))
         limit = daily_give_limit(self.wallet.level)
         needed = xp_needed_for_level(self.wallet.level)
-        profile = t(
-            self.lang,
-            "owo.profile",
-            bank=self.wallet.bank,
-            level=self.wallet.level,
-            xp=self.wallet.xp,
-            end=needed,
-            bar=render_progress_bar(self.wallet.xp, needed),
-            send=max(0, limit - self.wallet.give_sent_today),
-            receive=max(0, limit - self.wallet.give_recv_today),
-        )
+        if is_inf_exp or self.is_owner:
+            profile = (
+                f"🏦 Cá nhân `∞ MC` · ⭐ **Level ∞** (`∞ / ∞ EXP`) {render_progress_bar(1, 1)}\n"
+                f"💸 Hạn mức chuyển/nhận hôm nay: **`∞` / `∞` MC**"
+                if self.lang == "vi"
+                else f"🏦 Personal bank `∞ MC` · ⭐ **Level ∞** (`∞ / ∞ EXP`) {render_progress_bar(1, 1)}\n"
+                f"💸 Daily transfer send/receive: **`∞` / `∞` MC**"
+            )
+        else:
+            profile = t(
+                self.lang,
+                "owo.profile",
+                bank=self.wallet.bank,
+                level=self.wallet.level,
+                xp=self.wallet.xp,
+                end=needed,
+                bar=render_progress_bar(self.wallet.xp, needed),
+                send=max(0, limit - self.wallet.give_sent_today),
+                receive=max(0, limit - self.wallet.give_recv_today),
+            )
         sections.extend([wealth_block, profile, progress_block, inventory_block])
 
         rows: list[discord.ui.ActionRow[Any]] = []
@@ -692,8 +722,11 @@ class ColorHexModal(MoonModal):
             await interaction.response.defer()
         guild = self.shop_view.guild
         async with self.shop_view.bot.locks.for_key(("color", guild.id, self.member.id)):
+            is_owner = await is_give_unlimited_owner(
+                self.shop_view.bot, guild, self.member.id
+            )
             receipt = await self.shop_view.bot.ledger.buy(
-                guild.id, self.member.id, "color"
+                guild.id, self.member.id, "color", free_owner=is_owner
             )
             econ = cast("Economy | None", self.shop_view.bot.get_cog("Economy"))
             if econ is None:
@@ -705,7 +738,7 @@ class ColorHexModal(MoonModal):
                 UserEconomy, guild.id, self.member.id
             )
             self.shop_view.balance = wallet.wallet
-            self.shop_view.infinite = wallet.infinite_balance
+            self.shop_view.infinite = bool(wallet.infinite_balance or is_owner)
             self.shop_view.notice = receipt
             self.shop_view.lang = await guild_lang(self.shop_view.bot, guild.id)
             self.shop_view._build()
@@ -873,12 +906,15 @@ class ShopV2View(BaseV2LayoutView):
             return
 
         async with self.bot.locks.for_key(("econ", self.guild.id, self.caller.id)):
+            is_owner = await is_give_unlimited_owner(
+                self.bot, self.guild, self.caller.id
+            )
             receipt = await self.bot.ledger.buy(
-                self.guild.id, self.caller.id, item_key
+                self.guild.id, self.caller.id, item_key, free_owner=is_owner
             )
             wallet = await self.bot.db.get(UserEconomy, self.guild.id, self.caller.id)
             self.balance = wallet.wallet
-            self.infinite = wallet.infinite_balance
+            self.infinite = bool(wallet.infinite_balance or is_owner)
             self.notice = receipt
             self._build()
             await ComponentV2Factory.edit_v2(interaction, self)

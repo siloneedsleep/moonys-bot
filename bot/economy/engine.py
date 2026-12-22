@@ -934,20 +934,23 @@ def validate_and_apply_give(
     sender_exempt: bool,
     receiver_exempt: bool | None = None,
     owner_unlimited: bool = False,
+    sender_is_owner: bool = False,
     now: float,
 ) -> int:
     if sender.id == receiver.id:
         raise Problem.from_key("economy.err.choose_other")
     if is_infinite_keyword(raw_amount):
         raise Problem.from_key("economy.err.give_no_inf")
-    ensure_not_in_debt(sender)
+    if not sender_is_owner:
+        ensure_not_in_debt(sender)
     ensure_receiver_not_in_debt(receiver)
 
-    if sender.infinite_balance:
+    sender_inf = bool(sender.infinite_balance or sender_is_owner)
+    if sender_inf:
         token_norm = str(raw_amount).strip().lower()
         if token_norm in {"all", "max", "half"}:
             raise Problem.from_key("economy.err.give_inf_specify_amount")
-        max_cap = None if owner_unlimited else 1_000_000_000
+        max_cap = None if (owner_unlimited or sender_is_owner) else 1_000_000_000
         amount = checked_amount(raw_amount, max_cap)
     else:
         max_cap = (
@@ -962,7 +965,7 @@ def validate_and_apply_give(
     refresh_give_quota(receiver, today_vn)
     if receiver_exempt is None:
         receiver_exempt = sender_exempt
-    sender_exempt = bool(sender_exempt or sender.infinite_exp)
+    sender_exempt = bool(sender_exempt or sender.infinite_exp or sender_is_owner)
     receiver_exempt = bool(receiver_exempt or receiver.infinite_exp)
 
     if not owner_unlimited:
@@ -989,7 +992,7 @@ def validate_and_apply_give(
             receiver.give_recv_today += amount
             receiver.daily_received_amount = receiver.give_recv_today
 
-    if not sender.infinite_balance:
+    if not sender_inf:
         add_wallet_cash(sender, -amount)
     if not receiver.infinite_balance:
         add_wallet_cash(receiver, amount)
@@ -1006,6 +1009,7 @@ async def transfer_give(
     sender_exempt: bool,
     receiver_exempt: bool | None = None,
     owner_unlimited: bool = False,
+    sender_is_owner: bool = False,
     receiver_is_bot: bool = False,
     now: float,
 ) -> int:
@@ -1023,6 +1027,7 @@ async def transfer_give(
         sender_exempt=sender_exempt,
         receiver_exempt=receiver_exempt,
         owner_unlimited=owner_unlimited,
+        sender_is_owner=sender_is_owner,
         now=now,
     )
     if not sender.infinite_balance:
@@ -1286,6 +1291,8 @@ async def upgrade_huntbot_trait(
     user_id: int,
     trait: str,
     levels: int = 1,
+    *,
+    infinite_resources: bool = False,
 ) -> tuple[str, int, int, int]:
     norm_trait = trait.strip().lower()
     aliases = {
@@ -1315,17 +1322,21 @@ async def upgrade_huntbot_trait(
     current_lv = before_lv
     for _ in range(min(levels, max_lv - before_lv)):
         step_cost = huntbot_upgrade_cost(norm_trait, current_lv)
-        if step_cost <= 0 or user.essence < spent + step_cost:
+        if not infinite_resources and (
+            step_cost <= 0 or user.essence < spent + step_cost
+        ):
             if current_lv == before_lv:
                 raise Problem.from_key(
                     "owo.need_essence", needed=step_cost, essence=user.essence
                 )
             break
-        spent += step_cost
+        if not infinite_resources:
+            spent += step_cost
         current_lv += 1
 
-    user.essence -= spent
-    zoo.essence = user.essence
+    if not infinite_resources:
+        user.essence -= spent
+        zoo.essence = user.essence
     setattr(state, norm_trait, current_lv)
     await tx.put(state)
     await tx.put(zoo)

@@ -351,7 +351,9 @@ class Ledger:
 
         return await self.repo.mutate(guild, (user,), run_work)
 
-    async def buy(self, guild: int, user: int, item: str) -> str:
+    async def buy(
+        self, guild: int, user: int, item: str, *, free_owner: bool = False
+    ) -> str:
         norm = normalize_item_key(item)
         if norm not in CATALOG:
             raise Problem.from_key("economy.err.choose_item")
@@ -365,8 +367,9 @@ class Ledger:
                     return t(lang, "economy.buy_color_unlocked")
                 raise Problem.from_key("economy.err.already_charm")
             price = CATALOG[norm].price
-            charge(wallet, price)
-            if not wallet.infinite_balance:
+            is_inf = bool(wallet.infinite_balance or free_owner)
+            if not is_inf:
+                charge(wallet, price)
                 await tx.log_economy_ledger(
                     guild,
                     user,

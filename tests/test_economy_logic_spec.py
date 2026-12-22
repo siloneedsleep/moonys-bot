@@ -468,13 +468,13 @@ class LogicEconomySpecTests(unittest.IsolatedAsyncioTestCase):
     async def test_13_give_daily_quota_regular_vs_owner_server_and_owner_bot(
         self,
     ) -> None:
-        await self.bot.db.save(UserEconomy(self.guild.id, 101, wallet=200_000, level=1))
+        await self.bot.db.save(UserEconomy(self.guild.id, 101, wallet=5_000_000, level=1))
         await self.bot.db.save(UserEconomy(self.guild.id, 909, wallet=500_000, level=1))
         await self.bot.db.save(
             UserEconomy(self.guild.id, 1234, wallet=500_000, level=1)
         )
 
-        # Regular member capped at max(50_000, 1 * 25_000) = 50_000
+        # Regular member capped at fixed 4,000,000 daily limit
         with self.assertRaises(Problem):
             await self.bot.db.mutate(
                 self.guild.id,
@@ -484,7 +484,7 @@ class LogicEconomySpecTests(unittest.IsolatedAsyncioTestCase):
                     self.guild.id,
                     101,
                     102,
-                    60_000,
+                    4_100_000,
                     sender_exempt=False,
                     receiver_exempt=True,
                     now=self.now,

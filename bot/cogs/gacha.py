@@ -120,6 +120,83 @@ class GachaPullOutcome:
     vnd_fallback_triggered: bool = False
 
 
+def build_owner_infinite_gacha_inventory(
+    cfg: GachaConfig,
+    guild_id: int,
+    user_id: int,
+    existing: list[GachaInventoryItem],
+) -> list[GachaInventoryItem]:
+    by_id: dict[str, GachaInventoryItem] = {it.item_id: it for it in existing}
+    ordered: list[GachaInventoryItem] = []
+    seen: set[str] = set()
+
+    for spec in cfg.tiers:
+        t_num = int(spec.get("tier", 1))
+        t_name = str(spec.get("name") or f"Bậc {t_num}")
+        ticket_id = str(spec.get("ticket_item_id") or f"ticket_tier_{t_num}").strip().lower()
+        if ticket_id not in seen:
+            seen.add(ticket_id)
+            cur = by_id.get(ticket_id)
+            ordered.append(
+                GachaInventoryItem(
+                    guild_id=guild_id,
+                    user_id=user_id,
+                    item_id=ticket_id,
+                    item_name=(
+                        cur.item_name
+                        if cur is not None
+                        else f"🎟️ Vé Quay Bậc {t_num} ({t_name})"
+                    ),
+                    item_type="ticket",
+                    source_tier=t_num,
+                    quantity=max(1, cur.quantity if cur is not None else 1),
+                )
+            )
+        for entry in spec.get("entries") or []:
+            kind = entry.get("kind")
+            if kind in (None, "coin_refund", "exp_snow"):
+                continue
+            item_id = str(entry.get("item_id") or entry.get("id") or "").strip().lower()
+            if not item_id or item_id in seen:
+                continue
+            seen.add(item_id)
+            cur = by_id.get(item_id)
+            item_name = str(
+                (cur.item_name if cur is not None else None)
+                or entry.get("item_name")
+                or entry.get("label")
+                or item_id
+            )
+            item_type = str(
+                (cur.item_type if cur is not None else None)
+                or entry.get("item_type")
+                or "buff"
+            )
+            reward_pool = list(
+                (cur.reward_pool if cur is not None and cur.reward_pool else None)
+                or entry.get("reward_pool")
+                or []
+            )
+            ordered.append(
+                GachaInventoryItem(
+                    guild_id=guild_id,
+                    user_id=user_id,
+                    item_id=item_id,
+                    item_name=item_name,
+                    item_type=item_type,  # type: ignore[arg-type]
+                    source_tier=t_num,
+                    quantity=max(1, cur.quantity if cur is not None else 1),
+                    reward_pool=reward_pool,
+                )
+            )
+
+    for it in existing:
+        if it.item_id not in seen:
+            seen.add(it.item_id)
+            ordered.append(it)
+    return ordered
+
+
 class Gacha(MoonCog):
     """Hệ thống Gacha 5 bậc đốt MoonCoin & Đổi thưởng Web an toàn."""
 
@@ -180,6 +257,7 @@ class Gacha(MoonCog):
         user_lock = get_gacha_user_lock(guild.id, user.id)
 
         async with user_lock:
+            is_owner = await is_owner_equivalent(self.bot, guild, user)
             wallet_pre = await self._assert_not_debt_locked(guild, user)
             cfg = await self.bot.db.get_gacha_config(guild.id)
             tier_spec = cfg.get_tier(t_num)
@@ -189,15 +267,24 @@ class Gacha(MoonCog):
             )
 
             inv_before = await self.bot.db.list_gacha_inventory(guild.id, user.id)
-            owned_tickets = next(
-                (it.quantity for it in inv_before if it.item_id == ticket_id),
-                0,
-            )
-            tickets_to_use = min(count, owned_tickets)
-            paid_pulls = count - tickets_to_use
-            total_cost = paid_pulls * price
+            if is_owner:
+                tickets_to_use = 0
+                paid_pulls = 0
+                total_cost = 0
+            else:
+                owned_tickets = next(
+                    (it.quantity for it in inv_before if it.item_id == ticket_id),
+                    0,
+                )
+                tickets_to_use = min(count, owned_tickets)
+                paid_pulls = count - tickets_to_use
+                total_cost = paid_pulls * price
 
-            if not wallet_pre.infinite_balance and wallet_pre.wallet < total_cost:
+            if (
+                not is_owner
+                and not wallet_pre.infinite_balance
+                and wallet_pre.wallet < total_cost
+            ):
                 raise Problem.from_key(
                     "gacha.err_insufficient_mc",
                     needed=f"{total_cost:,}",
@@ -211,7 +298,7 @@ class Gacha(MoonCog):
                 if consumed_ticket is None:
                     raise Problem.from_key("gacha.err_ticket_sync")
 
-            is_test_mode = bool(wallet_pre.infinite_balance)
+            is_test_mode = bool(wallet_pre.infinite_balance or is_owner)
             entries = list(tier_spec.get("entries") or [])
             outcomes: list[GachaPullOutcome] = []
             total_coin_refund = 0
@@ -352,13 +439,13 @@ class Gacha(MoonCog):
 
             async def _apply_economy_mutation(tx: Transaction) -> UserEconomy:
                 w = await tx.get(UserEconomy, guild.id, user.id)
-                if not w.infinite_balance and w.wallet < total_cost:
+                if not is_owner and not w.infinite_balance and w.wallet < total_cost:
                     raise Problem.from_key(
                         "gacha.err_insufficient_mc",
                         needed=f"{total_cost:,}",
                         balance=f"{w.wallet:,}",
                     )
-                if total_cost > 0 and not w.infinite_balance:
+                if total_cost > 0 and not is_owner and not w.infinite_balance:
                     w.wallet = w.balance = int(w.wallet) - total_cost
                     await tx.log_economy_ledger(
                         guild.id,
@@ -408,6 +495,10 @@ class Gacha(MoonCog):
             refreshed_inv = await self.bot.db.list_gacha_inventory(
                 guild.id, user.id
             )
+            if is_owner:
+                refreshed_inv = build_owner_infinite_gacha_inventory(
+                    refreshed_cfg, guild.id, user.id, refreshed_inv
+                )
             return outcomes, refreshed_cfg, updated_wallet, refreshed_inv
 
     async def consume_card_and_create_key(
@@ -419,20 +510,29 @@ class Gacha(MoonCog):
     ) -> GachaRedeemKey:
         user_lock = get_gacha_user_lock(guild.id, user.id)
         async with user_lock:
+            is_owner = await is_owner_equivalent(self.bot, guild, user)
             wallet = await self._assert_not_debt_locked(guild, user)
+            cfg = await self.bot.db.get_gacha_config(guild.id)
             inv = await self.bot.db.list_gacha_inventory(guild.id, user.id)
+            if is_owner:
+                inv = build_owner_infinite_gacha_inventory(
+                    cfg, guild.id, user.id, inv
+                )
             norm = str(item_id).strip().lower()
             matched = self._match_inventory_item(inv, norm)
             if matched is None or matched.item_type not in ("owo_card", "vnd_card"):
                 raise Problem.from_key("gacha.err_no_card")
 
-            consumed = await self.bot.db.consume_gacha_inventory_item(
-                guild.id, user.id, matched.item_id, count=1
-            )
-            if consumed is None:
-                raise Problem.from_key("gacha.err_no_card")
+            if is_owner:
+                consumed = matched
+            else:
+                consumed_db = await self.bot.db.consume_gacha_inventory_item(
+                    guild.id, user.id, matched.item_id, count=1
+                )
+                if consumed_db is None:
+                    raise Problem.from_key("gacha.err_no_card")
+                consumed = consumed_db
 
-            cfg = await self.bot.db.get_gacha_config(guild.id)
             tier_spec = cfg.get_tier(consumed.source_tier)
             tier_label = str(
                 tier_spec.get("name") or f"Bậc {consumed.source_tier}"
@@ -440,7 +540,7 @@ class Gacha(MoonCog):
             key_type: GachaKeyType = (
                 "vnd" if consumed.item_type == "vnd_card" else "owo"
             )
-            is_test = bool(wallet.infinite_balance)
+            is_test = bool(wallet.infinite_balance or is_owner)
             now_utc = datetime.now(UTC)
             expires_utc = now_utc + timedelta(days=7)
 
@@ -596,9 +696,14 @@ class Gacha(MoonCog):
         """Mở Sảnh Gacha 5 bậc đốt MoonCoin săn Thẻ OwO & Thẻ VND 10,000đ."""
         guild = guild_of(ctx)
         lang = await guild_lang(self.bot, guild.id)
+        is_owner = await is_owner_equivalent(self.bot, guild, ctx.author)
         wallet = await self._assert_not_debt_locked(guild, ctx.author)
         cfg = await self.bot.db.get_gacha_config(guild.id)
         inv = await self.bot.db.list_gacha_inventory(guild.id, ctx.author.id)
+        if is_owner:
+            inv = build_owner_infinite_gacha_inventory(
+                cfg, guild.id, ctx.author.id, inv
+            )
         view = GachaHubView(
             self,
             guild=guild,
@@ -607,6 +712,7 @@ class Gacha(MoonCog):
             wallet=wallet,
             inventory=inv,
             selected_tier=tier,
+            is_owner=is_owner,
             lang=lang,
         )
         await ComponentV2Factory.send_v2(ctx, view, action="Mở Sảnh Gacha")
@@ -616,7 +722,13 @@ class Gacha(MoonCog):
         """Xem túi thẻ Gacha, vé quay miễn phí, phiếu Role và tạo Key đổi thưởng Web."""
         guild = guild_of(ctx)
         lang = await guild_lang(self.bot, guild.id)
+        is_owner = await is_owner_equivalent(self.bot, guild, ctx.author)
         items = await self.bot.db.list_gacha_inventory(guild.id, ctx.author.id)
+        if is_owner:
+            cfg = await self.bot.db.get_gacha_config(guild.id)
+            items = build_owner_infinite_gacha_inventory(
+                cfg, guild.id, ctx.author.id, items
+            )
         wallet = await self.bot.db.get(UserEconomy, guild.id, ctx.author.id)
         view = GachaInventoryView(
             self,
@@ -624,6 +736,7 @@ class Gacha(MoonCog):
             user=ctx.author,
             items=items,
             wallet=wallet,
+            is_owner=is_owner,
             lang=lang,
         )
         await ComponentV2Factory.send_v2(ctx, view, action="Xem túi Gacha")
@@ -645,7 +758,13 @@ class Gacha(MoonCog):
             await cast(Any, econ_cog.use.callback)(econ_cog, ctx, cleaned)
             return
 
+        is_owner = await is_owner_equivalent(self.bot, guild, ctx.author)
         inv = await self.bot.db.list_gacha_inventory(guild.id, ctx.author.id)
+        if is_owner:
+            cfg = await self.bot.db.get_gacha_config(guild.id)
+            inv = build_owner_infinite_gacha_inventory(
+                cfg, guild.id, ctx.author.id, inv
+            )
         matched = self._match_inventory_item(inv, cleaned)
         if matched is None:
             raise Problem.from_key("gacha.err_item_not_found", item=item.strip()[:40])
@@ -662,11 +781,12 @@ class Gacha(MoonCog):
         if matched.item_id == "shard_tier_5":
             user_lock = get_gacha_user_lock(guild.id, ctx.author.id)
             async with user_lock:
-                consumed = await self.bot.db.consume_gacha_inventory_item(
-                    guild.id, ctx.author.id, "shard_tier_5", count=3
-                )
-                if consumed is None:
-                    raise Problem.from_key("gacha.err_need_3_shards")
+                if not is_owner:
+                    consumed = await self.bot.db.consume_gacha_inventory_item(
+                        guild.id, ctx.author.id, "shard_tier_5", count=3
+                    )
+                    if consumed is None:
+                        raise Problem.from_key("gacha.err_need_3_shards")
                 await self.bot.db.add_gacha_inventory_item(
                     GachaInventoryItem(
                         guild_id=guild.id,
@@ -696,11 +816,12 @@ class Gacha(MoonCog):
             return
 
         if matched.item_type == "ticket":
+            qty_label = "∞" if is_owner else str(matched.quantity)
             view = ComponentV2Factory.build_card(
                 title="🎫 Vé Quay Gacha Miễn Phí",
                 sections=[
                     (
-                        f"Bạn đang có **`{matched.quantity}× {matched.item_name}`**.\n"
+                        f"Bạn đang có **`{qty_label}× {matched.item_name}`**.\n"
                         f"💡 Hãy mở `/gacha tier:{matched.source_tier}` — hệ thống sẽ **tự động dùng vé miễn phí trước** khi trừ MoonCoin!"
                     )
                 ],
@@ -716,13 +837,14 @@ class Gacha(MoonCog):
         if matched.item_type == "buff":
             user_lock = get_gacha_user_lock(guild.id, ctx.author.id)
             async with user_lock:
-                consumed = await self.bot.db.consume_gacha_inventory_item(
-                    guild.id, ctx.author.id, matched.item_id, count=1
-                )
-                if consumed is None:
-                    raise Problem.from_key(
-                        "gacha.err_item_not_found", item=matched.item_id
+                if not is_owner:
+                    consumed = await self.bot.db.consume_gacha_inventory_item(
+                        guild.id, ctx.author.id, matched.item_id, count=1
                     )
+                    if consumed is None:
+                        raise Problem.from_key(
+                            "gacha.err_item_not_found", item=matched.item_id
+                        )
                 until_ts = time.time() + 3600.0
                 tet_data = await self.bot.db.get(
                     UserTetData, guild.id, ctx.author.id
@@ -750,13 +872,14 @@ class Gacha(MoonCog):
 
         user_lock = get_gacha_user_lock(guild.id, ctx.author.id)
         async with user_lock:
-            consumed = await self.bot.db.consume_gacha_inventory_item(
-                guild.id, ctx.author.id, matched.item_id, count=1
-            )
-            if consumed is None:
-                raise Problem.from_key(
-                    "gacha.err_item_not_found", item=matched.item_id
+            if not is_owner:
+                consumed = await self.bot.db.consume_gacha_inventory_item(
+                    guild.id, ctx.author.id, matched.item_id, count=1
                 )
+                if consumed is None:
+                    raise Problem.from_key(
+                        "gacha.err_item_not_found", item=matched.item_id
+                    )
         cfg = await self.bot.db.get_gacha_config(guild.id)
         if cfg.payout_log_channel_id:
             ch = guild.get_channel(cfg.payout_log_channel_id)
@@ -804,9 +927,17 @@ class Gacha(MoonCog):
     ) -> list[app_commands.Choice[str]]:
         if interaction.guild is None:
             return []
+        is_owner = await is_owner_equivalent(
+            self.bot, interaction.guild, interaction.user
+        )
         inv = await self.bot.db.list_gacha_inventory(
             interaction.guild.id, interaction.user.id
         )
+        if is_owner:
+            cfg = await self.bot.db.get_gacha_config(interaction.guild.id)
+            inv = build_owner_infinite_gacha_inventory(
+                cfg, interaction.guild.id, interaction.user.id, inv
+            )
         needle = current.strip().lower()
         choices: list[app_commands.Choice[str]] = []
         for it in inv:
@@ -815,7 +946,8 @@ class Gacha(MoonCog):
                 or needle in it.item_id
                 or needle in it.item_name.lower()
             ):
-                label = f"{it.item_name} (x{it.quantity}) [{it.item_id}]"
+                qty_str = "∞" if is_owner else str(it.quantity)
+                label = f"{it.item_name} (x{qty_str}) [{it.item_id}]"
                 choices.append(
                     app_commands.Choice(name=label[:100], value=it.item_id)
                 )

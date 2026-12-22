@@ -156,7 +156,9 @@ class FunSocial(MoonCog):
                 return
         level_data = await self.bot.db.get(UserLevelData, guild.id, target.id)
         zoo_data = await self.bot.db.get(UserZooData, guild.id, target.id)
-        is_inf_xp = bool(level_data.infinite_exp or wallet.infinite_exp)
+        is_owner = await is_owner_equivalent(self.bot, guild, target)
+        is_inf_bal = bool(wallet.infinite_balance or is_owner)
+        is_inf_xp = bool(level_data.infinite_exp or wallet.infinite_exp or is_owner)
         rows = await self.bot.db.ranked(UserLevelData, guild.id, None)
         rows.sort(
             key=lambda row: (
@@ -247,10 +249,8 @@ class FunSocial(MoonCog):
                 lang,
                 "profile.section_economy",
                 wallet=(
-                    format_mooncoin_balance(
-                        wallet.wallet, wallet.infinite_balance
-                    )
-                    if (wallet.infinite_balance or wallet.wallet < 0)
+                    format_mooncoin_balance(wallet.wallet, is_inf_bal)
+                    if (is_inf_bal or wallet.wallet < 0)
                     else f"{wallet.wallet:,} MC"
                 ),
                 bank=wallet.bank,
@@ -287,7 +287,7 @@ class FunSocial(MoonCog):
                 messages=level_data.total_messages,
                 voice_minutes=level_data.voice_minutes,
                 wallet=wallet.wallet,
-                infinite_balance=wallet.infinite_balance,
+                infinite_balance=is_inf_bal,
                 infinite_exp=is_inf_xp,
                 bank=wallet.bank,
                 econ_level=wallet.level,

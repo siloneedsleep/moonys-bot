@@ -32,7 +32,13 @@ from bot.services.accounts import card
 from bot.services.zoo import SPECIES, catch_animals, fight, fighters
 from bot.ui.economy_v2 import build_earn_v2_card, build_huntbot_v2_card
 from bot.ui.v2_factory import ComponentV2Factory
-from bot.utils.checks import MoonCog, guild_of, hybrid, restriction
+from bot.utils.checks import (
+    MoonCog,
+    guild_of,
+    hybrid,
+    is_owner_equivalent,
+    restriction,
+)
 from bot.utils.discord_io import Problem
 from bot.utils.i18n import guild_lang, t
 
@@ -125,8 +131,11 @@ class Animals(MoonCog):
         self, ctx: commands.Context, user: discord.Member | None = None
     ) -> None:
         """Xem thú theo độ hiếm, trạng thái khóa và giá trị bộ sưu tập."""
-        guild_id = guild_of(ctx).id
-        target_id = (user or ctx.author).id
+        guild = guild_of(ctx)
+        guild_id = guild.id
+        target_user = user or ctx.author
+        target_id = target_user.id
+        is_owner = await is_owner_equivalent(self.bot, guild, target_user)
         wallet = await self.bot.db.get(UserEconomy, guild_id, target_id)
         data = await self.bot.db.get(UserZooData, guild_id, target_id)
         sync_zoo_wallet(wallet, data)
@@ -141,7 +150,9 @@ class Animals(MoonCog):
             for k, s in SPECIES.items()
         ]
         summary = (
-            f"⭐ {data.zoo_points:,} · 💰 {value:,} MC · ✨ {wallet.essence:,} · "
+            f"⭐ {data.zoo_points:,} · 💰 {value:,} MC · ✨ ∞ · 📦 ∞ · 🧰 ∞ · 🧩 ∞"
+            if is_owner
+            else f"⭐ {data.zoo_points:,} · 💰 {value:,} MC · ✨ {wallet.essence:,} · "
             f"📦 {wallet.lootboxes:,} · 🧰 {wallet.weapon_crates:,} · 🧩 {wallet.weapon_shards:,}"
         )
         await card(ctx, "Zoo", "\n".join([summary, *lines]))
@@ -227,8 +238,10 @@ class Animals(MoonCog):
     async def open_boxes(
         self, ctx: commands.Context[Any], raw: str, crates: bool
     ) -> None:
-        guild_id = guild_of(ctx).id
+        guild = guild_of(ctx)
+        guild_id = guild.id
         uid = ctx.author.id
+        is_owner = await is_owner_equivalent(self.bot, guild, ctx.author)
         now = float(self.bot.ledger.clock())
         rng = self.bot.ledger.random
 
@@ -237,12 +250,13 @@ class Animals(MoonCog):
             zoo = await tx.get(UserZooData, guild_id, uid)
             sync_zoo_wallet(wallet, zoo)
             field = "weapon_crates" if crates else "lootboxes"
-            available = getattr(wallet, field)
+            available = 100 if is_owner else getattr(wallet, field)
             n = checked_amount(raw, available)
             if n > 100:
                 raise Problem.from_key("owo.batch")
-            setattr(wallet, field, available - n)
-            setattr(zoo, field, available - n)
+            if not is_owner:
+                setattr(wallet, field, available - n)
+                setattr(zoo, field, available - n)
             if crates:
                 minted: list[str] = []
                 for _ in range(n):
@@ -282,7 +296,9 @@ class Animals(MoonCog):
     @hybrid("ECONOMY", aliases=["wp"], with_app_command=False)
     async def weapon(self, ctx: commands.Context) -> None:
         """Xem mã vũ khí, sức mạnh và mảnh Weapon Shards."""
-        guild_id = guild_of(ctx).id
+        guild = guild_of(ctx)
+        guild_id = guild.id
+        is_owner = await is_owner_equivalent(self.bot, guild, ctx.author)
         wallet = await self.bot.db.get(UserEconomy, guild_id, ctx.author.id)
         zoo = await self.bot.db.get(UserZooData, guild_id, ctx.author.id)
         sync_zoo_wallet(wallet, zoo)
@@ -291,7 +307,11 @@ class Animals(MoonCog):
             f"{'🛡️ ' if wid in equipped_ids else ''}⚔️ #{wid} · +{atk} ATK"
             for wid, atk in zoo.weapons.items()
         ]
-        header = f"🧩 Weapon Shards: **{wallet.weapon_shards:,}**"
+        header = (
+            "🧩 Weapon Shards: **∞**"
+            if is_owner
+            else f"🧩 Weapon Shards: **{wallet.weapon_shards:,}**"
+        )
         await card(ctx, "Zoo", "\n".join([header, *(rows or ["∅"])]))
 
     @hybrid("ECONOMY", with_app_command=False)
@@ -484,11 +504,17 @@ class Animals(MoonCog):
         if first in {"upgrade", "up"}:
             if not trait.strip():
                 raise Problem.from_key("owo.huntbot_trait")
+            is_owner = await is_owner_equivalent(self.bot, guild, ctx.author)
             norm_trait, before_lv, after_lv, spent = await self.bot.db.mutate(
                 guild.id,
                 (uid,),
                 lambda tx: upgrade_huntbot_trait(
-                    tx, guild.id, uid, trait, max(1, int(levels))
+                    tx,
+                    guild.id,
+                    uid,
+                    trait,
+                    max(1, int(levels)),
+                    infinite_resources=is_owner,
                 ),
             )
             user = await self.bot.db.get(UserEconomy, guild.id, uid)

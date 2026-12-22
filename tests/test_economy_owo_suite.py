@@ -73,30 +73,26 @@ class RulesTests(unittest.TestCase):
 
     def test_sender_receiver_caps_reset_and_exemption(self):
         now = 16 * 3600 + 3599
-        a = UserEconomy(1, 1, balance=200000, level=3)
+        a = UserEconomy(1, 1, balance=10_000_000, level=3)
         b = UserEconomy(1, 2, level=1)
-        transfer(a, b, "50k", False, now)
-        with self.assertRaises(Problem):
-            transfer(a, b, "1", False, now)
-        b.level = 3
-        transfer(a, b, "25k", False, now)
+        transfer(a, b, "4m", False, now)
         with self.assertRaises(Problem):
             transfer(a, b, "1", False, now)
         transfer(a, b, "10k", True, now)
         self.assertEqual(
-            (a.daily_given_amount, b.daily_received_amount), (75000, 75000)
+            (a.daily_given_amount, b.daily_received_amount), (4_000_000, 4_000_000)
         )
         self.assertNotEqual(period(now)[0], period(now + 1)[0])
         transfer(a, b, "1", False, now + 1)
         self.assertEqual((a.daily_given_amount, b.daily_received_amount), (1, 1))
 
     def test_only_exempt_side_skips_its_quota(self):
-        sender = UserEconomy(1, 1, balance=100_000)
+        sender = UserEconomy(1, 1, balance=5_000_000)
         receiver = UserEconomy(1, 2)
         with self.assertRaises(Problem):
-            transfer(sender, receiver, "60k", True, 100, False)
-        transfer(sender, receiver, "20k", True, 100, False)
-        self.assertEqual((sender.daily_given_amount, receiver.daily_received_amount), (0, 20_000))
+            transfer(sender, receiver, "4.5m", True, 100, False)
+        transfer(sender, receiver, "2m", True, 100, False)
+        self.assertEqual((sender.daily_given_amount, receiver.daily_received_amount), (0, 2_000_000))
 
     def test_quest_credit_once_per_date(self):
         from bot.economy.engine import QUEST_POOL
@@ -305,7 +301,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
                 if action == "insufficient":
                     await self.bot.db.save(UserEconomy(99, 101, balance=50))
                 elif action == "quota":
-                    receiver = UserEconomy(99, 102, balance=0, daily_received_amount=50000)
+                    receiver = UserEconomy(99, 102, balance=0, daily_received_amount=4_000_000)
                     from bot.services.progression import period
                     receiver.daily_limit_date = period(self.now)[0]
                     await self.bot.db.save(receiver)

@@ -61,8 +61,9 @@ class EconomyConstants:
     DAILY_STREAK_STEP: int = 100
     DAILY_STREAK_CAP: int = 30
     MARRIAGE_DAILY_BONUS: int = 500
+    GIVE_DAILY_LIMIT: int = 4_000_000
     GIVE_LIMIT_PER_LEVEL: int = 25_000
-    GIVE_MIN_DAILY_LIMIT: int = 50_000
+    GIVE_MIN_DAILY_LIMIT: int = 4_000_000
     MIN_ARCADE_ENTRY: int = 50
     MAX_ARCADE_ENTRY: int = 100_000
     RPS_MAX_ENTRY: int = 1_000_000_000
@@ -109,9 +110,9 @@ def level_up_reward(new_level: int) -> tuple[int, int, int]:
     return ECON.LEVEL_REWARD_PER_LEVEL * lv, lv, lv
 
 
-def daily_give_limit(level: int) -> int:
-    lv = max(1, int(level))
-    return max(ECON.GIVE_MIN_DAILY_LIMIT, lv * ECON.GIVE_LIMIT_PER_LEVEL)
+def daily_give_limit(level: int = 1) -> int:
+    del level
+    return ECON.GIVE_DAILY_LIMIT
 
 
 def huntbot_upgrade_cost(trait: str, current_level: int) -> int:

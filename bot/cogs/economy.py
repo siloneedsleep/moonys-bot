@@ -338,6 +338,7 @@ class Economy(MoonCog):
         guild = guild_of(ctx)
         lang = await guild_lang(self.bot, guild.id)
         user = member or ctx.author
+        is_owner = await is_owner_equivalent(self.bot, guild, user)
         wallet = await self.bot.db.get(UserEconomy, guild.id, user.id)
         couple = (
             await self.bot.db.find(CoupleData, guild.id, wallet.couple)
@@ -351,6 +352,7 @@ class Economy(MoonCog):
             ctx.author.id,
             wallet,
             couple,
+            is_owner=is_owner,
             lang=lang,
         )
         await ComponentV2Factory.send_v2(ctx, view, action="Gửi thẻ ví MoonCoin")
@@ -544,13 +546,14 @@ class Economy(MoonCog):
         """Xem danh sách vật phẩm trong cửa hàng MoonCoin."""
         guild = guild_of(ctx)
         lang = await guild_lang(self.bot, guild.id)
+        is_owner = await is_owner_equivalent(self.bot, guild, ctx.author)
         wallet = await self.bot.db.get(UserEconomy, guild.id, ctx.author.id)
         view = ShopV2View(
             self.bot,
             guild,
             ctx.author,
             wallet.wallet,
-            infinite=wallet.infinite_balance,
+            infinite=bool(wallet.infinite_balance or is_owner),
             lang=lang,
         )
         await ComponentV2Factory.send_v2(ctx, view, action="Gửi cửa hàng MoonCoin")
@@ -593,12 +596,17 @@ class Economy(MoonCog):
             raise Problem.from_key("economy.err.hex_color")
         guild = guild_of(ctx)
         lang = await guild_lang(self.bot, guild.id)
+        is_owner = await is_owner_equivalent(self.bot, guild, ctx.author)
         if norm_item != "color":
-            body = await self.bot.ledger.buy(guild.id, ctx.author.id, norm_item)
+            body = await self.bot.ledger.buy(
+                guild.id, ctx.author.id, norm_item, free_owner=is_owner
+            )
         else:
             await acknowledge(ctx)
             async with self.bot.locks.for_key(("color", guild.id, ctx.author.id)):
-                body = await self.bot.ledger.buy(guild.id, ctx.author.id, norm_item)
+                body = await self.bot.ledger.buy(
+                    guild.id, ctx.author.id, norm_item, free_owner=is_owner
+                )
                 await self.personal_color(
                     member_of(ctx), discord.Color(int(color.lstrip("#"), 16))
                 )
@@ -643,26 +651,44 @@ class Economy(MoonCog):
         """Xem vật phẩm, hộp và mảnh vũ khí trong túi đồ."""
         guild = guild_of(ctx)
         lang = await guild_lang(self.bot, guild.id)
+        is_owner = await is_owner_equivalent(self.bot, guild, ctx.author)
         wallet = await self.bot.db.get(UserEconomy, guild.id, ctx.author.id)
-        lines = [
-            f"{t(lang, 'economy.item_name.' + name)} (`{name}`) × {amount:,}"
-            for name, amount in sorted(wallet.inventory.items())
-            if amount > 0
-        ]
-        if wallet.lootboxes > 0:
-            lines.append(
-                f"{t(lang, 'economy.item_name.lootbox')} (`lootbox`) × {wallet.lootboxes:,}"
+        if is_owner:
+            from bot.services.ledger import CATALOG
+
+            lines = [
+                f"{t(lang, 'economy.item_name.' + name)} (`{name}`) × ∞"
+                for name in CATALOG
+                if name not in {"lootbox", "weapon_crate"}
+            ]
+            lines.extend(
+                [
+                    f"{t(lang, 'economy.item_name.lootbox')} (`lootbox`) × ∞",
+                    f"{t(lang, 'economy.item_name.weapon_crate')} (`weapon_crate`) × ∞",
+                    f"{t(lang, 'economy.item_name.weapon_shards')} (`weapon_shards`) × ∞",
+                    "✨ Essence (`essence`) × ∞",
+                ]
             )
-        if wallet.weapon_crates > 0:
-            lines.append(
-                f"{t(lang, 'economy.item_name.weapon_crate')} (`weapon_crate`) × {wallet.weapon_crates:,}"
-            )
-        if wallet.weapon_shards > 0:
-            lines.append(
-                f"{t(lang, 'economy.item_name.weapon_shards')} (`weapon_shards`) × {wallet.weapon_shards:,}"
-            )
-        if wallet.essence > 0:
-            lines.append(f"✨ Essence (`essence`) × {wallet.essence:,}")
+        else:
+            lines = [
+                f"{t(lang, 'economy.item_name.' + name)} (`{name}`) × {amount:,}"
+                for name, amount in sorted(wallet.inventory.items())
+                if amount > 0
+            ]
+            if wallet.lootboxes > 0:
+                lines.append(
+                    f"{t(lang, 'economy.item_name.lootbox')} (`lootbox`) × {wallet.lootboxes:,}"
+                )
+            if wallet.weapon_crates > 0:
+                lines.append(
+                    f"{t(lang, 'economy.item_name.weapon_crate')} (`weapon_crate`) × {wallet.weapon_crates:,}"
+                )
+            if wallet.weapon_shards > 0:
+                lines.append(
+                    f"{t(lang, 'economy.item_name.weapon_shards')} (`weapon_shards`) × {wallet.weapon_shards:,}"
+                )
+            if wallet.essence > 0:
+                lines.append(f"✨ Essence (`essence`) × {wallet.essence:,}")
         await card(
             ctx,
             "economy.bal.inventory_header",
@@ -684,12 +710,14 @@ class Economy(MoonCog):
 
         guild = guild_of(ctx)
         lang = await guild_lang(self.bot, guild.id)
+        is_owner = await is_owner_equivalent(self.bot, guild, ctx.author)
         now = self.bot.ledger.clock()
 
         if norm == "xp_booster":
             async def use_booster(tx: Transaction) -> None:
                 wallet = await tx.get(UserEconomy, guild.id, ctx.author.id)
-                consume(wallet, "xp_booster")
+                if not is_owner:
+                    consume(wallet, "xp_booster")
                 await apply_xp_gain(
                     tx,
                     wallet,
@@ -710,7 +738,8 @@ class Economy(MoonCog):
 
         async def open_box(tx: Transaction) -> tuple[int, int, str, int]:
             wallet = await tx.get(UserEconomy, guild.id, ctx.author.id)
-            consume(wallet, "mystery_box")
+            if not is_owner:
+                consume(wallet, "mystery_box")
             jackpot = rng.randrange(100) < 20
             coins = rng.randint(900, 1500) if jackpot else rng.randint(250, 750)
             xp_gain = 60 if jackpot else 35
@@ -1181,10 +1210,13 @@ class Economy(MoonCog):
                 action="Chặn chuyển tiền cho người đang nợ",
             )
             return
-        owner_unlimited = await is_give_unlimited_owner(
+        sender_is_owner = await is_give_unlimited_owner(
             self.bot, guild, ctx.author.id
-        ) or await is_give_unlimited_owner(self.bot, guild, member.id)
-        if wallet.infinite_balance:
+        )
+        owner_unlimited = sender_is_owner or await is_give_unlimited_owner(
+            self.bot, guild, member.id
+        )
+        if wallet.infinite_balance or sender_is_owner:
             if str(amount).strip().lower() in {"all", "max", "half"}:
                 raise Problem.from_key("economy.err.give_inf_specify_amount")
             cap = None if owner_unlimited else 1_000_000_000

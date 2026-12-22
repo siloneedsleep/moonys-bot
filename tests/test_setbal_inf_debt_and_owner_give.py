@@ -715,8 +715,11 @@ class SetbalInfDebtAndOwnerGiveTests(unittest.IsolatedAsyncioTestCase):
             2_000_000,
         )
 
-        # 5. Regular member Alice -> Regular member Bob: 60,000 MC is STILL blocked by daily 50,000 limit!
-        res_regular = await _confirm_give(self.alice, self.bob, "60k")
+        # 5. Regular member Alice -> Regular member Bob: 4,100,000 MC is STILL blocked by fixed 4,000,000 daily limit!
+        await self.bot.db.save(
+            UserEconomy(self.guild.id, self.alice.id, wallet=5_000_000, balance=5_000_000)
+        )
+        res_regular = await _confirm_give(self.alice, self.bob, "4.1m")
         self.assertIn("Không thể chuyển", res_regular)
 
         # 6. Locale parity check

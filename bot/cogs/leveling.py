@@ -263,12 +263,17 @@ class Leveling(MoonCog):
             return
         user = await self.bot.db.get(UserLevelData, guild.id, member.id)
         rows = await self.bot.db.ranked(UserLevelData, guild.id, None)
+        for row in rows:
+            uid = int(row.get("id", 0) or 0)
+            if uid > 0 and await is_owner_equivalent(self.bot, guild, uid):
+                row["infinite_exp"] = True
         rows.sort(
             key=lambda row: (bool(row.get("infinite_exp")), row.get("xp", 0)),
             reverse=True,
         )
         rank = next((i for i, row in enumerate(rows, 1) if row.get("id") == member.id), len(rows) + 1)
-        is_inf_exp = bool(user.infinite_exp)
+        is_owner = await is_owner_equivalent(self.bot, guild, member)
+        is_inf_exp = bool(user.infinite_exp or is_owner)
         user.level, current, needed = calculate_level_progress(user.xp)
         lang = await guild_lang(self.bot, guild.id)
         get_tet = getattr(self.bot.db, "get_tet_config", None)
@@ -344,6 +349,10 @@ class Leveling(MoonCog):
         """Xem bảng xếp hạng cấp độ của server."""
         guild = guild_of(ctx)
         rows = await self.bot.db.ranked(UserLevelData, guild.id, None)
+        for row in rows:
+            uid = int(row.get("id", 0) or 0)
+            if uid > 0 and await is_owner_equivalent(self.bot, guild, uid):
+                row["infinite_exp"] = True
         rows.sort(
             key=lambda row: (bool(row.get("infinite_exp")), row.get("xp", 0)),
             reverse=True,
