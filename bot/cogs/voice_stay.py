@@ -164,10 +164,10 @@ class VoiceStay(MoonCog):
                 return False
             channel = guild.get_channel(target_id)
             if not isinstance(channel, (discord.VoiceChannel, discord.StageChannel)):
-                log.warning(
-                    "Không tìm thấy phòng thoại 24/7 (%s) tại server %s.",
-                    target_id,
+                await self.bot.db.configure(
                     guild.id,
+                    voice_stay_enabled=False,
+                    voice_stay_channel_id=None,
                 )
                 return False
             me = guild.me
