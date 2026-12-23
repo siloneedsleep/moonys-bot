@@ -6,7 +6,7 @@ import json
 import logging
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack
 from copy import deepcopy
 from dataclasses import asdict
@@ -25,6 +25,7 @@ from bot.config import DEFAULT_LEVEL_UP_CHANNEL_ID, Settings
 
 log = logging.getLogger(__name__)
 from bot.database.models import (
+    _AUTOQUEST_ACCESS_FIELDS,
     _BUG_REPORT_FIELDS,
     _COUPLE_FIELDS,
     _GUILD_CONFIG_FIELDS,
@@ -55,6 +56,7 @@ from bot.database.models import (
     DEFAULT_VOICE_STAY_CHANNEL_ID,
     DEFAULT_VOICE_STAY_GUILD_ID,
     TET_EVENT_KEYS,
+    AutoQuestAccess,
     AutoResponderRule,
     AutoResponderStore,
     BirthdayConfig,
@@ -117,6 +119,7 @@ from bot.database.models import (
     WinterConfig,
     default_gacha_tiers,
     default_tet_2027_schedules,
+    format_autoquest_iso_utc,
     normalize_redeem_code,
     redeem_code_key,
 )
@@ -2257,6 +2260,46 @@ class Repository(ABC):
     ) -> tuple[GachaPayoutClaim | None, bool]:
         raise NotImplementedError
 
+    @staticmethod
+    def _coerce_autoquest_access(
+        guild_id: int,
+        user_id: int,
+        record: AutoQuestAccess | Mapping[str, Any],
+    ) -> AutoQuestAccess:
+        gid = int(guild_id)
+        uid = int(user_id)
+        if isinstance(record, AutoQuestAccess):
+            item = deepcopy(record)
+            item.guild_id = gid
+            item.user_id = uid
+            item.__post_init__()
+            return item
+        cleaned = {k: v for k, v in record.items() if k in _AUTOQUEST_ACCESS_FIELDS}
+        cleaned["guild_id"] = gid
+        cleaned["user_id"] = uid
+        return AutoQuestAccess(**cleaned)
+
+    @abstractmethod
+    async def get_autoquest_access(
+        self, guild_id: int, user_id: int
+    ) -> AutoQuestAccess | None:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def upsert_autoquest_access(
+        self,
+        guild_id: int,
+        user_id: int,
+        record: AutoQuestAccess | Mapping[str, Any],
+    ) -> AutoQuestAccess:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def revoke_autoquest_access(
+        self, guild_id: int, user_id: int
+    ) -> AutoQuestAccess:
+        raise NotImplementedError
+
 
 class SQLiteTransaction(Transaction):
     def __init__(self, connection: aiosqlite.Connection) -> None:
@@ -2902,6 +2945,21 @@ class SQLiteRepository(Repository):
             "paid_by INTEGER, "
             "paid_at REAL, "
             "created_at REAL NOT NULL);"
+            "CREATE TABLE IF NOT EXISTS moonys_autoquest_access ("
+            "guild_id INTEGER NOT NULL, "
+            "user_id INTEGER NOT NULL, "
+            "status TEXT NOT NULL DEFAULT 'active', "
+            "license_key_hash TEXT NOT NULL DEFAULT '', "
+            "license_key_prefix TEXT NOT NULL DEFAULT '', "
+            "expires_at TEXT, "
+            "device_id TEXT, "
+            "source TEXT NOT NULL DEFAULT 'purchase', "
+            "granted_by INTEGER, "
+            "total_months_bought INTEGER NOT NULL DEFAULT 0, "
+            "device_reset_at TEXT, "
+            "key_rotated_at TEXT, "
+            "updated_at TEXT NOT NULL, "
+            "PRIMARY KEY(guild_id, user_id));"
         )
         self._gacha_tables_ready = True
 
@@ -3309,6 +3367,137 @@ class SQLiteRepository(Repository):
             ) as cur:
                 row = await cur.fetchone()
         return (self._row_to_gacha_claim(row) if row is not None else None, newly_paid)
+
+    async def _ensure_autoquest_table_locked(self) -> None:
+        if getattr(self, "_autoquest_table_ready", False):
+            return
+        conn = self.tx.connection
+        await conn.execute(
+            "CREATE TABLE IF NOT EXISTS moonys_autoquest_access ("
+            "guild_id INTEGER NOT NULL, "
+            "user_id INTEGER NOT NULL, "
+            "status TEXT NOT NULL DEFAULT 'active', "
+            "license_key_hash TEXT NOT NULL DEFAULT '', "
+            "license_key_prefix TEXT NOT NULL DEFAULT '', "
+            "expires_at TEXT, "
+            "device_id TEXT, "
+            "source TEXT NOT NULL DEFAULT 'purchase', "
+            "granted_by INTEGER, "
+            "total_months_bought INTEGER NOT NULL DEFAULT 0, "
+            "device_reset_at TEXT, "
+            "key_rotated_at TEXT, "
+            "updated_at TEXT NOT NULL, "
+            "PRIMARY KEY(guild_id, user_id))"
+        )
+        self._autoquest_table_ready = True
+
+    @staticmethod
+    def _row_to_autoquest_access(row: Sequence[Any]) -> AutoQuestAccess:
+        return AutoQuestAccess(
+            guild_id=int(row[0]),
+            user_id=int(row[1]),
+            status=row[2],
+            license_key_hash=str(row[3] or ""),
+            license_key_prefix=str(row[4] or ""),
+            expires_at=row[5],
+            device_id=row[6],
+            source=row[7],
+            granted_by=int(row[8]) if row[8] is not None else None,
+            total_months_bought=int(row[9] or 0),
+            device_reset_at=row[10],
+            key_rotated_at=row[11],
+            updated_at=row[12] or format_autoquest_iso_utc(),
+        )
+
+    async def get_autoquest_access(
+        self, guild_id: int, user_id: int
+    ) -> AutoQuestAccess | None:
+        gid = int(guild_id)
+        uid = int(user_id)
+        async with self.lock:
+            await self._ensure_autoquest_table_locked()
+            conn = self.tx.connection
+            async with conn.execute(
+                "SELECT guild_id, user_id, status, license_key_hash, "
+                "license_key_prefix, expires_at, device_id, source, granted_by, "
+                "total_months_bought, device_reset_at, key_rotated_at, updated_at "
+                "FROM moonys_autoquest_access WHERE guild_id=? AND user_id=?",
+                (gid, uid),
+            ) as cur:
+                row = await cur.fetchone()
+        return self._row_to_autoquest_access(row) if row is not None else None
+
+    async def upsert_autoquest_access(
+        self,
+        guild_id: int,
+        user_id: int,
+        record: AutoQuestAccess | Mapping[str, Any],
+    ) -> AutoQuestAccess:
+        item = self._coerce_autoquest_access(guild_id, user_id, record)
+        async with self.lock:
+            await self._ensure_autoquest_table_locked()
+            conn = self.tx.connection
+            await conn.execute(
+                "INSERT INTO moonys_autoquest_access "
+                "(guild_id, user_id, status, license_key_hash, license_key_prefix, "
+                "expires_at, device_id, source, granted_by, total_months_bought, "
+                "device_reset_at, key_rotated_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(guild_id, user_id) DO UPDATE SET "
+                "status=excluded.status, "
+                "license_key_hash=excluded.license_key_hash, "
+                "license_key_prefix=excluded.license_key_prefix, "
+                "expires_at=excluded.expires_at, "
+                "device_id=excluded.device_id, "
+                "source=excluded.source, "
+                "granted_by=excluded.granted_by, "
+                "total_months_bought=excluded.total_months_bought, "
+                "device_reset_at=excluded.device_reset_at, "
+                "key_rotated_at=excluded.key_rotated_at, "
+                "updated_at=excluded.updated_at",
+                (
+                    item.guild_id,
+                    item.user_id,
+                    item.status,
+                    item.license_key_hash,
+                    item.license_key_prefix,
+                    item.expires_at,
+                    item.device_id,
+                    item.source,
+                    item.granted_by,
+                    item.total_months_bought,
+                    item.device_reset_at,
+                    item.key_rotated_at,
+                    item.updated_at,
+                ),
+            )
+            await conn.commit()
+        return deepcopy(item)
+
+    async def revoke_autoquest_access(
+        self, guild_id: int, user_id: int
+    ) -> AutoQuestAccess:
+        existing = await self.get_autoquest_access(guild_id, user_id)
+        revoked = AutoQuestAccess(
+            guild_id=int(guild_id),
+            user_id=int(user_id),
+            status="revoked",
+            license_key_hash="",
+            license_key_prefix="",
+            expires_at=existing.expires_at if existing is not None else None,
+            device_id=None,
+            source=existing.source if existing is not None else "owner_grant",
+            granted_by=existing.granted_by if existing is not None else None,
+            total_months_bought=(
+                existing.total_months_bought if existing is not None else 0
+            ),
+            device_reset_at=(
+                existing.device_reset_at if existing is not None else None
+            ),
+            key_rotated_at=existing.key_rotated_at if existing is not None else None,
+            updated_at=format_autoquest_iso_utc(),
+        )
+        return await self.upsert_autoquest_access(guild_id, user_id, revoked)
 
 
 class MongoTransaction(Transaction):
@@ -4180,6 +4369,78 @@ class MongoRepository(Repository):
             False,
         )
 
+    @staticmethod
+    def _doc_to_autoquest_access(doc: Document) -> AutoQuestAccess:
+        filtered = {k: v for k, v in doc.items() if k in _AUTOQUEST_ACCESS_FIELDS}
+        filtered["guild_id"] = int(doc["guild_id"])
+        filtered["user_id"] = int(doc["user_id"])
+        return AutoQuestAccess(**filtered)
+
+    async def get_autoquest_access(
+        self, guild_id: int, user_id: int
+    ) -> AutoQuestAccess | None:
+        gid = int(guild_id)
+        uid = int(user_id)
+        doc = await self.database["moonys_autoquest_access"].find_one(
+            {
+                "guild_id": {"$in": [gid, str(gid)]},
+                "user_id": {"$in": [uid, str(uid)]},
+            }
+        )
+        return self._doc_to_autoquest_access(doc) if doc is not None else None
+
+    async def upsert_autoquest_access(
+        self,
+        guild_id: int,
+        user_id: int,
+        record: AutoQuestAccess | Mapping[str, Any],
+    ) -> AutoQuestAccess:
+        item = self._coerce_autoquest_access(guild_id, user_id, record)
+        gid = item.guild_id
+        uid = item.user_id
+        col = self.database["moonys_autoquest_access"]
+        await col.delete_many(
+            {
+                "guild_id": {"$in": [gid, str(gid)]},
+                "user_id": {"$in": [uid, str(uid)]},
+                "$or": [
+                    {"guild_id": {"$type": "string"}},
+                    {"user_id": {"$type": "string"}},
+                ],
+            }
+        )
+        await col.update_one(
+            {"guild_id": gid, "user_id": uid},
+            {"$set": item.to_dict()},
+            upsert=True,
+        )
+        return deepcopy(item)
+
+    async def revoke_autoquest_access(
+        self, guild_id: int, user_id: int
+    ) -> AutoQuestAccess:
+        existing = await self.get_autoquest_access(guild_id, user_id)
+        revoked = AutoQuestAccess(
+            guild_id=int(guild_id),
+            user_id=int(user_id),
+            status="revoked",
+            license_key_hash="",
+            license_key_prefix="",
+            expires_at=existing.expires_at if existing is not None else None,
+            device_id=None,
+            source=existing.source if existing is not None else "owner_grant",
+            granted_by=existing.granted_by if existing is not None else None,
+            total_months_bought=(
+                existing.total_months_bought if existing is not None else 0
+            ),
+            device_reset_at=(
+                existing.device_reset_at if existing is not None else None
+            ),
+            key_rotated_at=existing.key_rotated_at if existing is not None else None,
+            updated_at=format_autoquest_iso_utc(),
+        )
+        return await self.upsert_autoquest_access(guild_id, user_id, revoked)
+
 
 def _mongo_client_kwargs(uri: str) -> dict[str, Any]:
     kwargs: dict[str, Any] = {"serverSelectionTimeoutMS": 15000}
@@ -4254,6 +4515,9 @@ async def open_repository(settings: Settings) -> Repository:
             claims_col = repo.database["gacha_payout_claims"]
             await claims_col.create_index([("claim_id", 1)], unique=True)
             await claims_col.create_index([("notified_discord", 1), ("created_at", 1)])
+            await repo.database["moonys_autoquest_access"].create_index(
+                [("guild_id", 1), ("user_id", 1)], unique=True
+            )
             return repo
         except BaseException:
             client.close()
@@ -4361,6 +4625,21 @@ async def open_repository(settings: Settings) -> Repository:
             "paid_by INTEGER, "
             "paid_at REAL, "
             "created_at REAL NOT NULL);"
+            "CREATE TABLE IF NOT EXISTS moonys_autoquest_access ("
+            "guild_id INTEGER NOT NULL, "
+            "user_id INTEGER NOT NULL, "
+            "status TEXT NOT NULL DEFAULT 'active', "
+            "license_key_hash TEXT NOT NULL DEFAULT '', "
+            "license_key_prefix TEXT NOT NULL DEFAULT '', "
+            "expires_at TEXT, "
+            "device_id TEXT, "
+            "source TEXT NOT NULL DEFAULT 'purchase', "
+            "granted_by INTEGER, "
+            "total_months_bought INTEGER NOT NULL DEFAULT 0, "
+            "device_reset_at TEXT, "
+            "key_rotated_at TEXT, "
+            "updated_at TEXT NOT NULL, "
+            "PRIMARY KEY(guild_id, user_id));"
         )
         async with connection.execute("PRAGMA table_info(user_economy)") as cursor:
             existing_cols = {str(row[1]).lower() for row in await cursor.fetchall()}

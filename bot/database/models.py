@@ -3229,3 +3229,131 @@ class GachaPayoutClaim:
             _ensure_utc_datetime(self.paid_at) if self.paid_at is not None else None
         )
         self.created_at = _ensure_utc_datetime(self.created_at)
+
+
+AUTOQUEST_PRICE_PER_MONTH: int = 10_000_000
+AUTOQUEST_DAYS_PER_MONTH: int = 30
+AUTOQUEST_SELF_SERVICE_COOLDOWN_SECONDS: int = 12 * 3600
+AUTOQUEST_KEY_ALPHABET: str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+AUTOQUEST_KEY_RE = re.compile(r"^MNQ-[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$")
+AutoQuestStatus = Literal["active", "revoked"]
+AutoQuestSource = Literal["purchase", "owner_grant"]
+
+
+def normalize_autoquest_key(raw: str) -> str:
+    return str(raw or "").strip().upper()
+
+
+def hash_autoquest_key(raw_key: str) -> str:
+    normalized = normalize_autoquest_key(raw_key)
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def extract_autoquest_key_prefix(raw_key: str) -> str:
+    normalized = normalize_autoquest_key(raw_key)
+    parts = [part for part in normalized.split("-") if part]
+    if len(parts) >= 2:
+        return f"{parts[0]}-{parts[1]}"
+    return normalized
+
+
+def generate_autoquest_license_key() -> tuple[str, str, str]:
+    seg1 = "".join(secrets.choice(AUTOQUEST_KEY_ALPHABET) for _ in range(4))
+    seg2 = "".join(secrets.choice(AUTOQUEST_KEY_ALPHABET) for _ in range(4))
+    seg3 = "".join(secrets.choice(AUTOQUEST_KEY_ALPHABET) for _ in range(4))
+    key = f"MNQ-{seg1}-{seg2}-{seg3}"
+    return key, hash_autoquest_key(key), f"MNQ-{seg1}"
+
+
+def format_autoquest_iso_utc(dt: datetime | None = None) -> str:
+    target = (dt or datetime.now(UTC)).astimezone(UTC)
+    return target.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def parse_autoquest_iso_utc(raw: Any) -> datetime | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, datetime):
+        return raw.astimezone(UTC) if raw.tzinfo else raw.replace(tzinfo=UTC)
+    if isinstance(raw, (int, float)):
+        return datetime.fromtimestamp(float(raw), tz=UTC)
+    text = str(raw).strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return parsed.astimezone(UTC) if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+@dataclass(slots=True)
+class AutoQuestAccess:
+    guild_id: int
+    user_id: int
+    status: AutoQuestStatus = "active"
+    license_key_hash: str = ""
+    license_key_prefix: str = ""
+    expires_at: str | None = None
+    device_id: str | None = None
+    source: AutoQuestSource = "purchase"
+    granted_by: int | None = None
+    total_months_bought: int = 0
+    device_reset_at: str | None = None
+    key_rotated_at: str | None = None
+    updated_at: str = field(default_factory=format_autoquest_iso_utc)
+
+    def __post_init__(self) -> None:
+        self.guild_id = int(self.guild_id)
+        self.user_id = int(self.user_id)
+        raw_status = str(self.status or "active").strip().lower()
+        self.status = "revoked" if raw_status == "revoked" else "active"
+        self.license_key_hash = str(self.license_key_hash or "").strip().lower()
+        self.license_key_prefix = str(self.license_key_prefix or "").strip().upper()
+        for ts_field in ("expires_at", "device_reset_at", "key_rotated_at"):
+            parsed_ts = parse_autoquest_iso_utc(getattr(self, ts_field))
+            setattr(
+                self,
+                ts_field,
+                format_autoquest_iso_utc(parsed_ts) if parsed_ts is not None else None,
+            )
+        raw_device = str(self.device_id).strip() if self.device_id is not None else ""
+        self.device_id = raw_device or None
+        raw_source = str(self.source or "purchase").strip().lower()
+        self.source = "owner_grant" if raw_source == "owner_grant" else "purchase"
+        if self.granted_by is not None and not isinstance(self.granted_by, bool):
+            try:
+                parsed_gb = int(str(self.granted_by).strip())
+                self.granted_by = parsed_gb if parsed_gb > 0 else None
+            except ValueError:
+                self.granted_by = None
+        else:
+            self.granted_by = None
+        try:
+            self.total_months_bought = max(0, int(self.total_months_bought or 0))
+        except (TypeError, ValueError):
+            self.total_months_bought = 0
+        parsed_updated = parse_autoquest_iso_utc(self.updated_at)
+        self.updated_at = format_autoquest_iso_utc(parsed_updated)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "guild_id": self.guild_id,
+            "user_id": self.user_id,
+            "status": self.status,
+            "license_key_hash": self.license_key_hash,
+            "license_key_prefix": self.license_key_prefix,
+            "expires_at": self.expires_at,
+            "device_id": self.device_id,
+            "source": self.source,
+            "granted_by": self.granted_by,
+            "total_months_bought": self.total_months_bought,
+            "device_reset_at": self.device_reset_at,
+            "key_rotated_at": self.key_rotated_at,
+            "updated_at": self.updated_at,
+        }
+
+
+_AUTOQUEST_ACCESS_FIELDS = frozenset(f.name for f in fields(AutoQuestAccess))

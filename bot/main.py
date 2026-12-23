@@ -278,6 +278,13 @@ class Moonys(commands.Bot):
         for module in pkgutil.iter_modules(bot.cogs.__path__, "bot.cogs."):
             if not module.ispkg:
                 await self.load_extension(module.name)
+                if module.name == "bot.cogs.moderation":
+                    for slash_demoted in ("mute", "unban", "unmute", "warn"):
+                        self.tree.remove_command(slash_demoted)
+                        pref_cmd = self.get_command(slash_demoted)
+                        if isinstance(pref_cmd, commands.HybridCommand):
+                            pref_cmd.with_app_command = False
+                            pref_cmd.app_command = None
         self.add_dynamic_items(
             IncidentButton,
             GiveawayJoinButton,

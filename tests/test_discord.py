@@ -170,9 +170,10 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_command_inventory_and_setup_payloads(self) -> None:
-        self.assertEqual(len(self.bot.cogs), 48)
+        self.assertEqual(len(self.bot.cogs), 49)
         self.assertLessEqual(len(self.bot.tree.get_commands()), 100)
         self.assertIsNone(self.bot.help_command)
+        self.assertIn("bot.cogs.autoquest", self.bot.extensions)
         self.assertIn("bot.cogs.gacha", self.bot.extensions)
         self.assertIn("bot.cogs.troll", self.bot.extensions)
         self.assertIn("bot.cogs.tet_events", self.bot.extensions)
@@ -240,11 +241,14 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             "quarantine",
             "unquarantine",
             "addrole",
+            "addauto",
             "afk",
+            "autokey",
             "autores",
             "ban",
             "birthday",
             "baucua",
+            "buyauto",
             "lixi",
             "gieoque",
             "tettop",
@@ -261,8 +265,8 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             "help",
             "kick",
             "language",
-            "mute",
             "purge",
+            "removeauto",
             "say",
             "serverinfo",
             "setbal",
@@ -270,9 +274,6 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             "steal-sticker",
             "teleport",
             "tpall",
-            "unban",
-            "unmute",
-            "warn",
             "welcome",
             "voan",
         ):
@@ -291,6 +292,10 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             "boosters",
             "warnings",
             "clearwarns",
+            "mute",
+            "unban",
+            "unmute",
+            "warn",
         ):
             self.assertIsNotNone(self.bot.get_command(prefix_only))
             self.assertIsNone(self.bot.tree.get_command(prefix_only))

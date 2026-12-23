@@ -138,7 +138,7 @@ CORE_CATEGORIES: tuple[CategorySpec, ...] = (
         key="economy",
         label_key="help.cat.economy.label",
         desc_key="help.cat.economy.desc",
-        cogs=("Economy", "Gacha", "Loan", "Progression", "Quests"),
+        cogs=("Economy", "Gacha", "Loan", "Progression", "Quests", "AutoQuest"),
         tone=Tone.BRAND,
     ),
     CategorySpec(key="games", label_key="owo.games", desc_key="owo.games_desc", cogs=("Gambling",)),
@@ -711,6 +711,8 @@ class Help(MoonCog):
             key=lambda item: (
                 (item.name not in {"setup", "say"}, item.name)
                 if spec.key == "admin"
+                else (item.cog_name == "AutoQuest", item.name)
+                if spec.key == "economy"
                 else (" " in item.name, item.name)
                 if spec.key == "utility"
                 else (False, item.name)
