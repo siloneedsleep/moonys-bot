@@ -602,9 +602,34 @@ async def _channel_restriction_status(
 
 class Help(MoonCog):
     async def _visible_commands(self, member: discord.Member) -> dict[str, CommandInfo]:
+        is_owner = await is_owner_equivalent(self.bot, member.guild, member)
+        is_badmin = is_owner or await check_bot_admin(self.bot, member, member.guild)
+        is_em = is_owner or await check_event_manager(self.bot, member.guild, member)
+        perms = member.guild_permissions
+        is_guild_admin = bool(perms.administrator)
+
         visible: dict[str, CommandInfo] = {}
         for name, info in discover_commands(self.bot).items():
-            if await can_view_command(self.bot, info, member):
+            rank = info.rank
+            if rank == "BOT_ADMIN":
+                allowed = is_badmin
+            elif rank in ("OWNER_BOT", "OWNER_SERVER"):
+                allowed = is_owner
+            elif rank == "EVENT_MANAGER":
+                allowed = is_em
+            elif rank == "ADMIN":
+                allowed = (
+                    is_owner
+                    or is_guild_admin
+                    or (
+                        info.default_permissions is not None
+                        and info.default_permissions.value != 0
+                        and perms.is_superset(info.default_permissions)
+                    )
+                )
+            else:
+                allowed = True
+            if allowed:
                 visible[name] = info
         return visible
 
@@ -870,6 +895,9 @@ class Help(MoonCog):
             await api("Gửi trợ giúp lệnh", ctx.send(view=detail_view))
             return
 
+        if ctx.interaction is not None and not ctx.interaction.response.is_done():
+            await ctx.defer()
+
         visible = await self._visible_commands(member)
         is_owner_server = await check_guild_owner(self.bot, guild, member)
         show_admin = is_owner_server or member.guild_permissions.administrator or await check_bot_admin(self.bot, member)
@@ -881,15 +909,14 @@ class Help(MoonCog):
             key: str, *, active_lang: str | None = None
         ) -> HelpPage:
             current_lang = active_lang or await guild_lang(self.bot, guild.id)
-            current_visible = await self._visible_commands(member)
             if key == "overview" or key not in spec_map:
                 return self._render_overview(
                     categories,
-                    current_visible,
+                    visible,
                     current_lang,
                     is_guild_owner_user=is_owner_server,
                 )
-            return self._render_category(spec_map[key], current_visible, current_lang)
+            return self._render_category(spec_map[key], visible, current_lang)
 
         async def toggle_language(
             interaction: discord.Interaction, current_key: str
