@@ -175,6 +175,13 @@ CORE_CATEGORIES: tuple[CategorySpec, ...] = (
         tone=Tone.BRAND,
     ),
     CategorySpec(
+        key="tools",
+        label_key="help.cat.tools.label",
+        desc_key="help.cat.tools.desc",
+        cogs=("Tools",),
+        tone=Tone.BRAND,
+    ),
+    CategorySpec(
         key="admin",
         label_key="help.cat.admin.label",
         desc_key="help.cat.admin.desc",
