@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -146,6 +147,14 @@ async def purchase_silo_zone_pass(
                     )
                 account.wallet = max(0, account.wallet - cost)
                 charged = cost
+                await tx.log_economy_ledger(
+                    guild_id,
+                    user_id,
+                    delta=-cost,
+                    account="wallet",
+                    reason=f"silo_zone_pass_bot_{months}m",
+                    balance_after=account.wallet,
+                )
             wallet_after = account.wallet
             infinite_after = is_inf
             await tx.put(account)
@@ -184,7 +193,7 @@ async def purchase_silo_zone_pass(
             upsert=True,
         )
 
-        remaining_days = max(1, int((new_expires - now).total_seconds() // 86400) + 1)
+        remaining_days = max(1, math.ceil((new_expires - now).total_seconds() / 86400))
         return {
             "months": months,
             "cost": charged,
