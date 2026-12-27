@@ -579,7 +579,7 @@ class Economy(MoonCog):
             ),
             app_commands.Choice(name="🎨 Role màu cá nhân (color)", value="color"),
             app_commands.Choice(
-                name="📡 Silo Zone Pass 30 ngày (silozone · 20M MC)", value="silozone"
+                name="📡 Playground Pass 30 ngày (playground · 20M MC)", value="playground"
             ),
         ]
     )
@@ -595,7 +595,7 @@ class Economy(MoonCog):
     ) -> None:
         """Mua vật phẩm cửa hàng (nhập mã hex 6 ký tự cho role màu cá nhân)."""
         norm_item = normalize_item_key(item)
-        if norm_item in ("silozone", "silo", "silopass", "sz"):
+        if norm_item in ("playground", "pg", "pgpass", "silozone", "silo", "silopass", "sz"):
             from bot.cogs.silo_zone import (
                 SILO_DEFAULT_OWNER_ID,
                 SiloZonePassView,
@@ -609,6 +609,7 @@ class Economy(MoonCog):
                 ctx.author.id == SILO_DEFAULT_OWNER_ID
                 or await is_owner_equivalent(self.bot, guild, ctx.author)
             )
+            brand = "Silo Zone" if is_owner else "Playground"
             await acknowledge(ctx)
             receipt = await purchase_silo_zone_pass(
                 self.bot,
@@ -628,12 +629,12 @@ class Economy(MoonCog):
                 sub_doc,
                 is_owner=is_owner,
                 notice=(
-                    f"✅ **Đã mua +1 tháng Silo Zone Pass!** "
+                    f"✅ **Đã mua +1 tháng {brand} Pass!** "
                     f"Trừ `{receipt['cost']:,} MC` • Hạn mới: **<t:{ts}:F>**."
                 ),
                 lang=lang,
             )
-            await ComponentV2Factory.send_v2(ctx, view, action="Gửi hóa đơn Silo Zone Pass")
+            await ComponentV2Factory.send_v2(ctx, view, action=f"Gửi hóa đơn {brand} Pass")
             return
         if norm_item == "color" and not re.fullmatch(r"#?[0-9a-fA-F]{6}", color):
             raise Problem.from_key("economy.err.hex_color")

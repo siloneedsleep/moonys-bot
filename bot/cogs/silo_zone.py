@@ -36,6 +36,11 @@ SILO_SUB_REMIND_DAYS = 3
 SILO_SUB_MAX_MONTHS_PER_TX = 12
 SILO_DEFAULT_OWNER_ID = 914831312295165982
 SILO_WEB_URL = "https://www.siloneedsleep.xyz/moonys/silo-zone"
+PLAYGROUND_WEB_URL = "https://www.siloneedsleep.xyz/moonys/playground"
+
+
+def _zone_brand(is_owner: bool) -> str:
+    return "Silo Zone" if is_owner else "Playground"
 
 
 def _as_utc(value: Any) -> datetime | None:
@@ -118,10 +123,11 @@ async def purchase_silo_zone_pass(
             f"Số tháng mua phải nằm trong khoảng **1 – {SILO_SUB_MAX_MONTHS_PER_TX}** tháng."
         )
 
+    brand = _zone_brand(free_owner)
     col = _subs_collection(bot)
     if col is None:
         raise Problem(
-            "Bot chưa kết nối MongoDB dùng chung với Web Moonys — không thể kích hoạt Silo Zone Pass."
+            f"Bot chưa kết nối MongoDB dùng chung với Web Moonys — không thể kích hoạt {brand} Pass."
         )
 
     cost = months * SILO_SUB_PRICE_PER_MONTH
@@ -140,7 +146,7 @@ async def purchase_silo_zone_pass(
                 if account.wallet < cost:
                     missing = cost - max(0, account.wallet)
                     raise Problem(
-                        f"Không đủ MoonCoin để mua **{months} tháng** Silo Zone Pass.\n"
+                        f"Không đủ MoonCoin để mua **{months} tháng** {brand} Pass.\n"
                         f"• Cần: **{cost:,} MC**\n"
                         f"• Hiện có: **{max(0, account.wallet):,} MC**\n"
                         f"• Thiếu: **{missing:,} MC**"
@@ -210,7 +216,7 @@ def build_silo_expiry_dm_view(expires_at: datetime) -> BaseV2LayoutView:
     items: list[discord.ui.Item[Any]] = []
     items.extend(
         ComponentV2Factory.header(
-            "Silo Zone Pass sắp hết hạn",
+            "Playground Pass sắp hết hạn",
             emoji="⏰",
             subtitle="Nhắc nhở tự động trước 3 ngày hết quyền truy cập",
         )
@@ -218,10 +224,10 @@ def build_silo_expiry_dm_view(expires_at: datetime) -> BaseV2LayoutView:
     items.append(ComponentV2Factory.separator())
     items.append(
         discord.ui.TextDisplay(
-            f"Gói **Silo Zone Pass** của bạn sẽ hết hạn vào **<t:{ts}:F>** (<t:{ts}:R>).\n\n"
+            f"Gói **Playground Pass** của bạn sẽ hết hạn vào **<t:{ts}:F>** (<t:{ts}:R>).\n\n"
             f"Vui lòng nhanh chóng thanh toán gia hạn (**{SILO_SUB_PRICE_PER_MONTH:,} MoonCoin / {SILO_SUB_DAYS_PER_MONTH} ngày**, có thể cộng dồn) "
             f"để tránh bị ngắt phiên **AutoBadge Go Live**, **Game Playtime** và **Custom Presence**.\n\n"
-            f"• Gia hạn trên Discord Bot: dùng lệnh `/silozone` hoặc `/buy silozone`\n"
+            f"• Gia hạn trên Discord Bot: dùng lệnh `/playground` hoặc `/buy playground`\n"
             f"• Gia hạn trên Web Moonys: bấm nút bên dưới"
         )
     )
@@ -229,12 +235,12 @@ def build_silo_expiry_dm_view(expires_at: datetime) -> BaseV2LayoutView:
         discord.ui.Button(
             label="Gia hạn ngay trên Web Moonys",
             style=discord.ButtonStyle.link,
-            url=SILO_WEB_URL,
+            url=PLAYGROUND_WEB_URL,
             emoji="🌐",
         )
     )
     items.append(row)
-    items.append(ComponentV2Factory.footer("Moonys • Silo Zone Subscription"))
+    items.append(ComponentV2Factory.footer("Moonys • Playground Subscription"))
     view.add_item(discord.ui.Container(*items, accent_color=V2Palette.WARNING))
     return view
 
@@ -300,11 +306,14 @@ class SiloZonePassView(BaseV2LayoutView):
             status_line = "🔒 **Chưa kích hoạt / Đã hết hạn**"
             accent = V2Palette.BRAND
 
+        brand = _zone_brand(self.is_owner)
+        web_url = SILO_WEB_URL if self.is_owner else PLAYGROUND_WEB_URL
+        cmd_hint = "/silozone" if self.is_owner else "/playground"
         bal_str = format_mooncoin_balance(self.wallet, infinite=self.infinite)
         items: list[discord.ui.Item[Any]] = []
         items.extend(
             ComponentV2Factory.header(
-                "Silo Zone Pass",
+                f"{brand} Pass",
                 emoji="📡",
                 subtitle="AutoBadge Go Live 24/7 • Game Playtime • Custom Presence & GIF",
                 thumbnail_url=user_avatar_url(self.user),
@@ -327,14 +336,14 @@ class SiloZonePassView(BaseV2LayoutView):
             _BuySiloMonthsButton(1, discord.ButtonStyle.primary),
             _BuySiloMonthsButton(3, discord.ButtonStyle.success),
             discord.ui.Button(
-                label="Mở Silo Zone Web",
+                label=f"Mở {brand} Web",
                 style=discord.ButtonStyle.link,
-                url=SILO_WEB_URL,
+                url=web_url,
                 emoji="🌐",
             ),
         )
         items.append(row)
-        items.append(ComponentV2Factory.footer("Dùng /silozone [số_tháng] để mua nhiều tháng hơn (tối đa 12)"))
+        items.append(ComponentV2Factory.footer(f"Dùng {cmd_hint} [số_tháng] để mua nhiều tháng hơn (tối đa 12)"))
         self.add_item(discord.ui.Container(*items, accent_color=accent))
 
     async def handle_buy(self, interaction: discord.Interaction, months: int) -> None:
@@ -359,7 +368,7 @@ class SiloZonePassView(BaseV2LayoutView):
 
 
 class SiloZoneCog(MoonCog):
-    """Quản lý thuê bao Silo Zone Pass (20M MC/30 ngày, cộng dồn) & nhắc DM trước 3 ngày."""
+    """Quản lý thuê bao Playground Pass / Silo Zone Pass (20M MC/30 ngày, cộng dồn) & nhắc DM trước 3 ngày."""
 
     def __init__(self, bot: Moonys) -> None:
         super().__init__(bot)
@@ -373,22 +382,23 @@ class SiloZoneCog(MoonCog):
         if self.expiry_reminder_loop.is_running():
             self.expiry_reminder_loop.cancel()
 
-    @hybrid("ECONOMY", name="silozone", aliases=["sz", "silopass"])
+    @hybrid("ECONOMY", name="playground", aliases=["pg", "pgpass", "silozone", "sz", "silopass"])
     @app_commands.describe(
         months="Số tháng muốn mua/gia hạn ngay (1–12, mỗi tháng 20.000.000 MoonCoin, cộng dồn). Để trống để mở bảng quản lý."
     )
-    async def silozone(
+    async def playground(
         self,
         ctx: commands.Context[Any],
         months: int | None = None,
     ) -> None:
-        """Xem trạng thái hoặc mua/gia hạn gói Silo Zone Pass (20M MoonCoin / 30 ngày)."""
+        """Xem trạng thái hoặc mua/gia hạn gói Playground Pass (20M MoonCoin / 30 ngày)."""
         guild = guild_of(ctx)
         lang = await guild_lang(self.bot, guild.id)
         is_owner = (
             ctx.author.id == SILO_DEFAULT_OWNER_ID
             or await is_owner_equivalent(self.bot, guild, ctx.author)
         )
+        brand = _zone_brand(is_owner)
         notice: str | None = None
 
         if months is not None:
@@ -402,7 +412,7 @@ class SiloZoneCog(MoonCog):
             )
             ts = int(receipt["expires_at"].timestamp())
             notice = (
-                f"✅ **Đã kích hoạt +{months} tháng Silo Zone Pass!** "
+                f"✅ **Đã kích hoạt +{months} tháng {brand} Pass!** "
                 f"Trừ `{receipt['cost']:,} MC` • Hạn sử dụng mới: **<t:{ts}:F>**."
             )
 
@@ -419,7 +429,7 @@ class SiloZoneCog(MoonCog):
             notice=notice,
             lang=lang,
         )
-        await ComponentV2Factory.send_v2(ctx, view, action="Gửi bảng Silo Zone Pass")
+        await ComponentV2Factory.send_v2(ctx, view, action=f"Gửi bảng {brand} Pass")
 
     async def run_expiry_reminder_scan(self, now: datetime | None = None) -> int:
         col = _subs_collection(self.bot)
