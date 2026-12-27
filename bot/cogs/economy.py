@@ -578,6 +578,9 @@ class Economy(MoonCog):
                 name="🧰 Hộp vũ khí (weapon_crate)", value="weapon_crate"
             ),
             app_commands.Choice(name="🎨 Role màu cá nhân (color)", value="color"),
+            app_commands.Choice(
+                name="📡 Silo Zone Pass 30 ngày (silozone · 20M MC)", value="silozone"
+            ),
         ]
     )
     @app_commands.describe(
@@ -592,6 +595,46 @@ class Economy(MoonCog):
     ) -> None:
         """Mua vật phẩm cửa hàng (nhập mã hex 6 ký tự cho role màu cá nhân)."""
         norm_item = normalize_item_key(item)
+        if norm_item in ("silozone", "silo", "silopass", "sz"):
+            from bot.cogs.silo_zone import (
+                SILO_DEFAULT_OWNER_ID,
+                SiloZonePassView,
+                get_silo_subscription_doc,
+                purchase_silo_zone_pass,
+            )
+
+            guild = guild_of(ctx)
+            lang = await guild_lang(self.bot, guild.id)
+            is_owner = (
+                ctx.author.id == SILO_DEFAULT_OWNER_ID
+                or await is_owner_equivalent(self.bot, guild, ctx.author)
+            )
+            await acknowledge(ctx)
+            receipt = await purchase_silo_zone_pass(
+                self.bot,
+                guild_id=guild.id,
+                user_id=ctx.author.id,
+                months=1,
+                free_owner=is_owner,
+            )
+            ts = int(receipt["expires_at"].timestamp())
+            sub_doc = await get_silo_subscription_doc(self.bot, ctx.author.id)
+            view = SiloZonePassView(
+                self.bot,
+                guild,
+                ctx.author,
+                int(receipt["wallet_after"]),
+                bool(receipt["infinite_balance"]),
+                sub_doc,
+                is_owner=is_owner,
+                notice=(
+                    f"✅ **Đã mua +1 tháng Silo Zone Pass!** "
+                    f"Trừ `{receipt['cost']:,} MC` • Hạn mới: **<t:{ts}:F>**."
+                ),
+                lang=lang,
+            )
+            await ComponentV2Factory.send_v2(ctx, view, action="Gửi hóa đơn Silo Zone Pass")
+            return
         if norm_item == "color" and not re.fullmatch(r"#?[0-9a-fA-F]{6}", color):
             raise Problem.from_key("economy.err.hex_color")
         guild = guild_of(ctx)
