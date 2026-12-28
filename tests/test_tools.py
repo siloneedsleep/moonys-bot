@@ -7,14 +7,12 @@ from unittest.mock import AsyncMock
 import discord
 
 from bot.cogs.help import CORE_CATEGORIES
-from bot.cogs.silo_zone import SILO_DEFAULT_OWNER_ID
 from bot.cogs.tools import (
     OVERVIEW_VALUE,
     TOOLS_DATA,
     ToolLink,
     ToolSpec,
     ToolsView,
-    tools_for_user,
 )
 from bot.ui.v2_factory import extract_v2_text
 
@@ -60,13 +58,23 @@ class ToolsCommandTests(unittest.IsolatedAsyncioTestCase):
         option_values = [opt.value for opt in view.select.options]
         self.assertEqual(option_values, [OVERVIEW_VALUE, "silo_autoquest", "playground"])
 
-    def test_owner_sees_silo_zone_and_members_see_playground(self) -> None:
-        owner_tools = tools_for_user(SILO_DEFAULT_OWNER_ID)
-        member_tools = tools_for_user(1001)
-        self.assertEqual(owner_tools[1].name, "Silo Zone")
-        self.assertIn("/moonys/silo-zone", owner_tools[1].links[0].url)
-        self.assertEqual(member_tools[1].name, "Playground")
-        self.assertIn("/moonys/playground", member_tools[1].links[0].url)
+    async def test_select_playground_shows_playground_details_and_link(self) -> None:
+        view = ToolsView(owner_id=1001, tools=TOOLS_DATA, prefix="m!", lang="vi")
+        interaction = _make_interaction(1001)
+
+        view.select._values = ["playground"]
+        await view.select.callback(interaction)  # type: ignore[arg-type]
+
+        detail_text = extract_v2_text(view)
+        self.assertIn("Playground", detail_text)
+        self.assertIn("Playground Pass", detail_text)
+        self.assertIn("/playground", detail_text)
+        self.assertNotIn("Silo Zone", detail_text)
+
+        links = _url_buttons(view)
+        self.assertEqual(len(links), 1)
+        self.assertEqual(links[0].label, "Mở Playground Web")
+        self.assertIn("/moonys/playground", links[0].url or "")
 
     async def test_select_tool_shows_details_and_links_then_returns_to_overview(self) -> None:
         view = ToolsView(owner_id=1001, tools=TOOLS_DATA, prefix="m!", lang="vi")

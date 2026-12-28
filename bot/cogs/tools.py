@@ -7,11 +7,7 @@ from typing import TYPE_CHECKING, Any
 import discord
 from discord.ext import commands
 
-from bot.cogs.silo_zone import (
-    PLAYGROUND_WEB_URL,
-    SILO_DEFAULT_OWNER_ID,
-    SILO_WEB_URL,
-)
+from bot.cogs.silo_zone import PLAYGROUND_WEB_URL
 from bot.ui.v2_factory import (
     BaseV2LayoutView,
     ComponentV2Factory,
@@ -51,40 +47,6 @@ class ToolSpec:
     emoji: str = "🛠️"
 
 
-def _build_playground_tool(*, is_owner: bool = False) -> ToolSpec:
-    brand = "Silo Zone" if is_owner else "Playground"
-    web_url = SILO_WEB_URL if is_owner else PLAYGROUND_WEB_URL
-    cmd = "/silozone" if is_owner else "/playground"
-    buy_cmd = "/buy silozone" if is_owner else "/buy playground"
-    return ToolSpec(
-        id="playground",
-        name=brand,
-        version="Cloud 24/7",
-        platform="Web Moonys (mọi trình duyệt) · Chạy 24/7 trên máy chủ đám mây",
-        short_description=(
-            "Bộ công cụ Discord 24/7: AutoBadge Go Live Stream, cày Huy hiệu Thời gian chơi "
-            "(Game Playtime) & Custom Presence hỗ trợ ảnh động GIF."
-        ),
-        install_steps=(
-            f"Kích hoạt gói **{brand} Pass** (`20.000.000 MoonCoin` / 30 ngày, hỗ trợ cộng dồn) bằng lệnh `{cmd}`, `{buy_cmd}` hoặc mua trực tiếp trên Web.",
-            f"Bấm nút **Mở {brand} Web** bên dưới và đăng nhập tài khoản Moonys của bạn.",
-            "Thiết lập **Channel ID**, **AutoBadge Go Live**, **Game Playtime** hoặc **Custom Presence (GIF)** rồi bấm **Lưu & Đồng bộ** — hệ thống tự chạy 24/7 sau ~10–15 giây.",
-        ),
-        links=(
-            ToolLink(
-                label=f"Mở {brand} Web",
-                url=web_url,
-                emoji="🌐",
-            ),
-        ),
-        note=(
-            "Bot tự nhắn DM nhắc gia hạn trước 3 ngày hết hạn. "
-            "Không cần treo máy cá nhân."
-        ),
-        emoji="📡",
-    )
-
-
 # Extensible catalog: appending a new ToolSpec automatically updates the total
 # count, overview summary, Select Menu options, detail view, and URL buttons.
 TOOLS_DATA: tuple[ToolSpec, ...] = (
@@ -117,14 +79,34 @@ TOOLS_DATA: tuple[ToolSpec, ...] = (
         note="Hiện chỉ hỗ trợ trình duyệt Microsoft Edge.",
         emoji="🧩",
     ),
-    _build_playground_tool(is_owner=False),
+    ToolSpec(
+        id="playground",
+        name="Playground",
+        version="Cloud 24/7",
+        platform="Web Moonys (mọi trình duyệt) · Chạy 24/7 trên máy chủ đám mây",
+        short_description=(
+            "Bộ công cụ Discord 24/7: AutoBadge Go Live Stream, cày Huy hiệu Thời gian chơi "
+            "(Game Playtime) & Custom Presence hỗ trợ ảnh động GIF."
+        ),
+        install_steps=(
+            "Kích hoạt gói **Playground Pass** (`20.000.000 MoonCoin` / 30 ngày, hỗ trợ cộng dồn) bằng lệnh `/playground`, `/buy playground` hoặc mua trực tiếp trên Web.",
+            "Bấm nút **Mở Playground Web** bên dưới và đăng nhập tài khoản Moonys của bạn.",
+            "Thiết lập **Channel ID**, **AutoBadge Go Live**, **Game Playtime** hoặc **Custom Presence (GIF)** rồi bấm **Lưu & Đồng bộ** — hệ thống tự chạy 24/7 sau ~10–15 giây.",
+        ),
+        links=(
+            ToolLink(
+                label="Mở Playground Web",
+                url=PLAYGROUND_WEB_URL,
+                emoji="🌐",
+            ),
+        ),
+        note=(
+            "Bot tự nhắn DM nhắc gia hạn trước 3 ngày hết hạn. "
+            "Không cần treo máy cá nhân."
+        ),
+        emoji="📡",
+    ),
 )
-
-
-def tools_for_user(user_id: int) -> tuple[ToolSpec, ...]:
-    if user_id == SILO_DEFAULT_OWNER_ID:
-        return (TOOLS_DATA[0], _build_playground_tool(is_owner=True))
-    return TOOLS_DATA
 
 
 class ToolSelect(discord.ui.Select["ToolsView"]):
@@ -340,7 +322,7 @@ class Tools(MoonCog):
 
         view = ToolsView(
             member.id,
-            tools_for_user(member.id),
+            TOOLS_DATA,
             prefix=prefix,
             thumbnail_url=self._bot_avatar_url(),
             timeout=120.0,
