@@ -7,12 +7,14 @@ from unittest.mock import AsyncMock
 import discord
 
 from bot.cogs.help import CORE_CATEGORIES
+from bot.cogs.silo_zone import SILO_DEFAULT_OWNER_ID
 from bot.cogs.tools import (
     OVERVIEW_VALUE,
     TOOLS_DATA,
     ToolLink,
     ToolSpec,
     ToolsView,
+    tools_for_user,
 )
 from bot.ui.v2_factory import extract_v2_text
 
@@ -53,9 +55,18 @@ class ToolsCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Moonys Tools", text)
         self.assertIn(f"Hiện có: {len(TOOLS_DATA)} công cụ", text)
         self.assertIn("Silo AutoQuest", text)
+        self.assertIn("Playground", text)
         self.assertEqual(len(_url_buttons(view)), 0)
         option_values = [opt.value for opt in view.select.options]
-        self.assertEqual(option_values, [OVERVIEW_VALUE, "silo_autoquest"])
+        self.assertEqual(option_values, [OVERVIEW_VALUE, "silo_autoquest", "playground"])
+
+    def test_owner_sees_silo_zone_and_members_see_playground(self) -> None:
+        owner_tools = tools_for_user(SILO_DEFAULT_OWNER_ID)
+        member_tools = tools_for_user(1001)
+        self.assertEqual(owner_tools[1].name, "Silo Zone")
+        self.assertIn("/moonys/silo-zone", owner_tools[1].links[0].url)
+        self.assertEqual(member_tools[1].name, "Playground")
+        self.assertIn("/moonys/playground", member_tools[1].links[0].url)
 
     async def test_select_tool_shows_details_and_links_then_returns_to_overview(self) -> None:
         view = ToolsView(owner_id=1001, tools=TOOLS_DATA, prefix="m!", lang="vi")
@@ -86,7 +97,7 @@ class ToolsCommandTests(unittest.IsolatedAsyncioTestCase):
         view.select._values = [OVERVIEW_VALUE]
         await view.select.callback(interaction)  # type: ignore[arg-type]
         self.assertEqual(len(_url_buttons(view)), 0)
-        self.assertIn("Hiện có: 1 công cụ", extract_v2_text(view))
+        self.assertIn(f"Hiện có: {len(TOOLS_DATA)} công cụ", extract_v2_text(view))
 
     async def test_non_owner_interaction_rejected_ephemerally(self) -> None:
         view = ToolsView(owner_id=1001, tools=TOOLS_DATA, prefix="m!", lang="vi")
@@ -136,10 +147,10 @@ class ToolsCommandTests(unittest.IsolatedAsyncioTestCase):
         )
         view = ToolsView(owner_id=1001, tools=extra_tools, prefix="m!", lang="vi")
         text = extract_v2_text(view)
-        self.assertIn("Hiện có: 3 công cụ", text)
+        self.assertIn(f"Hiện có: {len(extra_tools)} công cụ", text)
         self.assertEqual(
             [opt.value for opt in view.select.options],
-            [OVERVIEW_VALUE, "silo_autoquest", "demo_tool_2", "demo_tool_3"],
+            [OVERVIEW_VALUE, "silo_autoquest", "playground", "demo_tool_2", "demo_tool_3"],
         )
 
 
