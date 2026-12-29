@@ -15,6 +15,9 @@ ALLOWED_GUILD_IDS: frozenset[int] = frozenset({ALLOWED_GUILD_ID})
 BUG_REPORT_FALLBACK_CHANNEL_ID: int = 1578032712822825140
 DEFAULT_LEVEL_UP_CHANNEL_ID: int = 1576965922059718727
 DEFAULT_LOAN_REMINDER_CHANNEL_ID: int = 1579511565865197701
+DEFAULT_DONATE_ROLE_ID: int = 1587494563503935529
+DEFAULT_DONATE_THANK_CHANNEL_ID: int = 1587496222694973510
+DEFAULT_DONATE_MIN_AMOUNT_VND: int = 50_000
 
 ROLE_BQT_ID: int = 1574580603096014910
 ROLE_MANAGER_ID: int = 1574379377607704719
@@ -52,6 +55,12 @@ class Settings:
     bug_report_fallback_channel_id: int = BUG_REPORT_FALLBACK_CHANNEL_ID
     level_up_channel_id: int = DEFAULT_LEVEL_UP_CHANNEL_ID
     loan_reminder_channel_id: int = DEFAULT_LOAN_REMINDER_CHANNEL_ID
+    sepay_bank_code: str = ""
+    sepay_account_number: str = ""
+    sepay_account_name: str = ""
+    donate_role_id: int = DEFAULT_DONATE_ROLE_ID
+    donate_thank_channel_id: int = DEFAULT_DONATE_THANK_CHANNEL_ID
+    donate_min_amount_vnd: int = DEFAULT_DONATE_MIN_AMOUNT_VND
 
     @property
     def dev_guild_id(self) -> int | None:
@@ -91,6 +100,24 @@ class Settings:
             if loan_rem_ch_raw.isdigit() and int(loan_rem_ch_raw) > 0
             else DEFAULT_LOAN_REMINDER_CHANNEL_ID
         )
+        donate_role_raw = os.getenv("DONATE_ROLE_ID", "").strip()
+        donate_role_id = (
+            int(donate_role_raw)
+            if donate_role_raw.isdigit() and int(donate_role_raw) > 0
+            else DEFAULT_DONATE_ROLE_ID
+        )
+        donate_ch_raw = os.getenv("DONATE_THANK_CHANNEL_ID", "").strip()
+        donate_thank_ch_id = (
+            int(donate_ch_raw)
+            if donate_ch_raw.isdigit() and int(donate_ch_raw) > 0
+            else DEFAULT_DONATE_THANK_CHANNEL_ID
+        )
+        donate_min_raw = os.getenv("DONATE_MIN_AMOUNT_VND", "").strip()
+        donate_min_amount = (
+            int(donate_min_raw)
+            if donate_min_raw.isdigit()
+            else DEFAULT_DONATE_MIN_AMOUNT_VND
+        )
         prefix_raw = os.getenv("COMMAND_PREFIX", "").strip()
         prefix = (
             DEFAULT_PREFIX
@@ -117,4 +144,10 @@ class Settings:
             fallback_ch_id,
             level_up_ch_id,
             loan_rem_ch_id,
+            os.getenv("SEPAY_BANK_CODE", "").strip(),
+            os.getenv("SEPAY_ACCOUNT_NUMBER", "").strip(),
+            os.getenv("SEPAY_ACCOUNT_NAME", "").strip(),
+            donate_role_id,
+            donate_thank_ch_id,
+            donate_min_amount,
         )
