@@ -16,7 +16,8 @@ from bot.config import (
     DEFAULT_DONATE_ROLE_ID,
     DEFAULT_DONATE_THANK_CHANNEL_ID,
 )
-from bot.database.adapter import MongoRepository
+from bot.database.adapter import MongoRepository, Transaction
+from bot.database.models import UserEconomy
 from bot.ui.v2_factory import (
     ComponentV2Factory,
     V2Palette,
@@ -39,6 +40,17 @@ DONATE_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 DONATE_CODE_LEN = 6
 DONATE_EXPIRE_MINUTES = 30
 DONATE_MAX_AMOUNT_VND = 100_000_000
+DONATE_MC_MIN_AMOUNT_VND = 50_000
+DONATE_MC_STEP_VND = 10_000
+DONATE_MC_PER_STEP = 1_000_000
+
+
+def compute_donate_mooncoin_bonus(paid_amount_vnd: int) -> int:
+    """50,000 VND or more awards 1,000,000 MoonCoin per 10,000 VND (50k -> 5M MC)."""
+    amount = int(paid_amount_vnd)
+    if amount < DONATE_MC_MIN_AMOUNT_VND:
+        return 0
+    return (amount // DONATE_MC_STEP_VND) * DONATE_MC_PER_STEP
 
 
 def format_vnd(amount: int) -> str:
@@ -337,10 +349,10 @@ class DonateCog(MoonCog):
         )
         holder_line = f"\n• **Chủ tài khoản:** `{acc_name}`" if acc_name else ""
         role_note = (
-            f"Ủng hộ từ **{format_vnd(min_amount)}** trở lên (tính cả cộng dồn) "
-            f"sẽ tự động nhận role <@&{role_id}>!"
+            f"Ủng hộ từ **{format_vnd(min_amount)}** trở lên sẽ tự động nhận role <@&{role_id}> "
+            f"+ thưởng **1.000.000 MoonCoin / mỗi 10.000đ** (50k = **5.000.000 MC**)!"
             if min_amount > 0
-            else f"Tự động cấp role <@&{role_id}> ngay khi chuyển khoản thành công!"
+            else f"Tự động cấp role <@&{role_id}> + thưởng **1.000.000 MC / mỗi 10.000đ** (từ 50k)!"
         )
 
         body = (
@@ -423,6 +435,10 @@ class DonateCog(MoonCog):
         # Prefix command (mdnt / mdonate): show prompt card with buttons so Modal & ephemeral QR work
         parsed_preset = parse_vnd_amount(amount) if (amount and amount.strip()) else None
         row: discord.ui.ActionRow[Any] = discord.ui.ActionRow()
+        prompt_perk = (
+            f"🎁 Ủng hộ từ **{format_vnd(min_amount)}** tự động nhận role <@&{role_id}> "
+            f"+ thưởng **1.000.000 MC / mỗi 10.000đ** (50k = **5M MC**)!"
+        )
         if parsed_preset is not None:
             row.add_item(
                 _QuickQrButton(
@@ -447,7 +463,7 @@ class DonateCog(MoonCog):
             prompt_body = (
                 f"{ctx.author.mention}, bấm nút bên dưới để nhận **mã QR VietQR {format_vnd(parsed_preset)}** "
                 f"(hiển thị riêng tư, chỉ mình bạn xem được).\n"
-                f"🎁 Ủng hộ từ **{format_vnd(min_amount)}** (tính cả cộng dồn) tự động nhận role <@&{role_id}>!"
+                f"{prompt_perk}"
             )
         else:
             row.add_item(
@@ -472,7 +488,7 @@ class DonateCog(MoonCog):
             prompt_body = (
                 f"{ctx.author.mention}, chọn **Nhập số tiền** (mở bảng nhập nhanh) hoặc **Bỏ trống số tiền** "
                 f"để nhận mã QR VietQR hiển thị riêng tư (chỉ mình bạn xem được).\n"
-                f"🎁 Ủng hộ từ **{format_vnd(min_amount)}** (tính cả cộng dồn) tự động nhận role <@&{role_id}>!"
+                f"{prompt_perk}"
             )
 
         prompt_view = ComponentV2Factory.build_card(
@@ -618,12 +634,47 @@ class DonateCog(MoonCog):
                 f"(còn **{format_vnd(remaining)}** để mở khóa role <@&{role_id}>)."
             )
 
+        bonus_mc = compute_donate_mooncoin_bonus(paid_amount)
+        mooncoin_awarded = 0
+        if bonus_mc > 0 and guild_id > 0 and user_id > 0:
+            try:
+                async with self.bot.locks.for_key(("donate_mc", guild_id, user_id)):
+                    async def credit_wallet(tx: Transaction) -> None:
+                        account = await tx.get(UserEconomy, guild_id, user_id)
+                        account.wallet = max(0, account.wallet) + bonus_mc
+                        await tx.log_economy_ledger(
+                            guild_id,
+                            user_id,
+                            delta=bonus_mc,
+                            account="wallet",
+                            reason=f"sepay_donate_bonus_{code}",
+                            balance_after=account.wallet,
+                        )
+                        await tx.put(account)
+
+                    await self.bot.db.mutate(guild_id, (user_id,), credit_wallet)
+                mooncoin_awarded = bonus_mc
+            except Exception:
+                log.exception(
+                    "Lỗi cộng %s MoonCoin thưởng donate %s cho user %s",
+                    bonus_mc,
+                    code,
+                    user_id,
+                )
+
+        mc_line = (
+            f"\n• **Thưởng MoonCoin:** `+{mooncoin_awarded:,} MC` 🪙"
+            if mooncoin_awarded > 0
+            else ""
+        )
+
         mention = member.mention if member is not None else f"<@{user_id}>"
         thank_body = (
             f"Cảm ơn {mention} rất nhiều vì đã ủng hộ **Moonys**! 💖\n\n"
             f"• **Số tiền vừa ủng hộ:** `{format_vnd(paid_amount)}`\n"
             f"• **Tổng ủng hộ tích lũy:** `{format_vnd(total_donated)}`\n"
-            f"• **Cổng thanh toán:** `{gateway}` · Mã `{code}`\n"
+            f"• **Cổng thanh toán:** `{gateway}` · Mã `{code}`"
+            f"{mc_line}\n"
             f"{role_note}"
         )
 
@@ -675,6 +726,7 @@ class DonateCog(MoonCog):
                     "fulfilling": False,
                     "fulfilled_at": datetime.now(UTC),
                     "role_granted": role_granted,
+                    "mooncoin_awarded": mooncoin_awarded,
                     "thanked_channels": thanked_channels,
                     "dm_sent": dm_sent,
                 }

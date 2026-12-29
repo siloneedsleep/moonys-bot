@@ -5,6 +5,7 @@ import unittest
 from bot.cogs.donate import (
     DONATE_CODE_PREFIX,
     build_sepay_qr_url,
+    compute_donate_mooncoin_bonus,
     format_vnd,
     generate_donate_code,
     parse_vnd_amount,
@@ -59,6 +60,15 @@ class TestDonateHelpers(unittest.TestCase):
             amount=None,
         )
         self.assertNotIn("amount=", url_no_amount)
+
+    def test_compute_donate_mooncoin_bonus(self) -> None:
+        self.assertEqual(compute_donate_mooncoin_bonus(0), 0)
+        self.assertEqual(compute_donate_mooncoin_bonus(49_999), 0)
+        self.assertEqual(compute_donate_mooncoin_bonus(50_000), 5_000_000)
+        self.assertEqual(compute_donate_mooncoin_bonus(55_000), 5_000_000)
+        self.assertEqual(compute_donate_mooncoin_bonus(60_000), 6_000_000)
+        self.assertEqual(compute_donate_mooncoin_bonus(100_000), 10_000_000)
+        self.assertEqual(compute_donate_mooncoin_bonus(250_000), 25_000_000)
 
     def test_resolve_thank_channel_ids_deduplicates(self) -> None:
         self.assertEqual(
