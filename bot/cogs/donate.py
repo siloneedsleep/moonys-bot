@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 import re
 import secrets
@@ -10,6 +12,7 @@ from urllib.parse import urlencode
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
+from pymongo.errors import OperationFailure, PyMongoError
 
 from bot.config import (
     DEFAULT_DONATE_MIN_AMOUNT_VND,
@@ -252,14 +255,24 @@ class DonateCog(MoonCog):
     def __init__(self, bot: Moonys) -> None:
         super().__init__(bot)
         self._indexes_ready = False
+        self._watch_task: asyncio.Task[None] | None = None
+        self._drain_lock = asyncio.Lock()
 
     async def cog_load(self) -> None:
-        if isinstance(self.bot.db, MongoRepository) and not self.poll_paid_donations.is_running():
-            self.poll_paid_donations.start()
+        if isinstance(self.bot.db, MongoRepository):
+            if not self.poll_paid_donations.is_running():
+                self.poll_paid_donations.start()
+            if self._watch_task is None or self._watch_task.done():
+                self._watch_task = asyncio.create_task(self._watch_paid_donations())
 
     async def cog_unload(self) -> None:
         if self.poll_paid_donations.is_running():
             self.poll_paid_donations.cancel()
+        if self._watch_task is not None and not self._watch_task.done():
+            self._watch_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._watch_task
+        self._watch_task = None
 
     async def _ensure_indexes(self) -> bool:
         if self._indexes_ready:
@@ -365,7 +378,7 @@ class DonateCog(MoonCog):
             f"• **Nội dung CK bắt buộc:** `{code}`\n\n"
             f"🎁 {role_note}\n"
             f"⏱️ Mã có hiệu lực trong **{DONATE_EXPIRE_MINUTES} phút** (<t:{int(expires_at.timestamp())}:R>). "
-            f"Chuyển xong hệ thống tự xác nhận sau **~5–15 giây**, gửi cảm ơn qua **DM**, kênh vinh danh và kênh này!"
+            f"Chuyển xong hệ thống tự xác nhận **gần như tức thì (~1–3 giây)**, gửi cảm ơn qua **DM**, kênh vinh danh và kênh này!"
         )
 
         return ComponentV2Factory.build_card(
@@ -733,12 +746,11 @@ class DonateCog(MoonCog):
             },
         )
 
-    @tasks.loop(seconds=8)
-    async def poll_paid_donations(self) -> None:
+    async def _drain_paid_donations(self) -> None:
         col = _donations_collection(self.bot)
         if col is None:
             return
-        try:
+        async with self._drain_lock:
             await self._ensure_indexes()
             for _ in range(10):
                 doc = await col.find_one_and_update(
@@ -760,6 +772,63 @@ class DonateCog(MoonCog):
                         {"_id": doc["_id"]},
                         {"$set": {"fulfilling": False}},
                     )
+
+    async def _watch_paid_donations(self) -> None:
+        await self.bot.wait_until_ready()
+        pipeline: list[dict[str, Any]] = [
+            {
+                "$match": {
+                    "$or": [
+                        {"updateDescription.updatedFields.status": "paid"},
+                        {"fullDocument.status": "paid"},
+                    ]
+                }
+            }
+        ]
+        backoff = 2.0
+        while True:
+            col = _donations_collection(self.bot)
+            if col is None:
+                return
+            try:
+                await self._ensure_indexes()
+                async with col.watch(pipeline, full_document="updateLookup") as stream:
+                    log.info("SePay Donate Change Stream active (real-time mode).")
+                    self.poll_paid_donations.change_interval(seconds=30.0)
+                    backoff = 2.0
+                    # Drain any orders paid just before stream connected
+                    await self._drain_paid_donations()
+                    async for _change in stream:
+                        await self._drain_paid_donations()
+            except asyncio.CancelledError:
+                raise
+            except OperationFailure as exc:
+                # Standalone MongoDB without replica set doesn't support Change Streams
+                log.warning(
+                    "MongoDB Change Stream không khả dụng (%s) — chuyển sang poll nhanh 2 giây.",
+                    exc,
+                )
+                self.poll_paid_donations.change_interval(seconds=2.0)
+                return
+            except PyMongoError as exc:
+                log.warning(
+                    "SePay Change Stream mất kết nối (%s) — thử kết nối lại sau %.0fs.",
+                    exc,
+                    backoff,
+                )
+                self.poll_paid_donations.change_interval(seconds=3.0)
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2.0, 30.0)
+            except Exception:
+                log.exception("Lỗi không mong đợi trong SePay Change Stream")
+                self.poll_paid_donations.change_interval(seconds=3.0)
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2.0, 30.0)
+
+    @tasks.loop(seconds=30)
+    async def poll_paid_donations(self) -> None:
+        try:
+            await self._drain_paid_donations()
         except Exception:
             log.exception("Lỗi vòng lặp poll_paid_donations")
 
