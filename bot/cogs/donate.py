@@ -20,6 +20,7 @@ from bot.database.adapter import MongoRepository
 from bot.ui.v2_factory import (
     ComponentV2Factory,
     V2Palette,
+    private_notice,
     user_avatar_url,
 )
 from bot.utils.checks import MoonCog, guild_of, hybrid
@@ -126,8 +127,115 @@ def _donations_collection(bot: Moonys) -> AsyncIOMotorCollection[dict[str, Any]]
     return db[SEPAY_DONATIONS_COLLECTION]
 
 
+class DonateAmountModal(discord.ui.Modal, title="Ủng Hộ Moonys · Nhập Số Tiền"):
+    amount_input: discord.ui.TextInput[DonateAmountModal] = discord.ui.TextInput(
+        label="Số tiền muốn ủng hộ (VND)",
+        placeholder="VD: 50k, 100k, 50000 — hoặc bỏ trống để tự nhập khi quét QR",
+        required=False,
+        max_length=24,
+    )
+
+    def __init__(
+        self,
+        cog: DonateCog,
+        *,
+        guild_id: int,
+        channel_id: int,
+        default_amount: str = "",
+    ) -> None:
+        super().__init__(timeout=180)
+        self.cog = cog
+        self.guild_id = guild_id
+        self.channel_id = channel_id
+        if default_amount:
+            self.amount_input.default = default_amount
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        raw_val = self.amount_input.value.strip() if self.amount_input.value else None
+        try:
+            parsed_amount = parse_vnd_amount(raw_val)
+            qr_view = await self.cog.create_donation_qr_view(
+                guild_id=self.guild_id,
+                channel_id=self.channel_id,
+                user=interaction.user,
+                parsed_amount=parsed_amount,
+            )
+        except Problem as exc:
+            await private_notice(interaction, str(exc), danger=True)
+            return
+        await ComponentV2Factory.send_v2(
+            interaction,
+            qr_view,
+            private=True,
+            action="Gửi mã QR Donate riêng tư",
+        )
+
+
+class _OpenAmountModalButton(discord.ui.Button[Any]):
+    def __init__(
+        self,
+        cog: DonateCog,
+        *,
+        guild_id: int,
+        channel_id: int,
+        label: str = "Nhập số tiền / Tạo QR",
+        default_amount: str = "",
+        style: discord.ButtonStyle = discord.ButtonStyle.primary,
+    ) -> None:
+        super().__init__(label=label, emoji="💎", style=style)
+        self.cog = cog
+        self.guild_id = guild_id
+        self.channel_id = channel_id
+        self.default_amount = default_amount
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        modal = DonateAmountModal(
+            self.cog,
+            guild_id=self.guild_id,
+            channel_id=self.channel_id,
+            default_amount=self.default_amount,
+        )
+        await interaction.response.send_modal(modal)
+
+
+class _QuickQrButton(discord.ui.Button[Any]):
+    def __init__(
+        self,
+        cog: DonateCog,
+        *,
+        guild_id: int,
+        channel_id: int,
+        preset_amount: int | None,
+        label: str,
+        style: discord.ButtonStyle = discord.ButtonStyle.secondary,
+    ) -> None:
+        super().__init__(label=label, emoji="⚡", style=style)
+        self.cog = cog
+        self.guild_id = guild_id
+        self.channel_id = channel_id
+        self.preset_amount = preset_amount
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        try:
+            qr_view = await self.cog.create_donation_qr_view(
+                guild_id=self.guild_id,
+                channel_id=self.channel_id,
+                user=interaction.user,
+                parsed_amount=self.preset_amount,
+            )
+        except Problem as exc:
+            await private_notice(interaction, str(exc), danger=True)
+            return
+        await ComponentV2Factory.send_v2(
+            interaction,
+            qr_view,
+            private=True,
+            action="Gửi mã QR Donate riêng tư",
+        )
+
+
 class DonateCog(MoonCog):
-    """Tích hợp Donate qua SePay (mdonate / mdnt): tạo VietQR, tự động cảm ơn & cấp role Donator."""
+    """Tích hợp Donate qua SePay (mdonate / mdnt): tạo VietQR riêng tư, tự động cảm ơn & cấp role Donator."""
 
     def __init__(self, bot: Moonys) -> None:
         super().__init__(bot)
@@ -162,27 +270,21 @@ class DonateCog(MoonCog):
             s.sepay_account_name.strip(),
             int(s.donate_role_id or DEFAULT_DONATE_ROLE_ID),
             int(s.donate_thank_channel_id or DEFAULT_DONATE_THANK_CHANNEL_ID),
-            int(s.donate_min_amount_vnd if s.donate_min_amount_vnd >= 0 else DEFAULT_DONATE_MIN_AMOUNT_VND),
+            int(
+                s.donate_min_amount_vnd
+                if s.donate_min_amount_vnd >= 0
+                else DEFAULT_DONATE_MIN_AMOUNT_VND
+            ),
         )
 
-    @hybrid(
-        name="donate",
-        aliases=["dnt"],
-        description="Ủng hộ Moonys qua VietQR SePay (tự động cảm ơn & cấp role Donator từ 50k)",
-    )
-    @app_commands.describe(
-        amount="Số tiền muốn ủng hộ (VD: 50k, 100k, 50000) hoặc gõ 'top' để xem bảng vinh danh"
-    )
-    async def donate(
+    async def create_donation_qr_view(
         self,
-        ctx: commands.Context[Moonys],
-        amount: str | None = None,
-    ) -> None:
-        guild = guild_of(ctx)
-        if amount and amount.strip().lower() in {"top", "lb", "leaderboard", "bxh"}:
-            await self._send_leaderboard(ctx, guild)
-            return
-
+        *,
+        guild_id: int,
+        channel_id: int,
+        user: discord.User | discord.Member,
+        parsed_amount: int | None,
+    ) -> discord.ui.LayoutView:
         bank_code, acc_num, acc_name, role_id, _thank_ch, min_amount = self._donate_settings()
         if not bank_code or not acc_num:
             raise Problem(
@@ -194,7 +296,6 @@ class DonateCog(MoonCog):
         if col is None:
             raise Problem("Bot chưa kết nối MongoDB dùng chung với Web Moonys — không thể tạo đơn Donate.")
 
-        parsed_amount = parse_vnd_amount(amount)
         await self._ensure_indexes()
 
         now = datetime.now(UTC)
@@ -205,13 +306,12 @@ class DonateCog(MoonCog):
                 break
             code = generate_donate_code()
 
-        channel_id = int(ctx.channel.id) if ctx.channel else 0
         await col.insert_one(
             {
                 "code": code,
-                "guild_id": int(guild.id),
-                "channel_id": channel_id,
-                "user_id": int(ctx.author.id),
+                "guild_id": int(guild_id),
+                "channel_id": int(channel_id),
+                "user_id": int(user.id),
                 "expected_amount": parsed_amount,
                 "status": "pending",
                 "paid_amount": 0,
@@ -244,7 +344,7 @@ class DonateCog(MoonCog):
         )
 
         body = (
-            f"Cảm ơn {ctx.author.mention} đã ủng hộ duy trì **Moonys**! 💙\n\n"
+            f"Cảm ơn {user.mention} đã ủng hộ duy trì **Moonys**! 💙\n\n"
             f"**Thông tin chuyển khoản (SePay · VietQR)**\n"
             f"• **Ngân hàng:** `{bank_code}`\n"
             f"• **Số tài khoản:** `{acc_num}`"
@@ -253,20 +353,140 @@ class DonateCog(MoonCog):
             f"• **Nội dung CK bắt buộc:** `{code}`\n\n"
             f"🎁 {role_note}\n"
             f"⏱️ Mã có hiệu lực trong **{DONATE_EXPIRE_MINUTES} phút** (<t:{int(expires_at.timestamp())}:R>). "
-            f"Chuyển xong hệ thống tự xác nhận sau **~5–15 giây**!"
+            f"Chuyển xong hệ thống tự xác nhận sau **~5–15 giây**, gửi cảm ơn qua **DM**, kênh vinh danh và kênh này!"
         )
 
-        view = ComponentV2Factory.build_card(
+        return ComponentV2Factory.build_card(
             title="Ủng Hộ Moonys · VietQR SePay",
-            subtitle=f"Mã giao dịch: {code}",
+            subtitle=f"Chỉ mình bạn xem được · Mã: {code}",
             emoji="💎",
             accent_color=V2Palette.GOLD,
             sections=(body,),
             banner_url=qr_url,
-            thumbnail_url=user_avatar_url(ctx.author),
-            footer_text="SePay Auto-Verify · Nhập đúng nội dung CK để hệ thống tự cộng",
+            thumbnail_url=user_avatar_url(user),
+            footer_text="SePay Auto-Verify · Nhập đúng nội dung CK để hệ thống tự xác nhận",
         )
-        await ComponentV2Factory.send_v2(ctx, view)
+
+    @hybrid(
+        name="donate",
+        aliases=["dnt"],
+        description="Ủng hộ Moonys qua VietQR SePay (tự động cảm ơn & cấp role Donator từ 50k)",
+    )
+    @app_commands.describe(
+        amount="Số tiền muốn ủng hộ (VD: 50k, 100k, 50000) hoặc 'top' xem BXH (bỏ trống để mở bảng nhập)"
+    )
+    async def donate(
+        self,
+        ctx: commands.Context[Moonys],
+        amount: str | None = None,
+    ) -> None:
+        guild = guild_of(ctx)
+        if amount and amount.strip().lower() in {"top", "lb", "leaderboard", "bxh"}:
+            await self._send_leaderboard(ctx, guild)
+            return
+
+        bank_code, acc_num, _acc_name, role_id, _thank_ch, min_amount = self._donate_settings()
+        if not bank_code or not acc_num:
+            raise Problem(
+                "Hệ thống **SePay Donate** chưa được cấu hình thông tin ngân hàng "
+                "(`SEPAY_BANK_CODE`, `SEPAY_ACCOUNT_NUMBER` trong `.env`)."
+            )
+
+        channel_id = int(ctx.channel.id) if ctx.channel else 0
+
+        # Slash command (/donate): can open Modal directly or send ephemeral QR immediately
+        if ctx.interaction is not None:
+            if amount is None or not amount.strip():
+                modal = DonateAmountModal(
+                    self,
+                    guild_id=int(guild.id),
+                    channel_id=channel_id,
+                )
+                await ctx.interaction.response.send_modal(modal)
+                return
+
+            parsed_amount = parse_vnd_amount(amount)
+            qr_view = await self.create_donation_qr_view(
+                guild_id=int(guild.id),
+                channel_id=channel_id,
+                user=ctx.author,
+                parsed_amount=parsed_amount,
+            )
+            await ComponentV2Factory.send_v2(
+                ctx.interaction,
+                qr_view,
+                private=True,
+                action="Gửi mã QR Donate riêng tư",
+            )
+            return
+
+        # Prefix command (mdnt / mdonate): show prompt card with buttons so Modal & ephemeral QR work
+        parsed_preset = parse_vnd_amount(amount) if (amount and amount.strip()) else None
+        row: discord.ui.ActionRow[Any] = discord.ui.ActionRow()
+        if parsed_preset is not None:
+            row.add_item(
+                _QuickQrButton(
+                    self,
+                    guild_id=int(guild.id),
+                    channel_id=channel_id,
+                    preset_amount=parsed_preset,
+                    label=f"Tạo QR {format_vnd(parsed_preset)} (riêng tư)",
+                    style=discord.ButtonStyle.primary,
+                )
+            )
+            row.add_item(
+                _OpenAmountModalButton(
+                    self,
+                    guild_id=int(guild.id),
+                    channel_id=channel_id,
+                    label="Đổi số tiền",
+                    default_amount=str(parsed_preset),
+                    style=discord.ButtonStyle.secondary,
+                )
+            )
+            prompt_body = (
+                f"{ctx.author.mention}, bấm nút bên dưới để nhận **mã QR VietQR {format_vnd(parsed_preset)}** "
+                f"(hiển thị riêng tư, chỉ mình bạn xem được).\n"
+                f"🎁 Ủng hộ từ **{format_vnd(min_amount)}** (tính cả cộng dồn) tự động nhận role <@&{role_id}>!"
+            )
+        else:
+            row.add_item(
+                _OpenAmountModalButton(
+                    self,
+                    guild_id=int(guild.id),
+                    channel_id=channel_id,
+                    label="Nhập số tiền",
+                    style=discord.ButtonStyle.primary,
+                )
+            )
+            row.add_item(
+                _QuickQrButton(
+                    self,
+                    guild_id=int(guild.id),
+                    channel_id=channel_id,
+                    preset_amount=None,
+                    label="Bỏ trống số tiền (tự nhập khi quét)",
+                    style=discord.ButtonStyle.secondary,
+                )
+            )
+            prompt_body = (
+                f"{ctx.author.mention}, chọn **Nhập số tiền** (mở bảng nhập nhanh) hoặc **Bỏ trống số tiền** "
+                f"để nhận mã QR VietQR hiển thị riêng tư (chỉ mình bạn xem được).\n"
+                f"🎁 Ủng hộ từ **{format_vnd(min_amount)}** (tính cả cộng dồn) tự động nhận role <@&{role_id}>!"
+            )
+
+        prompt_view = ComponentV2Factory.build_card(
+            title="Ủng Hộ Moonys · Chọn Mức Donate",
+            subtitle="Mã QR sẽ chỉ hiển thị riêng cho bạn",
+            emoji="💎",
+            accent_color=V2Palette.GOLD,
+            sections=(prompt_body,),
+            action_rows=(row,),
+            author_id=int(ctx.author.id),
+            timeout=180.0,
+            footer_text="SePay Auto-Verify · Hoặc dùng /donate để mở bảng nhập trực tiếp",
+        )
+        await ComponentV2Factory.send_v2(ctx, prompt_view, delete_after=180.0)
 
     async def _send_leaderboard(
         self,
@@ -291,7 +511,7 @@ class DonateCog(MoonCog):
         ]
         rows = await col.aggregate(pipeline).to_list(length=10)
         if not rows:
-            body = "Chưa có lượt ủng hộ nào được ghi nhận. Gõ `mdonate` hoặc `mdnt 50k` để mở hàng nhé!"
+            body = "Chưa có lượt ủng hộ nào được ghi nhận. Gõ `mdonate` hoặc `mdnt` để mở hàng nhé!"
         else:
             medals = ["🥇", "🥈", "🥉"]
             lines: list[str] = []
@@ -432,10 +652,18 @@ class DonateCog(MoonCog):
                 except discord.HTTPException as exc:
                     log.warning("Không thể gửi lời cảm ơn vào kênh %s: %s", ch_id, exc)
 
-        # Best-effort DM receipt
-        if member is not None:
+        # Send DM receipt (fetch User fallback if member not in cache)
+        dm_target: discord.abc.Messageable | None = member
+        if dm_target is None and user_id > 0:
             try:
-                await member.send(view=thank_view)
+                dm_target = self.bot.get_user(user_id) or await self.bot.fetch_user(user_id)
+            except discord.HTTPException:
+                dm_target = None
+        dm_sent = False
+        if dm_target is not None:
+            try:
+                await dm_target.send(view=thank_view)
+                dm_sent = True
             except discord.HTTPException:
                 pass
 
@@ -448,6 +676,7 @@ class DonateCog(MoonCog):
                     "fulfilled_at": datetime.now(UTC),
                     "role_granted": role_granted,
                     "thanked_channels": thanked_channels,
+                    "dm_sent": dm_sent,
                 }
             },
         )
