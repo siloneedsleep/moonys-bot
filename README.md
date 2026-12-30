@@ -1,86 +1,184 @@
-# Moonys BOT
+<div align="center">
 
-Moonys combines Discord moderation, a MoonCoin economy, and shared households. Each server has its own settings, balances, cases, and panic snapshots.
+# Moonys Bot
 
-## Run
+**All-in-One Discord Community, Security, Economy & Voice AI Bot**
 
-Use Python 3.11 or later. Run these commands from the repository root on Windows.
+[![English](https://img.shields.io/badge/Lang-English-B8A9FF?style=for-the-badge)](README.md)
+[![Tiếng Việt](https://img.shields.io/badge/Ngôn_ngữ-Tiếng_Việt-1F2330?style=for-the-badge)](README.vi.md)
 
+<br />
+
+[![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
+[![discord.py](https://img.shields.io/badge/discord.py-2.6%2B-5865F2?style=flat-square&logo=discord&logoColor=white)](https://github.com/Rapptz/discord.py)
+[![MongoDB](https://img.shields.io/badge/MongoDB-Motor-47A248?style=flat-square&logo=mongodb&logoColor=white)](https://www.mongodb.com/)
+[![SQLite](https://img.shields.io/badge/SQLite-aiosqlite-003B57?style=flat-square&logo=sqlite&logoColor=white)](https://www.sqlite.org/)
+[![Gemini AI](https://img.shields.io/badge/Google-Gemini_AI-8E75B2?style=flat-square&logo=googlegemini&logoColor=white)](https://ai.google.dev/)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg?style=flat-square)](LICENSE)
+
+*Server protection, MoonCoin economy, shared households, leveling, seasonal events, and multimodal Voice AI — engineered for reliability with atomic SQLite/MongoDB ledgers.*
+
+[Features](#-core-modules) • [Architecture](#-architecture) • [Quick Start](#-quick-start) • [Configuration](#%EF%B8%8F-environment-variables) • [Commands](#-command-reference) • [Testing](#-testing) • [License](#-license)
+
+</div>
+
+---
+
+## ✨ Overview
+
+**Moonys Bot** is a modular, production-grade Discord bot built with `discord.py` (50+ cogs) powering the **Moonys** ecosystem. Every guild maintains isolated settings, economic ledgers, moderation cases, and panic recovery snapshots, with seamless synchronization to the [Moonys Web Hub](https://www.siloneedsleep.xyz/moonys).
+
+## 🧩 Core Modules
+
+| Category | Highlights |
+| :--- | :--- |
+| **Security & Anti-Nuke** | Anti-Raid, Anti-Nuke, Anti-Scam honeypot scanner, `/panic` & `/unpanic` full permission snapshots, `/quarantine` with private staff interrogation threads & persistent DM appeal buttons. |
+| **MoonCoin Economy** | Atomic wallet ledger (`/bal`, `/daily`, `/work`, `/hunt`, `/shop`, `/buy`, `/rob`, `/leaderboard`), Gacha, Gambling, Loans, Quests, and SePay automated donation rewards (`mdonate`). |
+| **Marriage & Households** | `/marry`, `/love`, shared `/couple-bank`, upgradeable `/home` (+5% daily/work bonus per tier for both partners), and atomic `/divorce` splits. |
+| **Leveling & Boosters** | Independent chat/voice XP system, customizable Pillow `/rank` & `/rankcard` (`#RRGGBB`), `/levels`, `/levelconfig`, automated reward roles, and `/booster setup` announcements with deduplicated boost rewards. |
+| **Voice & Gemini AI** | Multimodal **Moonys Voice AI** (`discord-ext-voice-recv` + `edge-tts` + Gemini Audio with rotating API key pool), `/ask` text assistant, `/update` AI-drafted release tracker, Temp Voice rooms, and 24/7 Voice Stay. |
+| **Community & Events** | Anonymous Confessions, Giveaways, Tickets, Birthdays, Anonymous HMAC-verified Polls (`/vote`), Auto-Responder, Reaction/Pick Roles, plus rich seasonal **Tết** & **Winter** event modules. |
+| **Web Hub Sync** | Real-time state sync with Moonys Dashboard (Pulse telemetry, Mini-App arcade, Playground / Silo Zone subscriptions, audit logs). |
+
+## 🏗️ Architecture
+
+```mermaid
+flowchart LR
+    Discord["Discord Gateway & Voice (DAVE E2EE)"] <--> Core["Moonys Bot Core (discord.py 2.6+)"]
+    Core --> Cogs["50+ Modular Cogs"]
+    Cogs --> DB[("MongoDB (Motor) / SQLite (aiosqlite)")]
+    Cogs --> AI["Google Gemini AI + Key Pool"]
+    Cogs --> Audio["Edge TTS / yt-dlp / FFmpeg"]
+    DB <--> Web["Moonys Web Hub & Dashboard"]
+```
+
+## 🚀 Quick Start
+
+### Prerequisites
+- **Python 3.11+** (3.11 or 3.12 recommended)
+- A Discord Bot Token with **Server Members Intent** and **Message Content Intent** enabled in the [Discord Developer Portal](https://discord.com/developers/applications)
+- Invite scopes: `bot` and `applications.commands`
+
+### Installation
+
+#### Linux / macOS
+```bash
+git clone https://github.com/siloneedsleep/moonys-bot.git
+cd moonys-bot
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+```
+
+#### Windows (PowerShell)
 ```powershell
+git clone https://github.com/siloneedsleep/moonys-bot.git
+cd moonys-bot
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 Copy-Item .env.example .env
 ```
 
-Set `DISCORD_TOKEN` in `.env`. Enable **Server Members Intent** and **Message Content Intent** in the Discord Developer Portal. Install the app in your server with the `bot` and `applications.commands` scopes. [Discord gateway intents](https://docs.discord.com/developers/events/gateway#privileged-intents)
+### Run the Bot
+Edit `.env` with your `DISCORD_TOKEN` (and optional `MONGO_URI` / `GEMINI_API_KEY`), then start the process:
 
-```powershell
+```bash
+# Linux / macOS
+.venv/bin/python -m bot.main
+
+# Windows
 .\.venv\Scripts\python.exe -m bot.main
 ```
 
-On Linux or macOS, use `.venv/bin/python` and `cp .env.example .env`. Run one process per bot token. Slash commands sync to `1363104385135153192`.
+> **Note:** Run one process per bot token.
 
-| Storage | Configuration |
-| --- | --- |
-| SQLite | Leave `MONGO_URI` empty. Set `SQLITE_PATH` to a persistent local disk. The default is `data/moonys.sqlite3`. |
-| MongoDB | Set `MONGO_URI` to an Atlas cluster, replica set, or sharded deployment and set `MONGO_DATABASE`. Multi-document transactions commit wallet and household changes together. A connection failure stops startup so the bot cannot silently switch ledgers. |
+### Dual Storage Backends
 
-## Configure the server
+| Backend | Configuration & Behavior |
+| :--- | :--- |
+| **SQLite** *(Default)* | Leave `MONGO_URI` empty and set `SQLITE_PATH` to a persistent disk path (default: `data/moonys.sqlite3`). |
+| **MongoDB** *(Production)* | Set `MONGO_URI` (Atlas cluster, replica set, or sharded deployment) and `MONGO_DATABASE`. Multi-document transactions commit wallet and household changes atomically. Startup halts on connection failure so the bot never silently switches ledgers. |
 
-Open **/setup** as an administrator. Choose a dedicated honeypot, security logs, staff alerts, an interrogation parent, and the quarantine and staff roles. Auto-create places the honeypot at the top. The anti-nuke exemption has a separate role selector. The server owner or bot owner can configure channel filters, module switches, raid thresholds, minimum account age, and the staff-action threshold.
+## ⚙️ Environment Variables
 
-Place Moonys above the roles it manages. Grant **View Audit Log**, **Manage Server**, **Manage Channels**, **Manage Roles**, **Ban Members**, **Moderate Members**, and **Manage Messages**. Its working channels need **View Channel**, **Read Message History**, **Send Messages**, and **Embed Links**. Quarantine also uses **Create Private Threads**, **Manage Threads**, and **Send Messages in Threads**. Discord limits permission changes to privileges the bot can manage. Panic deployments that must restore arbitrary server permissions need a bot role with the corresponding privileges.
+| Variable | Required | Description |
+| :--- | :---: | :--- |
+| `DISCORD_TOKEN` | Yes | Discord bot token from the Developer Portal. |
+| `COMMAND_PREFIX` | No | Classic prefix (default: `m!`, compact `m` also supported). |
+| `MONGO_URI` | No | MongoDB connection string. Leave empty to use SQLite. |
+| `MONGO_DATABASE` | No | MongoDB database name (default: `moonys`). |
+| `SQLITE_PATH` | No | Local SQLite database path (default: `data/moonys.sqlite3`). |
+| `DEV_GUILD_ID` | No | Optional guild ID for instant slash command synchronization. |
+| `OWNER_ID` | No | Discord user ID for Tier 1 Bot Owner privileges. |
+| `GEMINI_API_KEY` | No | Google Gemini API key for `/ask`, `/update`, and Voice AI. |
+| `GEMINI_KEYS_FILE` | No | Path to rotating Gemini API key pool file (see `gemini_keys.example.txt`). |
+| `GEMINI_MODEL` / `VOICE_AI_MODEL` | No | Override default text, update-tracker, or multimodal voice AI models. |
+| `VOTE_ANONYMOUS_SECRET` | No | Stable random secret for anonymous poll HMAC hashes (falls back to `DISCORD_TOKEN`). |
+| `SEPAY_*` / `DONATE_*` | No | Bank code, account info, reward role, and minimum VND threshold for SePay donations. |
 
-Keep security logs and staff alerts in staff-visible channels. Use a regular text channel for the interrogation parent. Moonys invites the subject and members of the configured staff roles to each private thread. Discord also gives administrators and moderators with **Manage Threads** access. [Discord thread permissions](https://docs.discord.com/developers/topics/threads#permissions)
+See [`.env.example`](.env.example) for the complete list.
 
-## Bảo vệ máy chủ
+## 🛡️ Server Setup & Required Permissions
 
-Moonys chạy một bot và chỉ đồng bộ slash vào máy chủ `1363104385135153192`. Chủ server hoặc Owner BOT dùng `/antiraid` để bật tắt Anti-Raid, Anti-Nuke và Anti-Scam, chỉnh ngưỡng, chọn kênh nhật ký và quản lý danh sách tin cậy.
+1. Run **`/setup`** as a server administrator to configure the honeypot channel, security logs, staff alerts, interrogation parent channel, quarantine role, and staff roles.
+2. Place **Moonys Bot's role above** all roles it manages.
+3. Grant the following permissions:
+   - **Core Security:** `View Audit Log`, `Manage Server`, `Manage Channels`, `Manage Roles`, `Ban Members`, `Moderate Members`, `Manage Messages`
+   - **Messaging & Quarantine:** `View Channel`, `Read Message History`, `Send Messages`, `Embed Links`, `Create Private Threads`, `Manage Threads`, `Send Messages in Threads`
+4. Keep security logs and staff alerts in staff-only channels. Use a standard text channel as the interrogation parent.
 
-- `/panic [reason]` khóa chat và thoại công khai. `/unpanic` phục hồi quyền đã lưu.
-- `/quarantine <member> [reason]` cách ly thành viên và lưu role. `/unquarantine <member>` phục hồi quyền xem kênh và trả role.
-- Cấp quyền Xem Audit Log, Quản lý Vai trò, Quản lý Kênh, Quản lý Máy chủ và quyền điều hành tương ứng. Đặt role bot trên role cần quản lý.
+## 📜 Command Reference
 
-## Commands
+| Area | Slash / Prefix Commands |
+| :--- | :--- |
+| **Security** | `/setup`, `/antiraid`, `/panic [reason]`, `/unpanic`, `/quarantine <member> [reason]`, `/unquarantine <member>` |
+| **MoonCoin** | `/bal`, `/daily`, `/work`, `/hunt`, `/shop`, `/buy`, `/rob`, `/coinflip`, `/leaderboard` |
+| **Marriage** | `/marry`, `/love`, `/couple-bank`, `/home`, `/divorce` |
+| **Levels & Boosters** | `/rank [member]`, `/rankcard <#RRGGBB>`, `/levels [page]`, `/levelconfig`, `/leveladmin`, `/booster setup`, `/boosters` |
+| **Polls & Updates** | `/vote create\|list\|end\|delete`, `/update start\|finish\|cancel` |
+| **Fun & Social** | `/fun quest\|checklist\|my\|pray\|curse`, `/confess`, `/giveaway`, `/ticket`, `/ask` |
 
-| Area | Commands |
-| --- | --- |
-| Moderation | `/panic`, `/unpanic`, `/quarantine member [reason]` |
-| MoonCoin | `/bal`, `/daily`, `/work`, `/hunt`, `/shop`, `/buy`, `/rob`, `/coinflip`, `/leaderboard` |
-| Marriage | `/marry`, `/love`, `/couple-bank` (deposit or withdraw), `/home` (view or upgrade), `/divorce` |
+> Most commands accept both Slash (`/`) and Prefix (`m!` / `m`). `/setup` is slash-only.
 
-Each command in the table also accepts the configured prefix (default `m!` or compact `m`). Setup is slash-only. Economy and marriage filters use the parent channel for threads. Administrators bypass channel filters. Module switches apply to everyone.
+## 📁 Project Structure
 
-- **Panic** saves permission masks, channel overwrites, category sync state, and the verification level before editing Discord. It retains the snapshot after a partial failure. Fix the reported permission or hierarchy issue and repeat the same panic command. The unlock, logs, case, and appeal buttons survive restarts.
-- **Anti-scam** scans the honeypot and forwarded snapshots. High-risk posts trigger quarantine when configured or a timeout with a DM appeal form. Plain posts in the honeypot trigger a 24-hour timeout and a DM appeal form. Staff review appeals and can lift timeouts in Discord.
-- **MoonCoin** daily streaks and couple interactions reset at midnight UTC. A ring costs 500 and is consumed on acceptance. Each home tier adds 5% to both partners’ daily and work rewards. Divorce charges 20% of the bank rounded up, then splits the remainder. Any odd coin goes to the lower Discord user ID.
-
-## Verify
-
-```powershell
-.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```text
+moonys-bot/
+├── bot/
+│   ├── main.py          # Bot entrypoint, lifecycle & cog loader
+│   ├── config.py        # Environment configuration & validation
+│   ├── cogs/            # 50+ modular feature cogs (security, economy, AI, events...)
+│   ├── database/        # Dual SQLite / MongoDB transactional repositories
+│   ├── economy/         # Atomic MoonCoin ledger & reward engines
+│   ├── services/        # Gemini AI, TTS, SePay & external integrations
+│   ├── ui/              # Persistent Discord Views, Modals & Pillow rank cards
+│   ├── locales/         # Localization strings
+│   └── utils/           # Shared helpers & permission guards
+├── tests/               # Automated unittest suite (SQLite & MongoDB)
+├── .env.example         # Environment variable template
+├── requirements.txt     # Python dependencies
+├── LICENSE              # GNU General Public License v3.0
+├── README.md            # English documentation
+└── README.vi.md         # Vietnamese documentation
 ```
 
-The suite uses temporary SQLite databases and simulated Discord API responses. Set `MOONYS_TEST_MONGO_URI` to a test replica set to run the ledger suite against MongoDB. Each test creates and drops its own uniquely named database.
+## 🧪 Testing
 
+Run the full test suite using temporary SQLite databases and simulated Discord API responses:
 
-## Thông báo cập nhật và bình chọn
+```bash
+python -m unittest discover -s tests -v
+```
 
-- Owner BOT dùng `/update start` hoặc `mupdate start` để soạn thông báo với Gemini, xem trước rồi đăng tiến trình. `/update finish <tracker_id>` và `/update cancel <tracker_id>` kết thúc hoặc hủy sớm. Thanh tiến trình là ước tính theo thời gian; bot không tự sao lưu hay triển khai phần mềm.
-- Chủ server hoặc Owner BOT dùng `/vote create`, `/vote list`, `/vote end <poll_id>` và `/vote delete <poll_id>`. Thành viên có thể bỏ hoặc rút phiếu bằng nút; danh sách phiếu ẩn danh không hiển thị cho bất kỳ ai qua bot.
-- `GEMINI_UPDATE_MODEL` tùy chọn ưu tiên hơn `GEMINI_STATUS_MODEL`; mặc định dùng `gemini-3.1-pro-preview`. Cần `GEMINI_API_KEY` hợp lệ.
-- Với bình chọn ẩn danh, đặt `VOTE_ANONYMOUS_SECRET` là chuỗi ngẫu nhiên dài và giữ ổn định qua các lần chạy. Nếu để trống, bot dùng `DISCORD_TOKEN` để tạo mã HMAC; đổi token trong lúc bình chọn đang mở sẽ khiến bot không thể liên kết phiếu cũ với người bỏ phiếu.
-- Các lệnh `/fun quest`, `/fun checklist`, `/fun my`, `/fun pray` và `/fun curse` nằm trong nhóm `/fun` để dành chỗ trong giới hạn slash; các prefix cũ vẫn hoạt động.
+To also run the transactional ledger suite against a MongoDB replica set, set `MOONYS_TEST_MONGO_URI` (each test creates and drops its own isolated database).
 
+## 📄 License
 
-## Booster và cấp độ thành viên
+This project is licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see the [LICENSE](LICENSE) file for the complete license text.
 
-- Chủ server hoặc Owner BOT dùng `/booster setup` để chọn kênh, bật thông báo, chỉnh giao diện và quà boost. Nút gửi thử không cộng thưởng. `/boosters` hiển thị danh sách người đang boost và tiến độ của server.
-- `/rank [member]`, `/rankcard <màu #RRGGBB>` và `/levels [page]` cho phép xem và tùy chỉnh thẻ hạng. Lệnh prefix tương ứng vẫn hoạt động, gồm `mrank`, `mlvl`, `mrankcard` và `mlevels`.
-- Cấp thành viên trong `/rank` dùng XP chat/voice riêng. Cấp kinh tế hiện trong ví và tính hạn mức chuyển MoonCoin vẫn giữ nguyên theo dữ liệu hiện có.
-- Chủ server hoặc Owner BOT dùng `/levelconfig` để thiết lập XP chat/voice, hệ số booster và vai trò thưởng; `/leveladmin add|set|reset <member> [amount]` quản lý XP. Role thưởng phải nằm dưới bot và không có quyền quản trị.
-- Bật Server Members Intent trong Discord Developer Portal. Khử sự kiện boost trùng dựa trên bộ nhớ của tiến trình trong 10 giây; phần quà và XP được ghi trong một giao dịch SQLite hoặc MongoDB.
+---
 
-## Moonys Pulse trên dashboard
-
-Dashboard có bảng Pulse theo dõi cập nhật đang chạy, tổng người tham gia bình chọn, trạng thái booster và cấp độ. Cấu hình booster/cấp độ chỉ owner dashboard được thay đổi; dùng `/levelconfig` trong Discord để quản lý vai trò thưởng. Xem [hướng dẫn dashboard](moonys-dashboard/README.md) để biết cách chạy và kiểm thử.
+<div align="center">
+  Built with care by <a href="https://github.com/siloneedsleep">siloneedsleep</a> • <a href="https://www.siloneedsleep.xyz/moonys">Moonys Hub</a>
+</div>
