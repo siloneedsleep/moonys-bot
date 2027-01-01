@@ -1072,8 +1072,8 @@ class Utility(MoonCog):
             scopes=scopes,
         )
         await api(
+            "Gửi thẻ mời bot nhanh",
             ctx.reply(embed=embed, view=view, mention_author=False),
-            action="Gửi thẻ mời bot nhanh",
         )
 
 
