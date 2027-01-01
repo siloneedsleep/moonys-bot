@@ -1609,6 +1609,7 @@ class Giveaway(MoonCog):
     @is_event_manager()
     async def gconfig(self, ctx: commands.Context) -> None:
         """Tùy chỉnh giao diện Giveaway, emoji, GIF banner, màu sắc và nút bấm."""
+        await acknowledge(ctx, True)
         guild = guild_of(ctx)
         await require_event_manager(self.bot, guild, ctx.author)
         config = await self.bot.db.config(guild.id)
@@ -1780,6 +1781,7 @@ class Giveaway(MoonCog):
     )
     @is_guild_owner()
     async def event_managers(self, interaction: discord.Interaction) -> None:
+        await acknowledge(interaction, private=True)
         guild = guild_of(interaction)
         await require_guild_owner(self.bot, guild, interaction.user)
         config = await self.bot.db.config(guild.id)
@@ -1850,6 +1852,7 @@ class Giveaway(MoonCog):
         template: str | None = None,
     ) -> None:
         """Tạo giveaway lưu database tự động kết thúc và trả thưởng."""
+        await acknowledge(ctx, True)
         host = await self._require_manager(ctx)
         guild = guild_of(ctx)
         config = await self.bot.db.config(guild.id)
@@ -1976,11 +1979,11 @@ class Giveaway(MoonCog):
     @app_commands.describe(message_id="ID tin nhắn giveaway cần kết thúc ngay")
     async def gend(self, ctx: commands.Context, message_id: str) -> None:
         """Kết thúc ngay một giveaway đang chạy và quay chọn người thắng."""
+        await acknowledge(ctx, True)
         await self._require_manager(ctx)
         guild = guild_of(ctx)
         lang = await guild_lang(self.bot, guild.id)
         giveaway_id = parse_message_id(message_id)
-        await acknowledge(ctx, True)
         ended = await self.finalize(guild, giveaway_id, scheduled=False)
         assert ended is not None
         winners_text = (
@@ -2016,6 +2019,7 @@ class Giveaway(MoonCog):
         winners: int | None = None,
     ) -> None:
         """Quay chọn lại người thắng mới cho giveaway đã kết thúc."""
+        await acknowledge(ctx, True)
         await self._require_manager(ctx)
         guild = guild_of(ctx)
         config = await self.bot.db.config(guild.id)
@@ -2025,7 +2029,6 @@ class Giveaway(MoonCog):
             raise Problem.from_key(
                 "giveaway.err.winners_range", max_winners=MAX_WINNERS
             )
-        await acknowledge(ctx, True)
 
         async with self.bot.locks.for_key(("giveaway", guild.id, giveaway_id)):
             existing = await self.bot.db.find(GiveawayData, guild.id, giveaway_id)
@@ -2122,6 +2125,7 @@ class Giveaway(MoonCog):
     async def glist(self, ctx: commands.Context) -> None:
         """Xem danh sách tất cả giveaway đang diễn ra trong server."""
         await self._require_manager(ctx)
+        await acknowledge(ctx, False)
         guild = guild_of(ctx)
         lang = await guild_lang(self.bot, guild.id)
         rows = await self.bot.db.ranked(GiveawayData, guild.id, 100)
@@ -2179,6 +2183,7 @@ class Giveaway(MoonCog):
         guild: discord.Guild,
         giveaway_id: int,
     ) -> None:
+        await acknowledge(interaction, private=True)
         config, giveaway = await asyncio.gather(
             self.bot.db.config(guild.id),
             self.bot.db.find(GiveawayData, guild.id, giveaway_id),
@@ -2264,6 +2269,7 @@ class Giveaway(MoonCog):
         guild: discord.Guild,
         giveaway_id: int,
     ) -> None:
+        await acknowledge(interaction, private=True)
         config = await self.bot.db.config(guild.id)
         lang = config.language
         member = (
