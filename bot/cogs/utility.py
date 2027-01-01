@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from time import monotonic
 from typing import TYPE_CHECKING, Any
+from urllib.parse import parse_qs, urlencode, urlparse
 
 import discord
 from discord import app_commands
@@ -104,6 +106,128 @@ OWNER_WEBSITE_URL = "https://siloneedsleep.xyz"
 MOONYS_WEB_URL = "https://moonys.siloneedsleep.xyz"
 MOONYS_COMMUNITY_URL = "https://discord.gg/moonys"
 OWNER_USER_CACHE_TTL = 300.0
+
+_SNOWFLAKE_RE = re.compile(r"\b(\d{17,20})\b")
+_BOT_URL_ID_RE = re.compile(
+    r"(?:application-directory|bot|bots|users)/(\d{17,20})\b",
+    re.IGNORECASE,
+)
+
+
+def parse_bot_invite_input(raw: str) -> tuple[int | None, int | None, str]:
+    """Trich xuat (client_id, permissions, scopes) tu link moi bot, mention hoac ID."""
+    text = (raw or "").strip().strip("<>").strip()
+    if not text:
+        return None, None, "bot applications.commands"
+
+    client_id: int | None = None
+    permissions: int | None = None
+    scopes_list: list[str] = ["bot", "applications.commands"]
+
+    if "://" in text or "discord.com" in text.lower() or "discordapp.com" in text.lower():
+        normalized = text if "://" in text else f"https://{text}"
+        parsed = urlparse(normalized)
+        qs = parse_qs(parsed.query)
+        for key in ("client_id", "application_id", "id"):
+            vals = qs.get(key)
+            if vals and vals[0].strip().isdigit() and 17 <= len(vals[0].strip()) <= 20:
+                client_id = int(vals[0].strip())
+                break
+        perm_vals = qs.get("permissions")
+        if perm_vals and perm_vals[0].strip().isdigit():
+            permissions = int(perm_vals[0].strip())
+        scope_vals = qs.get("scope")
+        if scope_vals and scope_vals[0].strip():
+            parts = [p for p in re.split(r"[\s+,]+", scope_vals[0].strip()) if p]
+            for needed in ("bot", "applications.commands"):
+                if needed not in parts:
+                    parts.append(needed)
+            scopes_list = parts
+        if client_id is None:
+            m_path = _BOT_URL_ID_RE.search(parsed.path)
+            if m_path:
+                client_id = int(m_path.group(1))
+
+    if client_id is None:
+        m_id = _SNOWFLAKE_RE.search(text)
+        if m_id:
+            client_id = int(m_id.group(1))
+
+    return client_id, permissions, " ".join(scopes_list)
+
+
+def build_quick_bot_invite_url(
+    client_id: int,
+    *,
+    guild_id: int,
+    permissions: int,
+    scopes: str = "bot applications.commands",
+) -> str:
+    params = urlencode(
+        {
+            "client_id": str(client_id),
+            "permissions": str(max(0, int(permissions))),
+            "scope": scopes,
+            "guild_id": str(guild_id),
+            "disable_guild_select": "true",
+        }
+    )
+    return f"https://discord.com/oauth2/authorize?{params}"
+
+
+class BotInviteView(discord.ui.View):
+    def __init__(
+        self,
+        *,
+        client_id: int,
+        guild_id: int,
+        guild_name: str,
+        default_permissions: int,
+        scopes: str,
+    ) -> None:
+        super().__init__(timeout=None)
+        short_guild = guild_name[:28] + ("…" if len(guild_name) > 28 else "")
+        primary_url = build_quick_bot_invite_url(
+            client_id,
+            guild_id=guild_id,
+            permissions=default_permissions,
+            scopes=scopes,
+        )
+        admin_url = build_quick_bot_invite_url(
+            client_id,
+            guild_id=guild_id,
+            permissions=8,
+            scopes=scopes,
+        )
+        minimal_url = build_quick_bot_invite_url(
+            client_id,
+            guild_id=guild_id,
+            permissions=0,
+            scopes=scopes,
+        )
+        self.add_item(
+            discord.ui.Button(
+                style=discord.ButtonStyle.link,
+                label=f"➕ Thêm vào {short_guild}"[:80],
+                url=primary_url,
+            )
+        )
+        if default_permissions != 8:
+            self.add_item(
+                discord.ui.Button(
+                    style=discord.ButtonStyle.link,
+                    label="🛡️ Quyền Admin (8)",
+                    url=admin_url,
+                )
+            )
+        if default_permissions != 0:
+            self.add_item(
+                discord.ui.Button(
+                    style=discord.ButtonStyle.link,
+                    label="⚡ Không quyền (0)",
+                    url=minimal_url,
+                )
+            )
 
 
 class OwnerInfoLinksView(discord.ui.View):
@@ -827,6 +951,129 @@ class Utility(MoonCog):
             ),
             tone,
             lang=lang,
+        )
+
+    @hybrid(name="invitebot", aliases=["addbot", "botinvite"], with_app_command=True)
+    @app_commands.describe(
+        target="Link mời bot (OAuth2), Bot ID hoặc @mention của bot cần thêm vào máy chủ"
+    )
+    async def invitebot(
+        self,
+        ctx: commands.Context[Any],
+        *,
+        target: str = "",
+    ) -> None:
+        """Tạo nút mời nhanh 1-chạm (đã chọn sẵn máy chủ hiện tại) để thêm bot khác vào server."""
+        guild = guild_of(ctx)
+        member = member_of(ctx)
+        lang = await guild_lang(self.bot, guild.id)
+
+        has_perm = (
+            is_bot_owner_id(ctx.author.id)
+            or guild.owner_id == ctx.author.id
+            or member.guild_permissions.administrator
+            or member.guild_permissions.manage_guild
+        )
+        if not has_perm:
+            await respond(
+                ctx,
+                "Thiếu quyền Quản lý Máy chủ",
+                "Bạn cần quyền **Quản lý Máy chủ (Manage Server)** hoặc **Quản trị viên** để mời thêm bot.",
+                Tone.ERROR,
+                lang=lang,
+            )
+            return
+
+        if not target.strip():
+            await respond(
+                ctx,
+                "Cách dùng lệnh `minvitebot`",
+                (
+                    "Nhập **link mời bot**, **Bot ID**, hoặc **@Bot** sau lệnh:\n"
+                    "• `minvitebot https://discord.com/oauth2/authorize?client_id=...`\n"
+                    "• `minvitebot 123456789012345678`"
+                ),
+                Tone.INFO,
+                lang=lang,
+            )
+            return
+
+        bot_id, parsed_perms, scopes = parse_bot_invite_input(target)
+        if bot_id is None:
+            await respond(
+                ctx,
+                "Không nhận diện được Bot ID",
+                "Link hoặc ID bạn nhập không chứa `client_id` Discord hợp lệ (17–20 chữ số).",
+                Tone.ERROR,
+                lang=lang,
+            )
+            return
+
+        await acknowledge(ctx)
+
+        fetched_user: discord.User | None = None
+        try:
+            fetched_user = self.bot.get_user(bot_id) or await self.bot.fetch_user(bot_id)
+        except Exception:
+            fetched_user = None
+
+        if fetched_user is not None and not fetched_user.bot:
+            await respond(
+                ctx,
+                "Đây không phải tài khoản Bot",
+                f"ID `{bot_id}` thuộc về tài khoản người dùng (**{fetched_user}**), không thể mời như Bot.",
+                Tone.WARN,
+                lang=lang,
+            )
+            return
+
+        existing_member = guild.get_member(bot_id)
+        default_perms = parsed_perms if parsed_perms is not None else 8
+
+        bot_name = (
+            f"{fetched_user.display_name} (`{fetched_user}`)"
+            if fetched_user is not None
+            else f"Bot `{bot_id}`"
+        )
+        verified_badge = (
+            " · ✅ Bot đã xác minh"
+            if fetched_user is not None and fetched_user.public_flags.verified_bot
+            else ""
+        )
+        status_line = (
+            "⚠️ **Trạng thái:** Bot này **đã có mặt** trong máy chủ (bấm nút bên dưới nếu muốn cập nhật lại quyền)."
+            if existing_member is not None
+            else "✨ **Trạng thái:** Chưa có trong máy chủ — bấm nút bên dưới để **Ủy quyền 1 chạm** (đã khóa sẵn server này)."
+        )
+
+        embed = EmbedFactory.build(
+            title="🤖 Mời nhanh Bot vào Máy chủ",
+            description=(
+                f"**Bot mục tiêu:** {bot_name}{verified_badge}\n"
+                f"**Client ID:** `{bot_id}`\n"
+                f"**Máy chủ đích:** **{guild.name}** (`{guild.id}`)\n"
+                f"**Quyền mặc định (link):** `{default_perms}` · **Scope:** `{scopes}`\n\n"
+                f"{status_line}"
+            ),
+            tone=Tone.WARN if existing_member is not None else Tone.SUCCESS,
+            lang=lang,
+        )
+        if fetched_user is not None:
+            embed.set_thumbnail(url=fetched_user.display_avatar.url)
+        embed.set_footer(
+            text=f"Yêu cầu bởi {ctx.author.display_name} • Discord OAuth2 đã tự chọn sẵn máy chủ"
+        )
+
+        view = BotInviteView(
+            client_id=bot_id,
+            guild_id=guild.id,
+            guild_name=guild.name,
+            default_permissions=default_perms,
+            scopes=scopes,
+        )
+        await api(
+            ctx.reply(embed=embed, view=view, mention_author=False),
+            action="Gửi thẻ mời bot nhanh",
         )
 
 
